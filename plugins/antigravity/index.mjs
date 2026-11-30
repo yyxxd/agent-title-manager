@@ -40,24 +40,24 @@ export async function processTurn(input, identified, state, rpc, options = {}) {
   const result = await waitCandidate(rpc, state, { fresh, signal });
   if (result?.candidate) {
     diagnostic("claim.ready");
-    await confirm(input, identified, state, result.candidate, rpc, options);
+    return await confirm(input, identified, state, result.candidate, rpc, options);
   } else {
     diagnostic(result?.status === "pending" ? "claim.pending" : "claim.no_candidate");
+    return ["applied", "kept", "failed", "locked", "disabled"].includes(result?.status);
   }
-  return true;
 }
 
 async function confirm(input, identified, state, candidate, rpc, { signal, canWrite } = {}) {
-  if (signal?.aborted || !validCandidate(candidate, state)) return;
+  if (signal?.aborted || !validCandidate(candidate, state)) return false;
   if (canWrite && !await canWrite()) {
     diagnostic("write.settlement_changed");
-    return;
+    return false;
   }
-  if (signal?.aborted) return;
+  if (signal?.aborted) return false;
   const latest = snapshot(identified, input);
   if (latest?.revision !== state.revision || latest.currentTitle !== state.currentTitle) {
     diagnostic("readback.stale");
-    return;
+    return false;
   }
   let written = false;
   let official = false;
@@ -68,16 +68,17 @@ async function confirm(input, identified, state, candidate, rpc, { signal, canWr
   if (!written) written = writeTitle(identified.appDataDir, identified.sessionId, candidate.title, state.currentTitle);
   if (!written) {
     diagnostic("write.unconfirmed");
-    return;
+    return false;
   }
   const observed = official ? candidate.title : readObservedTitle(identified);
   if (observed !== candidate.title) {
     diagnostic("readback.mismatch");
-    return;
+    return false;
   }
   diagnostic("readback.confirmed");
   const result = await ack(rpc, state, candidate, observed);
   if (!result?.accepted) diagnostic("ack.rejected");
+  return result?.accepted === true;
 }
 
 function hookSnapshot(identified, state) {

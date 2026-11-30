@@ -74,7 +74,7 @@ const stringField = (field, value) => {
   return Buffer.concat([Buffer.of(field * 8 + 2, bytes.length), bytes]);
 };
 
-test("summary writes preserve preview, unrelated protobuf bytes and other conversations", async t => {
+test("summary stores remain unchanged when annotations are written", async t => {
   const { desktop } = await isolated(t);
   await mkdir(desktop.dir, { recursive: true });
   const file = join(desktop.dir, "conversation_summaries.db");
@@ -100,15 +100,15 @@ test("summary writes preserve preview, unrelated protobuf bytes and other conver
   const verify = new DatabaseSync(file, { readOnly: true });
   const query = verify.prepare("SELECT title,preview,raw_summary FROM conversation_summaries WHERE conversation_id = ?");
   const record = query.get(desktopId);
-  assert.equal(record.title, title);
+  assert.equal(record.title, "old");
   assert.equal(record.preview, preview);
-  assert.deepEqual(Buffer.from(record.raw_summary), pack(title));
+  assert.deepEqual(Buffer.from(record.raw_summary), pack("old"));
   assert.equal(query.get(manualId).preview, preview);
-  assert.deepEqual(Buffer.from(query.get(manualId).raw_summary), newlyTitled);
-  if (hasFTS) assert.equal(verify.prepare("SELECT title FROM conversations_fts").get().title, title);
+  assert.deepEqual(Buffer.from(query.get(manualId).raw_summary), untitled);
+  if (hasFTS) assert.equal(verify.prepare("SELECT title FROM conversations_fts").get().title, "old");
   else assert.throws(() => verify.prepare("SELECT title FROM conversations_fts").get(), /no such module: fts5/);
   verify.close();
-  assert.deepEqual(await readFile(cache), Buffer.concat([entry(desktopId, pack(title)), untouched, entry(manualId, newlyTitled)]));
+  assert.deepEqual(await readFile(cache), Buffer.concat([entry(desktopId, pack("old")), untouched, entry(manualId, untitled)]));
 });
 
 test("explicit transcript root rejects traversal and junctions without participating in native lookup", async t => {

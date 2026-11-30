@@ -17,7 +17,7 @@ export function roots() {
   ];
   const seen = new Set();
   return entries.flatMap(([dir, kind, source]) => {
-    if (!dir || !isAbsolute(dir)) return [];
+    if (!dir || !isAbsolute(dir) || /^\\\\/.test(dir)) return [];
     const normalized = normalize(dir);
     const outsideHome = relative(home, normalized);
     if (outsideHome && (isAbsolute(outsideHome) || outsideHome.split(/[\\/]/).includes(".."))) return [];
@@ -29,9 +29,9 @@ export function roots() {
 
 // 逐级检查现有路径，连缺失文件上方的 junction 也必须拒绝。
 export function safeStat(base, file) {
-  if (!isAbsolute(base) || !isAbsolute(file)) throw new Error("Invalid Antigravity path");
+  if (!isAbsolute(base) || !isAbsolute(file) || /^\\\\/.test(base) || /^\\\\/.test(file)) throw pathError("root_unregistered");
   const rel = relative(base, file);
-  if (isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) throw new Error("Antigravity path escaped");
+  if (isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) throw pathError("path_escaped");
   const absolute = resolve(file);
   let path = parse(absolute).root;
   let parent = path;

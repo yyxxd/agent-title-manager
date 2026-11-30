@@ -73,7 +73,16 @@ export function replaceStored(file, bytes, prior) {
     try { writeFileSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
     const current = readStored(dirname(file), file, Math.max(64 * 1024, prior?.length ?? 0));
     if (prior === undefined ? current !== undefined : !current?.equals(prior)) return false;
-    renameSync(temp, file);
+    let lastError;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try { renameSync(temp, file); lastError = undefined; break; }
+      catch (error) {
+        lastError = error;
+        if (!(["EBUSY", "EPERM"].includes(error?.code)) || attempt === 3) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));
+      }
+    }
+    if (lastError) throw lastError;
     installed = true;
     return true;
   } finally {
@@ -116,6 +125,7 @@ export async function writeTitleOfficial(id, title, expected) {
     method: "POST",
     headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1", "x-antigravity-csrf-token": csrf },
     body: JSON.stringify({ conversationId: id, annotations: { title } }),
+    signal: AbortSignal.timeout(5000),
   });
   if (!response.ok) throw new Error(`Antigravity ConversationService HTTP ${response.status}`);
   const payload = await response.json();

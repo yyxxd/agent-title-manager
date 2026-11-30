@@ -299,18 +299,21 @@ func readDecision(data []byte) (decision, error) {
 	var d decision
 	text := strings.TrimSpace(string(data))
 	text = regexp.MustCompile(`(?s)<think>.*?</think>`).ReplaceAllString(text, "")
-	text = regexp.MustCompile("(?is)^\\\\s*```(?:json)?\\\\s*|\\\\s*```\\\\s*$").ReplaceAllString(text, "")
+	text = regexp.MustCompile("(?is)^\\s*```(?:json)?\\s*|\\s*```\\s*$").ReplaceAllString(text, "")
 	err := json.Unmarshal([]byte(strings.TrimSpace(text)), &d)
 	if err != nil {
-		decoder := json.NewDecoder(strings.NewReader(text))
-		for {
-			if scanErr := decoder.Decode(&d); scanErr != nil {
+		for start := 0; start < len(text); {
+			pos := strings.IndexByte(text[start:], '{')
+			if pos < 0 {
 				break
 			}
-			if d.Action != "" {
+			start += pos
+			decoder := json.NewDecoder(strings.NewReader(text[start:]))
+			if scanErr := decoder.Decode(&d); scanErr == nil && (d.Action == "keep" || d.Action == "rename") {
 				err = nil
 				break
 			}
+			start++
 		}
 	}
 	if err != nil || (d.Action != "keep" && d.Action != "rename") || (d.Action == "rename" && d.Title == "") {

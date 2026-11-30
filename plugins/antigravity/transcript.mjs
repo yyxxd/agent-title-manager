@@ -1,20 +1,23 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fingerprint, isTextConfirmation, recentTurns, textOf } from "./client.mjs";
+import { fingerprint, isTextConfirmation, recentTurns } from "./client.mjs";
 import { readTitle } from "./annotations.mjs";
 import { roots, safeID, safeStat, sameFileIdentity, samePath, transcriptPath } from "./paths.mjs";
 
 function clean(value) {
-  let text = textOf(value);
-  const request = text.match(/<USER_REQUEST\b[^>]*>([\s\S]*?)<\/USER_REQUEST>/i);
-  if (request) text = request[1];
+  const text = Array.isArray(value)
+    ? value.filter(part => part?.type === "text" && typeof part.text === "string").map(part => part.text).join("\n")
+    : typeof value === "string" ? value : "";
+  let cleaned = text;
+  const request = cleaned.match(/<USER_REQUEST\b[^>]*>([\s\S]*?)<\/USER_REQUEST>/i);
+  if (request) cleaned = request[1];
   for (const tag of ["ADDITIONAL_METADATA", "SYSTEM_MESSAGE", "USER_SETTINGS_CHANGE",
     "environment_context", "in-app-browser-context", "recommended_plugins",
     "skills_instructions", "app-context"]) {
-    text = text.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, "gi"), "");
+    cleaned = cleaned.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, "gi"), "");
   }
-  return text.trim().slice(0, 1500);
+  return cleaned.trim().slice(0, 1500);
 }
 
 const slashCommands = new Set(["/help", "/clear", "/reset", "/exit", "/quit"]);
