@@ -93,6 +93,21 @@ func (e *Engine) processSync() (bool, error) {
 	ctx = context.WithValue(ctx, syncTargetKey{}, SyncTarget{job.agent, job.sessionID, job.nativeHandle, job.title})
 	syncErr := e.syncer(ctx, job.orcaID, job.expected, job.title)
 	cancel()
+	if syncErr != nil && !errors.Is(syncErr, ErrSyncStale) && !errors.Is(syncErr, ErrSyncSkipped) {
+		for _, delay := range e.syncRetryDelays {
+			select {
+			case <-e.ctx.Done():
+				return true, nil
+			case <-time.After(delay):
+			}
+			ctx, cancel = context.WithTimeout(e.ctx, 12*time.Second)
+			syncErr = e.syncer(ctx, job.orcaID, job.expected, job.title)
+			cancel()
+			if syncErr == nil || errors.Is(syncErr, ErrSyncStale) || errors.Is(syncErr, ErrSyncSkipped) {
+				break
+			}
+		}
+	}
 	// An interrupted write can be read back and retried without invoking a model.
 	if e.ctx.Err() != nil {
 		return true, nil
@@ -124,6 +139,10 @@ func (e *Engine) processSync() (bool, error) {
 		if syncErr == nil {
 			_, err := tx.ExecContext(ctx, `UPDATE sessions SET orca_managed=? WHERE agent=? AND session_id=? AND orca_id=?`,
 				job.title, job.agent, job.sessionID, job.orcaID)
+			if err != nil {
+				return true, err
+			}
+			_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO title_operations(op_id,agent,session_id,surface,policy_id,ownership_state,after_title,claim_state,readback_confirmed,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, "orca:"+job.id, job.agent, job.sessionID, "orca", "orca_sync", OwnershipATM, job.title, Committed, 1, e.now().UnixMilli(), e.now().UnixMilli())
 			return true, err
 		}
 		return true, nil

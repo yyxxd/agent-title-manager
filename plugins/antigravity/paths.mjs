@@ -20,7 +20,7 @@ export function roots() {
     if (!dir || !isAbsolute(dir) || /^\\\\/.test(dir)) return [];
     const normalized = normalize(dir);
     const outsideHome = relative(home, normalized);
-    if (outsideHome && (isAbsolute(outsideHome) || outsideHome.split(/[\\/]/).includes(".."))) return [];
+    if (source === "environment" && outsideHome && (isAbsolute(outsideHome) || outsideHome.split(/[\\/]/).includes(".."))) return [];
     if (seen.has(normalized)) return [];
     seen.add(normalized);
     return [{ dir: resolve(dir), kind, surface: kind, source, rootId: `${kind}:${seen.size}` }];

@@ -140,7 +140,8 @@ export function completedTurn(identified) {
   const confirmationOnly = user.confirmation && !user.media && !user.tools &&
     (rows.slice(0, index).some(row => row.role === "user" && row.text) ||
       (collected.truncated && (user.step ?? 0) > 0 && Boolean(originalGoal(identified))));
-  return { user, answer, revision: id, totalUserTurns, turns: recentTurns(turns.map(({ role, text }) => ({ role, text }))), confirmationOnly };
+  return { user, answer, revision: id, totalUserTurns, truncated: collected.truncated,
+    turns: recentTurns(turns.map(({ role, text }) => ({ role, text }))), confirmationOnly };
 }
 
 export function snapshot(identified, input = {}) {
@@ -150,13 +151,11 @@ export function snapshot(identified, input = {}) {
   return { agent: "antigravity", sessionId: identified.sessionId, currentTitle,
     titleOrigin: currentTitle ? "unknown" : "auto",
     revision: turn.revision, project: typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : undefined,
-    turns: turn.turns, turnCount: Math.max(turn.totalUserTurns, collectedTurnCount(turn, turn.user.step)),
+    turns: turn.turns, turnCount: turn.truncated && (turn.user.step ?? 0) > 0 && Boolean(originalGoal(identified))
+      ? Math.max(2, turn.totalUserTurns) : turn.totalUserTurns,
     turnId: turn.user.step, surface: identified.surface ?? identified.kind, confirmationOnly: turn.confirmationOnly };
 }
 
-function collectedTurnCount(turn, step) {
-  return step > 0 ? 2 : 1;
-}
 
 export async function waitSnapshot(identified, input, { pause = delay, signal } = {}) {
   const intervals = [150, 350, 750, 1500, 2500];

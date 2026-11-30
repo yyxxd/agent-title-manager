@@ -184,7 +184,7 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 		s.protectionReason = decisionManual
 	}
 	if first {
-		agyTakeover := p.Agent == "antigravity" && p.TurnCount == 1 && p.TurnID != nil && !manual && p.TitleOrigin != "manual" && p.OrcaOrigin != "manual"
+		agyTakeover := p.Agent == "antigravity" && p.TurnCount == 1 && p.Revision != "" && !manual && p.TitleOrigin != "manual" && p.OrcaOrigin != "manual"
 		if agyTakeover {
 			var history bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM title_operations WHERE agent=? AND session_id=?)`, p.Agent, p.SessionID).Scan(&history); err != nil {
@@ -200,7 +200,14 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 		if err != nil {
 			return s, err
 		}
-		if !inFlight && p.TitleOrigin != "auto" {
+		var managed bool
+		if !inFlight && p.Agent == "antigravity" {
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM title_operations own WHERE own.agent=? AND own.session_id=? AND own.claim_state='committed' AND own.readback_confirmed=1 AND own.after_title=? AND NOT EXISTS (SELECT 1 FROM title_operations later WHERE later.agent=own.agent AND later.session_id=own.session_id AND later.created_at>own.updated_at AND later.ownership_state='user_owned'))`, p.Agent, p.SessionID, p.CurrentTitle).Scan(&managed)
+			if err != nil {
+				return s, err
+			}
+		}
+		if !inFlight && !managed && p.TitleOrigin != "auto" {
 			s.manual = true
 		}
 	}

@@ -45,10 +45,11 @@ type place struct {
 }
 
 type syncChecks struct {
-	validate NativeHandleValidator
-	read     NativeTitleReader
-	readChat NativeTitleReader
-	origin   func(context.Context, string, string, string) string
+	validate     NativeHandleValidator
+	read         NativeTitleReader
+	readChat     NativeTitleReader
+	origin       func(context.Context, string, string, string) string
+	matchManaged func(context.Context, string, string, string, string) (bool, error)
 }
 
 func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent, session, handle string, checks syncChecks) error {
@@ -87,7 +88,15 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 		}
 		if agent == "antigravity" && at.Kind == "chat" && *at.Title != title {
 			origin := resolvePlaceOrigin(ctx, at, checks.origin)
-			if origin != titleAuto {
+			if origin == titleManual {
+				if checks.matchManaged == nil {
+					return fmt.Errorf("%w: Orca chat title is protected", ErrSkipped)
+				}
+				managed, matchErr := checks.matchManaged(ctx, agent, session, "orca", *at.Title)
+				if matchErr != nil || !managed {
+					return fmt.Errorf("%w: Orca chat title is protected", ErrSkipped)
+				}
+			} else if origin != titleAuto {
 				return fmt.Errorf("%w: Orca chat title is protected", ErrSkipped)
 			}
 		}
