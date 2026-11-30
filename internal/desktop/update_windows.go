@@ -37,7 +37,6 @@ type updateController struct {
 	lastError  string
 	logMu      sync.Mutex
 	emit       func(string, any)
-	quit       func()
 	launch     func(string, string) error
 	stop       context.CancelFunc
 	done       chan struct{}

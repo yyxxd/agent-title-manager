@@ -153,6 +153,7 @@ func (s *Service) Call(ctx context.Context, method string, body string) (any, er
 			WithNames bool `json:"withNames"`
 		}
 		if err == nil && json.Unmarshal([]byte(body), &request) == nil && request.WithNames {
+			// Phase 0B allowlist: AddRecordNames is the sole legacy synchronous host lookup.
 			value = engine.AddRecordNames(ctx, value, s.backend.RecordNames)
 		}
 		return value, err

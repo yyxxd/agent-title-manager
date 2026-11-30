@@ -20,13 +20,17 @@ const (
 var (
 	secretPattern       = regexp.MustCompile(`(?i)(bearer\s+|(?:api[_-]?key|token|password|secret|credential)\s*[:=]\s*)[^\s,"']+`)
 	quotedSecretPattern = regexp.MustCompile(`(?i)((?:api[_-]?key|token|password|secret|credential)\s*[:=]\s*)["'][^"']*["']`)
+	urlSecretPattern    = regexp.MustCompile(`(?i)([?&](?:key|token)=)[^&#\s]+`)
+	knownKeyPattern     = regexp.MustCompile(`(?i)(?:sk-[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+)`)
 )
 
 // Redact removes common credential values. Callers must never pass title or
 // conversation content to the logging API.
 func Redact(s string) string {
 	s = quotedSecretPattern.ReplaceAllString(s, `${1}[REDACTED]`)
-	return secretPattern.ReplaceAllString(s, `${1}[REDACTED]`)
+	s = secretPattern.ReplaceAllString(s, `${1}[REDACTED]`)
+	s = urlSecretPattern.ReplaceAllString(s, `${1}[REDACTED]`)
+	return knownKeyPattern.ReplaceAllString(s, `[REDACTED]`)
 }
 
 type RotatingWriter struct {
@@ -56,9 +60,13 @@ func New(path string, maxBytes int64, backups int) (*RotatingWriter, error) {
 }
 
 func Default() (*RotatingWriter, error) {
-	base, err := os.UserConfigDir()
-	if err != nil {
-		return nil, err
+	base := os.Getenv("LOCALAPPDATA")
+	if base == "" {
+		var err error
+		base, err = os.UserCacheDir()
+		if err != nil {
+			return nil, err
+		}
 	}
 	return New(filepath.Join(base, "AgentTitleManager", "logs", "atm.log"), DefaultMaxBytes, DefaultBackups)
 }
@@ -93,10 +101,10 @@ func (w *RotatingWriter) rotateLocked() error {
 			return err
 		}
 	}
-	if err := os.Rename(w.path, w.path+".1"); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(w.path + ".1"); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if err := os.Remove(w.path); err != nil && !os.IsNotExist(err) {
+	if err := os.Rename(w.path, w.path+".1"); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	w.size = 0
@@ -106,8 +114,15 @@ func (w *RotatingWriter) rotateLocked() error {
 func (w *RotatingWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for _, raw := range strings.Split(strings.ReplaceAll(string(p), "\r\n", "\n"), "\n") {
-		if raw == "" && len(p) > 0 && p[len(p)-1] == '\n' {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if w.file == nil {
+		return 0, os.ErrClosed
+	}
+	lines := strings.Split(strings.ReplaceAll(string(p), "\r\n", "\n"), "\n")
+	for i, raw := range lines {
+		if i == len(lines)-1 && raw == "" && p[len(p)-1] == '\n' {
 			continue
 		}
 		b := []byte(Redact(raw) + "\n")

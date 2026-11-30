@@ -61,6 +61,8 @@ export function ModelApiFields({
   useEffect(() => {
     setModels(undefined);
     modelsAction.reset();
+    // modelsAction 仅用于目标变化时清理，避免 action 对象身份变化引入循环。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetKey, credentialRevision]);
 
   const generationUrl = listing.value && (apiModel ? generation.value?.generationUrl : listing.value.generationUrl);

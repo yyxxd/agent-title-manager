@@ -31,22 +31,24 @@ jobs:
         with:
           node-version: 22
 
-      - uses: golangci/golangci-lint-action@v6
+      - uses: golangci/golangci-lint-action@v7
         with:
-          version: v1.62.2
+          version: v2.15.0
           install-only: true
 
       - name: Frontend build
         run: |
           pnpm --dir frontend install --frozen-lockfile
           pnpm --dir frontend build
+          go vet -tags production ./...
+          go build -tags production ./cmd/atm
 
       - name: Go formatting and static checks
         shell: pwsh
         run: |
           if ((gofmt -l . | Measure-Object).Count -ne 0) { throw 'gofmt required' }
           go vet ./...
-          golangci-lint run --version
+          golangci-lint --version
           golangci-lint run
           node scripts/check-architecture.mjs
 

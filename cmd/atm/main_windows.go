@@ -36,16 +36,16 @@ func main() {
 }
 
 func run() error {
-	logSink, err := applog.Default()
+	dir, scope, err := ipc.Profile()
+	if err != nil {
+		return err
+	}
+	logSink, err := applog.New(filepath.Join(dir, "logs", "atm.log"), applog.DefaultMaxBytes, applog.DefaultBackups)
 	if err != nil {
 		return err
 	}
 	defer logSink.Close()
 	log.SetOutput(logSink)
-	dir, scope, err := ipc.Profile()
-	if err != nil {
-		return err
-	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err

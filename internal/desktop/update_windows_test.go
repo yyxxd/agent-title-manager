@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/yyxxd/agent-title-manager/internal/update"
@@ -43,9 +44,9 @@ func TestUpdateCheckAndInstallFlow(t *testing.T) {
 	manifest.Signature = sig
 	release := map[string]any{"tag_name": "v0.1.7", "draft": false, "prerelease": false,
 		"body": "测试说明", "assets": []map[string]any{
-		{"name": "update-manifest.json", "browser_download_url": "/manifest"},
-		{"name": "setup.exe", "size": len(installer), "browser_download_url": "/installer"},
-	}}
+			{"name": "update-manifest.json", "browser_download_url": "/manifest"},
+			{"name": "setup.exe", "size": len(installer), "browser_download_url": "/installer"},
+		}}
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -118,6 +119,36 @@ func TestUpdateInstallRejectsUnknownParams(t *testing.T) {
 	_, err = c.install(context.Background(), json.RawMessage(`{"evil":1}`))
 	if err == nil {
 		t.Fatal("expected invalid params error")
+	}
+}
+
+func TestUpdateControllerConcurrentLifecycleAndLogRotation(t *testing.T) {
+	c, err := NewUpdateController(t.TempDir(), t.TempDir(), "0.1.6", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.enabled = true
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); c.bind(func(string, any) {}); c.emitEvent("desktop:update-state", nil) }()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c.start(ctx)
+	c.stopWorker()
+	c.start(ctx)
+	c.stopWorker()
+	cancel()
+	wg.Wait()
+	for i := 0; i < 1200; i++ {
+		c.logResult("concurrent", errors.New(strings.Repeat("x", 1200)))
+	}
+	data, err := os.ReadFile(filepath.Join(c.dataDir, "updates", "update.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) > 1<<20 || (len(data) > 0 && data[len(data)-1] != '\n') {
+		t.Fatalf("rotated log boundary invalid: %d", len(data))
 	}
 }
 

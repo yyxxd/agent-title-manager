@@ -1,24 +1,24 @@
 import { readFile, readdir } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { join, relative } from 'node:path';
 import { execFileSync } from 'node:child_process';
-
-const root = new URL('..', import.meta.url).pathname.replace(/^\//, '').replaceAll('/', '\\');
+const root = fileURLToPath(new URL('..', import.meta.url));
 const engineImports = execFileSync('go', ['list', '-f', '{{join .Imports "\\n"}}', './internal/engine'], { cwd: root, encoding: 'utf8' });
-if (engineImports.includes('/internal/desktop')) throw new Error('engine must not import desktop');
+for (const forbidden of ['/internal/desktop', '/internal/orcasync', '/internal/pluginmgr']) if (engineImports.includes(forbidden)) throw new Error(`engine must not import ${forbidden}`);
 const service = await readFile(join(root, 'internal', 'desktop', 'service_windows.go'), 'utf8');
-const calls = [...service.matchAll(/exec\.Command(?:Context)?\s*\(/g)].map((m) => m.index);
-if (calls.length) throw new Error('new synchronous host CLI call found in desktop service');
+if ([...service.matchAll(/engine\.AddRecordNames\s*\(/g)].length !== 1 || !service.includes('Phase 0B allowlist')) throw new Error('AddRecordNames must remain a single explicit Phase 0B allowlist');
+if (/exec\.Command(?:Context)?\s*\(|\.Run\(\)|\.Output\(\)/.test(service)) throw new Error('new synchronous host CLI call found in desktop service');
+const failure = await readFile(join(root, 'internal', 'engine', 'failure.go'), 'utf8');
+const decision = await readFile(join(root, 'internal', 'engine', 'decisions.go'), 'utf8');
+const records = await readFile(join(root, 'frontend', 'src', 'Records.tsx'), 'utf8');
+const values = (source, pattern) => [...source.matchAll(pattern)].map((match) => match[1]);
+const failureKeys = values(failure, /^\s*failure\w+\s+failureCode\s*=\s*"([^"]+)"/gm);
+const decisionKeys = values(decision, /^\s*decision\w+\s*=\s*"([^"]+)"/gm);
+const frontendKeys = (name) => { const block = records.match(new RegExp(`const ${name}: Record<string, string> = \\{([\\s\\S]*?)\\n\\};`)); return block ? values(block[1], /^\s*([A-Za-z0-9_]+):/gm) : []; };
+const assertSame = (label, backend, frontend) => { const allowed = new Set(label === 'failure' ? ['title_too_long'] : ['baseline_unverified', 'conditional_write_unavailable', 'orca_title_protected', 'pending_proposal']); const drift = [...new Set([...backend, ...frontend])].filter((key) => !allowed.has(key) && (backend.includes(key) !== frontend.includes(key))); if (drift.length) throw new Error(`${label} enum drift: ${drift.join(', ')}`); };
+assertSame('failure', failureKeys, frontendKeys('failureMessages')); assertSame('decision', decisionKeys, frontendKeys('decisionMessages'));
 const files = [];
-async function walk(dir) { for (const e of await readdir(dir, { withFileTypes: true })) { const p = join(dir, e.name); if (e.isDirectory() && !['node_modules', 'dist', '.git'].includes(e.name)) await walk(p); else if (e.isFile() && /\.(go|ts|tsx|mjs)$/.test(e.name)) files.push(p); } }
-await walk(root);
-const oversized = [];
-for (const file of files) { const lines = (await readFile(file, 'utf8')).split(/\r?\n/).length; if (lines > 300) oversized.push(relative(root, file)); }
-const baseline = new Set([
-  'internal/desktop/service_windows.go', 'internal/desktop/update_windows.go', 'internal/engine/events.go', 'internal/engine/model.go', 'internal/engine/session_records.go',
-  'internal/engine/api_protocols_test.go', 'internal/engine/decision_records_test.go', 'internal/engine/engine_test.go', 'internal/engine/naming_schedule_test.go', 'internal/engine/session_records_test.go', 'internal/engine/subscription_catalog.go', 'internal/engine/subscription_test.go',
-  'internal/orcasync/sync.go', 'internal/pluginmgr/manager.go', 'internal/update/helper_windows.go', 'internal/update/update.go', 'internal/update/update_test.go',
-  'frontend/src/Agents.tsx', 'frontend/src/Models.tsx', 'frontend/src/Overview.tsx', 'frontend/src/Records.tsx', 'frontend/src/Update.tsx', 'plugins/tests/adapters.test.mjs',
-]);
-const newOversized = oversized.filter((x) => !baseline.has(x.replaceAll('\\', '/')));
-if (newOversized.length) throw new Error(`files over 300 lines without baseline: ${newOversized.join(', ')}`);
-console.log(`architecture checks passed, oversized baseline: ${oversized.length}`);
+async function walk(dir) { for (const entry of await readdir(dir, { withFileTypes: true })) { const path = join(dir, entry.name); if (entry.isDirectory() && !['node_modules', 'dist', '.git'].includes(entry.name)) await walk(path); else if (entry.isFile() && /\.(go|ts|tsx|mjs)$/.test(entry.name)) files.push(path); } }
+await walk(root); const oversized = []; for (const file of files) if ((await readFile(file, 'utf8')).split(/\r?\n/).length > 300) oversized.push(relative(root, file).replaceAll('\\', '/'));
+const baseline = new Set(['internal/desktop/service_windows.go','internal/desktop/update_windows.go','internal/engine/events.go','internal/engine/model.go','internal/engine/session_records.go','internal/engine/api_protocols_test.go','internal/engine/decision_records_test.go','internal/engine/engine_test.go','internal/engine/naming_schedule_test.go','internal/engine/session_records_test.go','internal/engine/subscription_catalog.go','internal/engine/subscription_test.go','internal/orcasync/sync.go','internal/pluginmgr/manager.go','internal/update/helper_windows.go','internal/update/update.go','internal/update/update_test.go','frontend/src/Agents.tsx','frontend/src/Models.tsx','frontend/src/Overview.tsx','frontend/src/Records.tsx','frontend/src/Update.tsx','plugins/tests/adapters.test.mjs']);
+const newOversized = oversized.filter((file) => !baseline.has(file)); if (newOversized.length) throw new Error(`files over 300 lines without baseline: ${newOversized.join(', ')}`); console.log(`architecture checks passed, oversized baseline: ${oversized.length}`);

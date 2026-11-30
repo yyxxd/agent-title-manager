@@ -183,6 +183,8 @@ export function useLoad<T>(
     return () => {
       cancelled = true;
     };
+    // 调用方负责保证 load 与 key 生命周期一致，避免每次渲染重复请求。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, retainValue]);
   const settled = state?.key === key;
   return settled
