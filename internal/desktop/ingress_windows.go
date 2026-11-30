@@ -20,9 +20,10 @@ type eventKey struct {
 }
 
 type pendingEvent struct {
-	key    eventKey
-	fields map[string]json.RawMessage
-	probe  bool
+	key             eventKey
+	fields          map[string]json.RawMessage
+	probe           bool
+	ready, complete chan struct{}
 }
 
 type eventIngress struct {
@@ -31,6 +32,7 @@ type eventIngress struct {
 	mutex        sync.Mutex
 	pending      map[eventKey]struct{}
 	sessionLocks map[string]*sync.Mutex
+	sessionTails map[string]chan struct{}
 	late         *lateBindings
 	workers      sync.WaitGroup
 	pumpCancel   context.CancelFunc
@@ -41,7 +43,7 @@ func startIngress(parent context.Context, backend Backend) *eventIngress {
 	pumpCtx, pumpCancel := context.WithCancel(parent)
 	ingress := &eventIngress{
 		done: make(chan struct{}), queue: make(chan pendingEvent, 24),
-		pending: make(map[eventKey]struct{}), sessionLocks: make(map[string]*sync.Mutex), late: startLateBindings(parent, backend),
+		pending: make(map[eventKey]struct{}), sessionLocks: make(map[string]*sync.Mutex), sessionTails: make(map[string]chan struct{}), late: startLateBindings(parent, backend),
 		pumpCancel: pumpCancel, pumpDone: make(chan struct{}),
 	}
 	workerCount := 1
@@ -53,7 +55,11 @@ func startIngress(parent context.Context, backend Backend) *eventIngress {
 		go ingress.run(context.WithoutCancel(parent), backend)
 	}
 	go func() { ingress.workers.Wait(); close(ingress.done) }()
-	if backend.InboxClaimDue != nil { go ingress.pump(pumpCtx, backend) } else { close(ingress.pumpDone) }
+	if backend.InboxClaimDue != nil {
+		go ingress.pump(pumpCtx, backend)
+	} else {
+		close(ingress.pumpDone)
+	}
 	return ingress
 }
 
@@ -156,8 +162,16 @@ func (ingress *eventIngress) add(event pendingEvent) (queued, duplicate bool, er
 	if !event.probe && !ingress.hasSession(event.key) {
 		return false, false, nil
 	}
+	session := event.key.agent + "\x00" + event.key.session
+	event.ready = ingress.sessionTails[session]
+	if event.ready == nil {
+		event.ready = make(chan struct{})
+		close(event.ready)
+	}
+	event.complete = make(chan struct{})
 	select {
 	case ingress.queue <- event:
+		ingress.sessionTails[session] = event.complete
 		ingress.pending[event.key] = struct{}{}
 		return true, false, nil
 	default:

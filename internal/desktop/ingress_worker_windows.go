@@ -64,6 +64,9 @@ func (ingress *eventIngress) replayDue(ctx context.Context, backend Backend) err
 func (ingress *eventIngress) run(ctx context.Context, backend Backend) {
 	defer ingress.workers.Done()
 	for event := range ingress.queue {
+		if event.ready != nil {
+			<-event.ready
+		}
 		session := event.key.agent + "\x00" + event.key.session
 		ingress.mutex.Lock()
 		lock := ingress.sessionLocks[session]
@@ -88,6 +91,9 @@ func (ingress *eventIngress) run(ctx context.Context, backend Backend) {
 			}
 		}
 		lock.Unlock()
+		if event.complete != nil {
+			close(event.complete)
+		}
 		ingress.mutex.Lock()
 		delete(ingress.pending, event.key)
 		ingress.mutex.Unlock()
