@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/yyxxd/agent-title-manager/internal/platform"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -281,8 +282,4 @@ func editHostHooks(root object, id, entry string, adding bool) (bool, error) {
 	return changed, err
 }
 
-func samePath(a, b string) bool {
-	a = filepath.Clean(filepath.FromSlash(strings.ReplaceAll(a, "\\", "/")))
-	b = filepath.Clean(filepath.FromSlash(strings.ReplaceAll(b, "\\", "/")))
-	return strings.EqualFold(a, b)
-}
+func samePath(a, b string) bool { return platform.SamePath(a, b) }

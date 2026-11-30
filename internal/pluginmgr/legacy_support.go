@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"time"
 )
 
 var stagedPackageName = regexp.MustCompile(`^pkg-[0-9]{8}-[0-9]+$`)
@@ -24,7 +25,8 @@ func (m *Manager) cleanLegacyAdapters(ctx context.Context) error {
 		if state.Pending != nil {
 			return nil, nil
 		}
-		return nil, cleanRetiredPackages(parent, state)
+		_ = cleanRetiredPackages(parent, state)
+		return nil, cleanOrphanPackages(parent, state, time.Now())
 	})
 	return err
 }

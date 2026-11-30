@@ -5,7 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"syscall"
+
+	"github.com/yyxxd/agent-title-manager/internal/platform"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -66,5 +67,5 @@ func credential(input []byte, decrypt bool) ([]byte, error) {
 }
 
 func hideProcess(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+	platform.HideProcess(cmd)
 }

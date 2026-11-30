@@ -67,6 +67,7 @@ func Open(dataDir string, syncer func(context.Context, string, string, string) e
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return nil, err
 	}
+	_ = cleanupExecDirs(dataDir, time.Now())
 	lock, err := lockDirectory(filepath.Join(dataDir, "engine.lock"))
 	if err != nil {
 		return nil, err

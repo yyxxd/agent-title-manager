@@ -12,6 +12,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/yyxxd/agent-title-manager/internal/platform"
 )
 
 var kernel = syscall.NewLazyDLL("kernel32.dll")
@@ -62,7 +64,7 @@ func antigravityPathLiteral(path string) string {
 }
 
 func hideProcess(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	platform.HideProcess(cmd)
 }
 
 func isReparse(info fs.FileInfo) bool {
