@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -90,19 +91,22 @@ func TestPhase2NonAGYUnknownTitleRemainsProtected(t *testing.T) {
 }
 
 func TestPhase2SyncRetryWritesOrcaLedger(t *testing.T) {
-	var attempts int
-	e := engineAt(t, t.TempDir(), nil)
-	e.setSyncRetryDelays([]time.Duration{5 * time.Millisecond, 10 * time.Millisecond})
-	e.syncer = func(ctx context.Context, _, _, _ string) error {
-		attempts++
+	var attempts atomic.Int32
+	var persistent atomic.Bool
+	e := engineAt(t, t.TempDir(), func(ctx context.Context, _, _, _ string) error {
+		attempt := attempts.Add(1)
 		if _, ok := SyncTargetFromContext(ctx); !ok {
 			t.Error("sync target missing")
 		}
-		if attempts == 1 {
+		if persistent.Load() || attempt == 3 {
+			return errors.New("persistent")
+		}
+		if attempt == 1 {
 			return errors.New("transient")
 		}
 		return nil
-	}
+	})
+	e.setSyncRetryDelays([]time.Duration{5 * time.Millisecond, 10 * time.Millisecond})
 	expected := "旧标题"
 	now := time.Now().UnixMilli()
 	if _, err := e.db.Exec(`INSERT INTO sessions(agent,session_id,revision,title,manual,orca_id) VALUES(?,?,?,?,?,?)`, "antigravity", "phase2-sync", "r1", "规范标题", 0, "orca-sync"); err != nil {
@@ -111,10 +115,10 @@ func TestPhase2SyncRetryWritesOrcaLedger(t *testing.T) {
 	if _, err := e.db.Exec(`INSERT INTO events(id,agent,session_id,revision,native_only,base,title,status,orca_id,orca_base,orca_origin,sync_status,created,updated,native_handle) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, "sync-r1", "antigravity", "phase2-sync", "r1", 1, "规范标题", "规范标题", "native", "orca-sync", expected, "auto", "pending", now, now, "phase2-sync"); err != nil {
 		t.Fatal(err)
 	}
-	worked, err := e.processSync()
-	if err != nil || !worked {
-		t.Fatalf("processSync: %v %v", worked, err)
-	}
+	eventually(t, func() bool {
+		var state string
+		return e.db.QueryRow(`SELECT claim_state FROM title_operations WHERE agent=? AND session_id=?`, "antigravity", "phase2-sync").Scan(&state) == nil && state == "committed"
+	})
 	var surface, claim, ownership string
 	var readback int
 	if err := e.db.QueryRow(`SELECT surface,claim_state,readback_confirmed,ownership_state FROM title_operations WHERE agent=? AND session_id=?`, "antigravity", "phase2-sync").Scan(&surface, &claim, &readback, &ownership); err != nil {
@@ -123,7 +127,7 @@ func TestPhase2SyncRetryWritesOrcaLedger(t *testing.T) {
 	if surface != "orca" || claim != "committed" || readback != 1 || ownership != "atm_owned" {
 		t.Fatalf("ledger %s %s %d %s", surface, claim, readback, ownership)
 	}
-	e.syncer = func(context.Context, string, string, string) error { return errors.New("persistent") }
+	persistent.Store(true)
 	managed := "规范标题"
 	if _, err := e.db.Exec(`UPDATE sessions SET title=?,orca_managed=? WHERE agent=? AND session_id=?`, "再次标题", managed, "antigravity", "phase2-sync"); err != nil {
 		t.Fatal(err)
@@ -131,14 +135,10 @@ func TestPhase2SyncRetryWritesOrcaLedger(t *testing.T) {
 	if _, err := e.db.Exec(`INSERT INTO events(id,agent,session_id,revision,native_only,base,title,status,orca_id,orca_base,orca_origin,sync_status,created,updated,native_handle) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, "sync-r2", "antigravity", "phase2-sync", "r2", 1, "再次标题", "再次标题", "native", "orca-sync", managed, "auto", "pending", now+1, now+1, "phase2-sync"); err != nil {
 		t.Fatal(err)
 	}
-	worked, err = e.processSync()
-	if err != nil || !worked {
-		t.Fatalf("failed processSync: %v %v", worked, err)
-	}
 	var status string
-	if err := e.db.QueryRow(`SELECT sync_status FROM events WHERE revision='r2'`).Scan(&status); err != nil {
-		t.Fatal(err)
-	}
+	eventually(t, func() bool {
+		return e.db.QueryRow(`SELECT sync_status FROM events WHERE revision='r2'`).Scan(&status) == nil && status == "failed"
+	})
 	if status != "failed" {
 		t.Fatalf("sync status=%s", status)
 	}

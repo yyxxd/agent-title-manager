@@ -22,7 +22,13 @@ func TestPhase2ManagedConversationUserSourceFailsClosed(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &cliFixture{t: t, title: "Antigravity Chat", write: true, agent: "antigravity"}
-			err := syncWithChecks(context.Background(), f.run, "codex_chat", "Antigravity Chat", "规范标题", "antigravity", nativeFixture, nativeFixture, syncChecks{
+			run := func(ctx context.Context, args ...string) ([]byte, error) {
+				if args[0] == "agent" && args[1] == "show" && args[2] == nativeFixture {
+					return providerMapping("codex_chat")
+				}
+				return f.run(ctx, args...)
+			}
+			err := syncWithChecks(context.Background(), run, "codex_chat", "Antigravity Chat", "规范标题", "antigravity", nativeFixture, nativeFixture, syncChecks{
 				read:         func(context.Context, string, string, string) (string, error) { return "规范标题", nil },
 				origin:       func(context.Context, string, string, string) string { return titleManual },
 				matchManaged: tc.match,

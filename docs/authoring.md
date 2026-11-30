@@ -52,7 +52,7 @@
 
 首次打开已有原生标题时，可发送 `nativeTitleOnly: true`、真实 `currentTitle`、`turns: []` 和经过验证的 Orca 绑定。该事件由核心走原名同步路径。没有 Orca 绑定时无需发送此事件。
 
-使用 Orca 后，先以宿主原生 handle 查询 `orca agent show <原生 handle> --json`，再按 Orca 返回的唯一 ID 反查 `orca agent show orca_session_id:<原始 ID> --json`。校验 Agent 类型、唯一活动位置和注入身份（如有），把原始 ID、已观测标题及原生 handle 分别放到 `orcaSessionId`、`orcaTitle`、`orcaNativeHandle`。Codex 与 Claude 用原生会话 ID 反查。Pi 用 `getSessionFile()` 反查，协议会话键仍然用 `getSessionId()`。当前 Orca CLI 的显示结果没有标题来源，适配器上报 `orcaTitleOrigin: "unknown"`，空标题以空字符串传递。非空且来源未知的现有标题可由桌面明确采用。查不到唯一映射时省略 Orca 字段，Agent 的原生命名仍可工作。 Orca 绑定与标题来源统一由桌面服务侧 `orcasync` 解析，插件不直接调用 `orca` CLI。
+Orca 绑定与标题来源统一由桌面服务侧 `orcasync` 解析，插件按协议上报原生标识和提示即可，不直接调用 `orca` CLI。
 
 ## 第一方发布目录
 
