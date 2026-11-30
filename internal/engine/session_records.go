@@ -81,6 +81,7 @@ const groupedAttention = `(e.status IN ('failed','needs_review')
 	OR (e.sync_status='blocked' AND ` + currentSyncSession + `) OR ` + recordAdoptable + `)`
 
 func groupedPage(ctx context.Context, tx *sql.Tx, local *time.Location, cte string, args []any, p listRequest, limit int) ([]record, recordCounts, error) {
+	cteArgs := append([]any(nil), args...)
 	where, order := " WHERE 1", "coalesce(g.changed,0)"
 	switch p.Filter {
 	case "all":
@@ -88,7 +89,9 @@ func groupedPage(ctx context.Context, tx *sql.Tx, local *time.Location, cte stri
 	case "attention":
 		where, order = " WHERE g.attention=1", "g.checked"
 	case "locked":
-		where = " WHERE s.protection_reason='manual_locked'"
+		where = " WHERE (s.protection_reason='manual_locked' OR s.manual=1)"
+	case "recent":
+		order = "g.checked"
 	case "", "changes":
 		where = " WHERE g.has_change=1"
 	default:
@@ -103,17 +106,19 @@ func groupedPage(ctx context.Context, tx *sql.Tx, local *time.Location, cte stri
 		where += " AND (" + order + ",g.first_row)<(?,?)"
 		args = append(args, p.Before.Updated, p.Before.RowID)
 	}
-	rows, err := tx.QueryContext(ctx, cte+`
-		SELECT e.id,g.agent,g.session_id,e.revision,s.title,e.base,e.status,
+	rows, err := tx.QueryContext(ctx, cte+`, totals AS (
+		SELECT COUNT(*) AS total,coalesce(SUM(unread),0) AS unread,coalesce(SUM(attention),0) AS attention,
+			coalesce(SUM(failed),0) AS failed,coalesce(SUM(sync_failed),0) AS sync_failed,
+			coalesce(SUM(protected),0) AS protected FROM current
+	)
+	SELECT e.id,g.agent,g.session_id,e.revision,s.title,e.base,e.status,
 			coalesce(f.sync_status,CASE WHEN e.sync_status='failed' THEN '' ELSE e.sync_status END),
 			coalesce(f.sync_error,CASE WHEN e.sync_status='failed' THEN '' ELSE e.sync_error END),e.updated,
 			e.failure_code,e.failure_length,e.failure_limit,e.decision_reason,g.first_row,e.orca_origin,`+recordAdoptable+`,
 			s.orca_id,s.protection_reason,s.session_kind,g.checked,`+order+`,g.sync_failed,
 			CASE WHEN e.status='needs_review' THEN e.title ELSE '' END,coalesce(f.id,''),
-			(SELECT COUNT(*) FROM current),(SELECT coalesce(SUM(unread),0) FROM current),
-			(SELECT coalesce(SUM(attention),0) FROM current),(SELECT coalesce(SUM(failed),0) FROM current),
-			(SELECT coalesce(SUM(sync_failed),0) FROM current),(SELECT coalesce(SUM(protected),0) FROM current)
-		FROM current g JOIN sessions s USING(agent,session_id)
+			totals.total,totals.unread,totals.attention,totals.failed,totals.sync_failed,totals.protected
+		FROM current g JOIN sessions s USING(agent,session_id) CROSS JOIN totals
 		JOIN events e ON e.rowid=g.representative LEFT JOIN events f ON f.rowid=g.retry`+where+`
 		ORDER BY `+order+` DESC,g.first_row DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
@@ -147,7 +152,7 @@ func groupedPage(ctx context.Context, tx *sql.Tx, local *time.Location, cte stri
 	}
 	if first {
 		row := tx.QueryRowContext(ctx, cte+` SELECT COUNT(*),coalesce(SUM(unread),0),coalesce(SUM(attention),0),
-			coalesce(SUM(failed),0),coalesce(SUM(sync_failed),0),coalesce(SUM(protected),0) FROM current`, args...)
+			coalesce(SUM(failed),0),coalesce(SUM(sync_failed),0),coalesce(SUM(protected),0) FROM current`, cteArgs...)
 		if err := row.Scan(&counts.Total, &counts.Unread, &counts.Attention, &counts.Failed, &counts.SyncFailed, &counts.Protected); err != nil {
 			return nil, recordCounts{}, err
 		}

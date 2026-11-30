@@ -41,49 +41,6 @@ type Engine struct {
 	onChange            []func(ChangeEvent)
 }
 
-type ChangeEvent struct {
-	Unread int    `json:"unread"`
-	Reason string `json:"reason"`
-	At     string `json:"at"`
-}
-
-// OnChange subscribes to committed state changes. Callbacks run asynchronously
-// after the write transaction has committed and must not perform writes.
-func (e *Engine) OnChange(callback func(ChangeEvent)) func() {
-	e.changeMu.Lock()
-	e.onChange = append(e.onChange, callback)
-	index := len(e.onChange) - 1
-	e.changeMu.Unlock()
-	return func() {
-		e.changeMu.Lock()
-		if index < len(e.onChange) {
-			e.onChange[index] = nil
-		}
-		e.changeMu.Unlock()
-	}
-}
-
-func (e *Engine) notifyChange(reason string) {
-	e.changeMu.RLock()
-	callbacks := append([]func(ChangeEvent){}, e.onChange...)
-	e.changeMu.RUnlock()
-	if len(callbacks) == 0 {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		var unread int
-		_ = e.reader().QueryRowContext(ctx, "SELECT COUNT(*) FROM events e WHERE "+recordUnread).Scan(&unread)
-		event := ChangeEvent{Unread: unread, Reason: reason, At: e.now().UTC().Format(time.RFC3339Nano)}
-		for _, callback := range callbacks {
-			if callback != nil {
-				callback(event)
-			}
-		}
-	}()
-}
-
 // Open starts one durable worker per queue. dataDir belongs to a single running engine.
 func Open(dataDir string, syncer func(context.Context, string, string, string) error, enabled ...func(context.Context, string) bool) (*Engine, error) {
 	if dataDir == "" {

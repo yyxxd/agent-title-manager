@@ -17,6 +17,9 @@ type RecordNameCache struct {
 	mu       sync.Mutex
 	values   map[string]entry
 	active   map[string]struct{}
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
 }
 
 type entry struct {
@@ -28,7 +31,25 @@ func NewRecordNameCache(read engine.RecordNameReader, ttl time.Duration, onChang
 	if ttl <= 0 {
 		ttl = 60 * time.Second
 	}
-	return &RecordNameCache{read: read, ttl: ttl, onChange: onChange, values: make(map[string]entry), active: make(map[string]struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &RecordNameCache{read: read, ttl: ttl, onChange: onChange, values: make(map[string]entry), active: make(map[string]struct{}), ctx: ctx, cancel: cancel}
+}
+
+func (c *RecordNameCache) SetOnChange(callback func(map[string]engine.RecordName)) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.onChange = callback
+	c.mu.Unlock()
+}
+
+func (c *RecordNameCache) Close() {
+	if c == nil {
+		return
+	}
+	c.cancel()
+	c.wg.Wait()
 }
 
 // CachedRecordNames never waits for a host process. Missing names are loaded
@@ -76,8 +97,10 @@ func (c *RecordNameCache) refresh(parent context.Context, keys []engine.RecordId
 	if len(unique) == 0 {
 		return
 	}
+	c.wg.Add(1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer c.wg.Done()
+		ctx, cancel := context.WithTimeout(c.ctx, 2*time.Second)
 		defer cancel()
 		names := c.read(ctx, unique)
 		changed := make(map[string]engine.RecordName)
@@ -93,8 +116,11 @@ func (c *RecordNameCache) refresh(parent context.Context, keys []engine.RecordId
 			}
 		}
 		c.mu.Unlock()
-		if len(changed) > 0 && c.onChange != nil {
-			c.onChange(changed)
+		c.mu.Lock()
+		onChange := c.onChange
+		c.mu.Unlock()
+		if len(changed) > 0 && onChange != nil {
+			onChange(changed)
 		}
 	}()
 }

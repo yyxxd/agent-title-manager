@@ -55,11 +55,13 @@ func run() error {
 		plugins := pluginmgr.New(dir, bundle)
 		plugins.SetBuildVersion(desktop.BuildVersion())
 		orca := orcaIntegration(plugins)
+		names := orcasync.NewRecordNameCache(orca.RecordNames, 60*time.Second, nil)
 		core, err := engine.Open(dir, syncer(orca), func(ctx context.Context, id string) bool {
 			enabled, err := plugins.Enabled(ctx, id)
 			return err == nil && enabled
 		})
 		if err != nil {
+			names.Close()
 			return desktop.Backend{}, err
 		}
 		return desktop.Backend{
@@ -72,6 +74,7 @@ func run() error {
 			RetryBinding: orca.RetryBinding, NativeTitleMatches: orca.NativeTitleMatches,
 			ReadProtectionTitles: orca.ReadProtectionTitles,
 			RecordNames:          orca.RecordNames,
+			RecordNameCache:      names,
 			AttachBinding:        core.AttachBinding, Close: core.Close,
 			Observe: func(ctx context.Context) {
 				desktop.RunObservers(ctx, plugins.Changes,

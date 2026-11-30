@@ -101,6 +101,7 @@ func (e *Engine) processModel() (bool, error) {
 		return true, errors.Join(err, e.finishModel(job, result))
 	}
 	if err != nil {
+		e.notifyChange("model.failed")
 		return true, err
 	}
 	return true, e.finishModel(job, result)
@@ -170,6 +171,9 @@ func (e *Engine) finishModel(job *modelJob, r modelResult) error {
 			status, title, now, finalized, reason.Code, reason.Length, reason.Limit, decisionReason, job.id)
 		return true, err
 	})
+	if err == nil {
+		e.notifyChange("model.finished")
+	}
 	return err
 }
 

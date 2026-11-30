@@ -29,6 +29,7 @@ type Backend struct {
 	NativeTitleMatches   func(context.Context, string, string, string, string) (bool, error)
 	ReadProtectionTitles func(context.Context, string, string, string, string) (string, *string, error)
 	RecordNames          engine.RecordNameReader
+	RecordNameCache      *orcasync.RecordNameCache
 	OnChange             func(func(engine.ChangeEvent)) func()
 	AttachBinding        func(context.Context, engine.ConfirmedBinding) error
 	Observe              func(context.Context)
@@ -54,11 +55,13 @@ type Service struct {
 	pendingAutoUpdate any
 	updater           *updateController
 	stopObserver      func()
+	recordNamesStop   func()
 	changeInput       chan engine.ChangeEvent
 	changeStop        chan struct{}
 	changeDone        chan struct{}
 	changeUnsubscribe func()
 	pendingChange     any
+	pendingNames      any
 }
 
 func (s *Service) bindEmitter(emit func(string, any)) {
@@ -70,6 +73,10 @@ func (s *Service) bindEmitter(emit func(string, any)) {
 	if s.pendingChange != nil {
 		emit("records:changed", s.pendingChange)
 		s.pendingChange = nil
+	}
+	if s.pendingNames != nil {
+		emit("records:names-updated", s.pendingNames)
+		s.pendingNames = nil
 	}
 }
 
@@ -100,6 +107,16 @@ func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptio
 		return errors.Join(err, listener.Close())
 	}
 	s.backend, s.listener, s.done = backend, listener, make(chan struct{})
+	if backend.RecordNameCache != nil {
+		backend.RecordNameCache.SetOnChange(func(changed map[string]engine.RecordName) {
+			if s.emit != nil {
+				s.emit("records:names-updated", changed)
+			} else {
+				s.pendingNames = changed
+			}
+		})
+		s.recordNamesStop = backend.RecordNameCache.Close
+	}
 	s.startChangeEmitter()
 	if backend.AutoUpdateBuiltins != nil {
 		if result, err := backend.AutoUpdateBuiltins(ctx); err == nil && s.emit != nil {
@@ -117,6 +134,9 @@ func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptio
 	s.ingress = startIngress(ctx, backend)
 	if backend.InboxRecover != nil {
 		if err := backend.InboxRecover(ctx); err != nil {
+			if s.recordNamesStop != nil {
+				s.recordNamesStop()
+			}
 			return errors.Join(err, listener.Close(), backend.Close())
 		}
 	}
@@ -143,6 +163,9 @@ func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptio
 
 func (s *Service) ServiceShutdown() error {
 	if s.listener == nil {
+		if s.recordNamesStop != nil {
+			s.recordNamesStop()
+		}
 		return nil
 	}
 	if s.stopObserver != nil {
@@ -154,6 +177,9 @@ func (s *Service) ServiceShutdown() error {
 	if s.changeStop != nil {
 		close(s.changeStop)
 		<-s.changeDone
+	}
+	if s.recordNamesStop != nil {
+		s.recordNamesStop()
 	}
 	if s.updater != nil {
 		s.updater.stopWorker()
@@ -222,7 +248,12 @@ func (s *Service) Call(ctx context.Context, method string, body string) (any, er
 	case method == "records.unlock":
 		return s.unlockRecord(ctx, json.RawMessage(body))
 	case method == "records.list" || method == "records.open" || method == "records.counts" || method == "records.markRead":
-		return s.backend.Engine(ctx, method, json.RawMessage(body))
+		value, err := s.backend.Engine(ctx, method, json.RawMessage(body))
+		if err == nil && s.backend.RecordNameCache != nil && (method == "records.list" || method == "records.open") {
+			keys := engine.RecordIdentities(value)
+			value = engine.AttachCachedRecordNames(value, s.backend.RecordNameCache.CachedRecordNames(ctx, keys))
+		}
+		return value, err
 	case slices.Contains(engineMethods, method):
 		return s.backend.Engine(ctx, method, json.RawMessage(body))
 	case slices.Contains(pluginMethods, method):
