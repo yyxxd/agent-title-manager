@@ -1,16 +1,15 @@
 package desktop
+
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"strings"
-	"sync"
-	"time"
 	"github.com/yyxxd/agent-title-manager/internal/engine"
 	"github.com/yyxxd/agent-title-manager/internal/orcasync"
+	"sync"
+	"time"
 )
+
 type eventKey struct {
 	agent, session, revision string
 	nativeOnly               bool
@@ -33,6 +32,7 @@ type eventIngress struct {
 	pumpCancel   context.CancelFunc
 	pumpDone     chan struct{}
 }
+
 func startIngress(parent context.Context, backend Backend) *eventIngress {
 	pumpCtx, pumpCancel := context.WithCancel(parent)
 	ingress := &eventIngress{
@@ -260,35 +260,3 @@ func (event pendingEvent) setBinding(binding orcasync.Binding) {
 		event.fields[key], _ = json.Marshal(value)
 	}
 }
-func (event pendingEvent) params(bound bool) (json.RawMessage, error) {
-	fields := []string{"agent", "sessionId", "revision", "currentTitle", "titleOrigin", "nativeTitleOnly",
-		"originalGoal", "confirmationOnly", "substantiveActivity", "project", "turns", "protectionEpoch"}
-	if bound {
-		fields = append(fields, "orcaSessionId", "orcaTitle", "orcaTitleOrigin", "orcaNativeHandle", "sessionKind")
-		if event.key.nativeOnly {
-			identity, err := json.Marshal([]string{event.key.revision, fieldString(event.fields, "orcaSessionId"), fieldString(event.fields, "orcaTitle")})
-			if err != nil {
-				return nil, err
-			}
-			event.fields["revision"], _ = json.Marshal(fmt.Sprintf("%x", sha256.Sum256(identity)))
-		}
-	}
-	return canonicalParams(event.fields, fields...)
-}
-func fieldString(fields map[string]json.RawMessage, key string) string {
-	var value string
-	if json.Unmarshal(fields[key], &value) != nil || strings.TrimSpace(value) == "" {
-		return ""
-	}
-	return value
-}
-func canonicalParams(fields map[string]json.RawMessage, allow ...string) (json.RawMessage, error) {
-	result := make(map[string]json.RawMessage, len(allow))
-	for _, field := range allow {
-		if value, ok := fields[field]; ok {
-			result[field] = value
-		}
-	}
-	return json.Marshal(result)
-}
-

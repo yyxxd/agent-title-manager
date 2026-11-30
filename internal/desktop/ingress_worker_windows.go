@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,6 +14,39 @@ import (
 )
 
 func sha256Session(session string) [32]byte { return sha256.Sum256([]byte(session)) }
+
+func (event pendingEvent) params(bound bool) (json.RawMessage, error) {
+	fields := []string{"agent", "sessionId", "revision", "currentTitle", "titleOrigin", "nativeTitleOnly", "originalGoal", "confirmationOnly", "substantiveActivity", "project", "turns", "protectionEpoch"}
+	if bound {
+		fields = append(fields, "orcaSessionId", "orcaTitle", "orcaTitleOrigin", "orcaNativeHandle", "sessionKind")
+		if event.key.nativeOnly {
+			identity, err := json.Marshal([]string{event.key.revision, fieldString(event.fields, "orcaSessionId"), fieldString(event.fields, "orcaTitle")})
+			if err != nil {
+				return nil, err
+			}
+			event.fields["revision"], _ = json.Marshal(fmt.Sprintf("%x", sha256.Sum256(identity)))
+		}
+	}
+	return canonicalParams(event.fields, fields...)
+}
+
+func fieldString(fields map[string]json.RawMessage, key string) string {
+	var value string
+	if json.Unmarshal(fields[key], &value) != nil || strings.TrimSpace(value) == "" {
+		return ""
+	}
+	return value
+}
+
+func canonicalParams(fields map[string]json.RawMessage, allow ...string) (json.RawMessage, error) {
+	result := make(map[string]json.RawMessage, len(allow))
+	for _, field := range allow {
+		if value, ok := fields[field]; ok {
+			result[field] = value
+		}
+	}
+	return json.Marshal(result)
+}
 
 func (ingress *eventIngress) pump(ctx context.Context, backend Backend) {
 	defer close(ingress.pumpDone)

@@ -51,7 +51,21 @@ func (e *Engine) RunSafetyGate(ctx context.Context, req SafetyGateRequest, hooks
 		lock.Unlock()
 		return SafetyGateResult{Decision: SafetyDecision{PolicyID: AGYFirstTurnTakeoverV1, ReasonCode: "claim_invalidated", OwnershipState: string(OwnershipUnknown), OperationID: opID}}, nil
 	}
-	decision, err := e.ClaimSafetyOperation(ctx, fresh, opID)
+	var decision SafetyDecision
+	if req.OperationID != "" {
+		existing, lookupErr := e.Operation(ctx, opID)
+		if lookupErr == nil && existing.Agent == fresh.Agent && existing.SessionID == fresh.SessionID && existing.ClaimState == Claimed {
+			decision = EvaluateSafetyGate(fresh)
+			decision.OperationID = opID
+		} else if lookupErr == nil {
+			lock.Unlock()
+			return SafetyGateResult{Decision: SafetyDecision{PolicyID: AGYFirstTurnTakeoverV1, ReasonCode: "claim_not_active", OwnershipState: string(OwnershipUnknown), OperationID: opID}}, nil
+		} else {
+			decision, err = e.ClaimSafetyOperation(ctx, fresh, opID)
+		}
+	} else {
+		decision, err = e.ClaimSafetyOperation(ctx, fresh, opID)
+	}
 	lock.Unlock()
 	if err != nil || !decision.Allowed {
 		return SafetyGateResult{Decision: decision}, err
@@ -83,6 +97,8 @@ func (e *Engine) RunSafetyGate(ctx context.Context, req SafetyGateRequest, hooks
 	readback, err := hooks.Readback(ctx)
 	if err != nil || readback != title {
 		_ = e.FailOperation(ctx, opID, "readback_mismatch")
+		decision.Allowed = false
+		decision.ReasonCode = "readback_mismatch"
 		if err != nil {
 			return SafetyGateResult{Decision: decision}, err
 		}

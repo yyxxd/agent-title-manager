@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 func TestSafetyGateRunnerAndBoundaries(t *testing.T) {
@@ -22,5 +23,76 @@ func TestSafetyGateRunnerAndBoundaries(t *testing.T) {
 	}
 	if _, err := e.CommitOperation(ctx, result.Operation.OpID, "Again", true); err == nil {
 		t.Fatal("committed claim reused")
+	}
+}
+
+func safetyHooks(read func() SafetyObservation, write, back string) SafetyGateHooks {
+	return SafetyGateHooks{ReadFresh: func(context.Context) (SafetyObservation, error) { return read(), nil }, Generate: func(context.Context, SafetyObservation) (string, error) { return write, nil }, WriteTitle: func(context.Context, string) error { return nil }, Readback: func(context.Context) (string, error) { return back, nil }}
+}
+
+func TestSafetyGateCASAndReadbackProtection(t *testing.T) {
+	e, _ := Open(t.TempDir(), nil)
+	defer e.Close()
+	ctx := context.Background()
+	o := SafetyObservation{Agent: "antigravity", SessionID: "cas", Surface: "chat", PathRoot: "root", Turn: 1, FirstTurnEvidence: true, BindingTrusted: true, CASValid: true, NativeDefault: true, CurrentTitle: "Default", Revision: "1"}
+	changed := o
+	changed.CurrentTitle = "User"
+	r := 0
+	got, err := e.RunSafetyGate(ctx, SafetyGateRequest{Observation: o}, SafetyGateHooks{ReadFresh: func(context.Context) (SafetyObservation, error) {
+		r++
+		if r == 1 {
+			return o, nil
+		}
+		return changed, nil
+	}, Generate: func(context.Context, SafetyObservation) (string, error) { return "New", nil }, WriteTitle: func(context.Context, string) error { return nil }, Readback: func(context.Context) (string, error) { return "New", nil }})
+	if err != nil || got.Decision.ReasonCode != "cas_mismatch" {
+		t.Fatalf("cas=%#v err=%v", got, err)
+	}
+	o.SessionID = "readback"
+	got, err = e.RunSafetyGate(ctx, SafetyGateRequest{Observation: o}, safetyHooks(func() SafetyObservation { return o }, "New", "Other"))
+	if err != nil || got.Decision.Allowed || got.Decision.ReasonCode != "readback_mismatch" {
+		t.Fatalf("readback=%#v err=%v", got, err)
+	}
+}
+
+func TestSafetyGateHistoryRetryAndManagedMatch(t *testing.T) {
+	e, _ := Open(t.TempDir(), nil)
+	defer e.Close()
+	ctx := context.Background()
+	history := SafetyObservation{Agent: "antigravity", SessionID: "history", Surface: "chat", PathRoot: "root", Turn: 1, FirstTurnEvidence: true, BindingTrusted: true, CASValid: true, NativeDefault: true}
+	if err := e.RecordLedgerObservation(ctx, Operation{OpID: "history-observed", Agent: history.Agent, SessionID: history.SessionID, OwnershipState: OwnershipUnknown, ClaimState: Failed}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.RunSafetyGate(ctx, SafetyGateRequest{Observation: history}, safetyHooks(func() SafetyObservation { return history }, "x", "x")); err != nil || got.Decision.Allowed {
+		t.Fatal("history was allowed")
+	}
+	retry := history
+	retry.SessionID = "retry"
+	retry.Turn = 1
+	d, err := e.ClaimSafetyOperation(ctx, retry, "retry-op")
+	if err != nil || !d.Allowed {
+		t.Fatal(err)
+	}
+	retry.Turn = 2
+	got, err := e.RunSafetyGate(ctx, SafetyGateRequest{Observation: retry, OperationID: "retry-op"}, safetyHooks(func() SafetyObservation { return retry }, "x", "x"))
+	if err != nil || got.Decision.ReasonCode != "claim_invalidated" {
+		t.Fatalf("retry=%#v", got)
+	}
+	managed := Operation{OpID: "managed", Agent: "antigravity", SessionID: "managed", OwnershipState: OwnershipATM, ClaimState: Claimed}
+	if _, err := e.ClaimOperation(ctx, managed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.CommitOperation(ctx, "managed", "Title", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := e.MatchManagedOperation(ctx, "antigravity", "managed", "Title"); err != nil || !ok {
+		t.Fatalf("match=%v err=%v", ok, err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := e.RecordLedgerObservation(ctx, Operation{OpID: "user-observed", Agent: "antigravity", SessionID: "managed", OwnershipState: OwnershipUser, ClaimState: Failed}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := e.MatchManagedOperation(ctx, "antigravity", "managed", "Title"); err != nil || ok {
+		t.Fatalf("user override matched=%v", ok)
 	}
 }
