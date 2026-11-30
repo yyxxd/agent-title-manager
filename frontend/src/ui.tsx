@@ -1,5 +1,6 @@
-import { AlertCircle, X } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { AlertCircle } from 'lucide-react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
+import { Modal } from './components/Modal';
 import { errorText } from './rpc';
 import { toast } from './toast';
 
@@ -98,49 +99,15 @@ export function ConfirmDialog({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
-  useEffect(() => {
-    const trigger = document.activeElement;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) onCancel();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
-    };
-  }, [busy, onCancel]);
-
+  const titleId = useId();
   return (
-    <div
-      className="modal-backdrop"
-      onClick={(event) => {
-        if (event.target === event.currentTarget && !busy) onCancel();
-      }}
-    >
-      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
-        <div className="modal-head">
-          <h2 className="modal-title" id="confirm-modal-title">
-            {title}
-          </h2>
-          <button
-            type="button"
-            className="icon-btn"
-            disabled={busy}
-            onClick={onCancel}
-            aria-label="关闭"
-          >
-            <X size={15} aria-hidden="true" />
-          </button>
-        </div>
-        <div className="modal-body">
-          {children}
-          {error && (
-            <div style={{ marginTop: 12 }}>
-              <StatusNotice error={error} />
-            </div>
-          )}
-        </div>
-        <div className="modal-foot">
+    <Modal
+      title={title}
+      titleId={titleId}
+      busy={busy}
+      onClose={onCancel}
+      footer={
+        <>
           <button type="button" className="btn btn-sm" disabled={busy} onClick={onCancel}>
             取消
           </button>
@@ -152,9 +119,16 @@ export function ConfirmDialog({
           >
             {confirmLabel}
           </button>
+        </>
+      }
+    >
+      {children}
+      {error && (
+        <div className="modal-error-slot">
+          <StatusNotice error={error} />
         </div>
-      </div>
-    </div>
+      )}
+    </Modal>
   );
 }
 

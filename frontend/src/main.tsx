@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Agents } from './Agents';
 import { useAppearance } from './Appearance';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { ZheerLogo } from './icons';
 import { Models } from './Models';
 import { Overview } from './Overview';
@@ -10,10 +11,9 @@ import { syncPluginAutoUpdate, usePluginAutoUpdateEvents } from './pluginAutoUpd
 import { Records, type RecordFilter } from './Records';
 import {
   rpc,
-  recordCounts,
   type Plugin,
   type PluginListResponse,
-  type RecordList,
+  type RecordCounts,
   type Settings as SettingsData,
 } from './rpc';
 import { Settings } from './Settings';
@@ -28,6 +28,7 @@ import './components.css';
 import './overlays.css';
 import './pages.css';
 import './views.css';
+import './records/records.css';
 import './records-settings.css';
 
 type Page = 'overview' | 'agents' | 'models' | 'records' | 'settings';
@@ -40,7 +41,7 @@ function App({ desktopWindow }: { desktopWindow?: DesktopWindow }) {
   const [modelsDirty, setModelsDirty] = useState(false);
   const [pendingNav, setPendingNav] = useState<{ page: Page; recordFilter?: RecordFilter } | null>(null);
   const [recordFilter, setRecordFilter] = useState<{ filter: RecordFilter; key: number }>({
-    filter: 'changes',
+    filter: 'all',
     key: 0,
   });
 
@@ -58,11 +59,10 @@ function App({ desktopWindow }: { desktopWindow?: DesktopWindow }) {
     void Promise.allSettled([
       rpc<PluginListResponse>('plugins.list'),
       rpc<SettingsData>('settings.get'),
-      rpc<RecordList>('records.list', { limit: 50, grouped: true }),
-    ]).then(([pluginsRes, settingsRes, recordsRes]) => {
-      if (recordsRes.status === 'fulfilled' && request === countsRequest.current) {
-        const { counts, items } = recordsRes.value;
-        setUnread(counts?.unread ?? counts?.attention ?? recordCounts(items).unread);
+      rpc<RecordCounts>('records.counts', { grouped: true }),
+    ]).then(([pluginsRes, settingsRes, countsRes]) => {
+      if (countsRes.status === 'fulfilled' && request === countsRequest.current) {
+        setUnread(countsRes.value.unread ?? 0);
       }
       if (pluginsRes.status === 'fulfilled') {
         syncPluginAutoUpdate(pluginsRes.value.autoUpdate);
@@ -78,12 +78,24 @@ function App({ desktopWindow }: { desktopWindow?: DesktopWindow }) {
   usePluginAutoUpdateEvents(refreshShell);
 
   useEffect(() => {
+    const events = window.wails?.Events;
+    if (!events) return;
+    return events.On('records:changed', ({ data }) => {
+      const payload = data as { unread?: number } | undefined;
+      if (typeof payload?.unread === 'number') {
+        ++countsRequest.current;
+        setUnread(payload.unread);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
     refreshShell();
   }, [refreshShell, revision]);
 
   function commitNav(next: Page, filter?: RecordFilter) {
     if (next === 'records') {
-      setRecordFilter((prev) => ({ filter: filter ?? 'changes', key: prev.key + 1 }));
+      setRecordFilter((prev) => ({ filter: filter ?? 'all', key: prev.key + 1 }));
     }
     setPage(next);
     setRevision((n) => n + 1);
@@ -268,5 +280,9 @@ const runtimePath = '/wails/runtime.js';
 void import(/* @vite-ignore */ runtimePath)
   .catch(() => undefined)
   .then((runtime: { Window: DesktopWindow } | undefined) => {
-    createRoot(document.getElementById('root')!).render(<App desktopWindow={runtime?.Window} />);
+    createRoot(document.getElementById('root')!).render(
+      <ErrorBoundary>
+        <App desktopWindow={runtime?.Window} />
+      </ErrorBoundary>,
+    );
   });

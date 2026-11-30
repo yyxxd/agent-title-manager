@@ -135,10 +135,20 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-3);
   min-height: 49px;
-  padding: 12px 18px;
+  padding: var(--space-3) 18px;
   border-bottom: 1px solid var(--border);
+}
+
+.card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 48px;
+  padding: var(--space-3) 18px;
+  border-top: 1px solid var(--border);
 }
 
 .card-title {
@@ -219,7 +229,7 @@
 }
 
 .btn-danger-soft {
-  border-color: rgba(220, 38, 38, 0.24);
+  border-color: var(--danger-border);
   background: var(--danger-soft);
   color: var(--danger);
 }
@@ -390,6 +400,22 @@
 
 .input::placeholder {
   color: var(--text-muted);
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.spin {
+  animation: spin 0.75s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin { animation: none; }
+}
+
+@media (max-width: 820px) {
+  .main { padding: var(--space-4) 14px 40px; }
 }
 
 

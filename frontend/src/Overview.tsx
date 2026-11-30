@@ -19,7 +19,6 @@ import {
   type Plugin,
   type Settings,
 } from './rpc';
-import { toast } from './toast';
 import { Segmented } from './Segmented';
 import { StatusNotice, useLoad } from './ui';
 
@@ -222,13 +221,13 @@ export function Overview({
             className="icon-btn bordered"
             title="刷新统计"
             aria-label="刷新统计"
+            disabled={loading}
             onClick={() => {
               setRefresh((v) => v + 1);
               onRefreshShell();
-              toast.success('统计数据已刷新');
             }}
           >
-            <RefreshCw size={14} aria-hidden="true" />
+            <RefreshCw size={14} className={loading ? 'spin' : undefined} aria-hidden="true" />
           </button>
         </div>
       </div>
