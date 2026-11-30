@@ -28,7 +28,9 @@ func TestVerifyHandoffRejectsTampering(t *testing.T) {
 		want   error
 	}{
 		{"installer replaced", func(t *testing.T, h *Handoff, _ string) {
-			if err := os.WriteFile(h.Installer, []byte("evil"), 0600); err != nil { t.Fatal(err) }
+			if err := os.WriteFile(h.Installer, []byte("evil"), 0600); err != nil {
+				t.Fatal(err)
+			}
 		}, ErrHashMismatch},
 		{"manifest signature broken", func(t *testing.T, h *Handoff, _ string) {
 			data, _ := os.ReadFile(h.Manifest)
@@ -67,12 +69,18 @@ func fixtureWithSignedInstaller(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	installDir := filepath.Join(dir, "app")
-	if err := os.MkdirAll(installDir, 0700); err != nil { t.Fatal(err) }
+	if err := os.MkdirAll(installDir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	installer := []byte("real-installer-bytes")
 	installerPath := filepath.Join(dir, "setup.exe")
-	if err := os.WriteFile(installerPath, installer, 0600); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(installerPath, installer, 0600); err != nil {
+		t.Fatal(err)
+	}
 	public, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	sum := sha256.Sum256(installer)
 	manifest := Manifest{Version: "0.1.7", Arch: archWindows, File: "setup.exe",
 		Size: int64(len(installer)), SHA256: hex.EncodeToString(sum[:]), Notes: "说明"}
@@ -80,15 +88,21 @@ func fixtureWithSignedInstaller(t *testing.T) string {
 	manifest.Signature = sig
 	data, _ := json.Marshal(manifest)
 	manifestPath := filepath.Join(dir, "update-manifest.json")
-	if err := os.WriteFile(manifestPath, data, 0600); err != nil { t.Fatal(err) }
-	if err := os.WriteFile(filepath.Join(dir, "public.txt"), []byte(hex.EncodeToString(public)), 0600); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(manifestPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "public.txt"), []byte(hex.EncodeToString(public)), 0600); err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }
 
 func publicHexFromFixture(t *testing.T, dir string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dir, "public.txt"))
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	return strings.TrimSpace(string(data))
 }
 

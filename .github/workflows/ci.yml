@@ -46,7 +46,12 @@ jobs:
       - name: Go formatting and static checks
         shell: pwsh
         run: |
-          if ((gofmt -l . | Measure-Object).Count -ne 0) { throw 'gofmt required' }
+          $unformatted = @(gofmt -l .)
+          if ($unformatted.Count -ne 0) {
+            Write-Host 'Unformatted Go files:'
+            $unformatted | ForEach-Object { Write-Host "  $_" }
+            throw 'gofmt required'
+          }
           go vet ./...
           golangci-lint --version
           golangci-lint run
