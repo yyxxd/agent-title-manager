@@ -89,10 +89,13 @@ func (e *Engine) processSync() (bool, error) {
 	if err != nil || job == nil {
 		return false, err
 	}
-	ctx, cancel := context.WithTimeout(e.ctx, 12*time.Second)
-	ctx = context.WithValue(ctx, syncTargetKey{}, SyncTarget{job.agent, job.sessionID, job.nativeHandle, job.title})
-	syncErr := e.syncer(ctx, job.orcaID, job.expected, job.title)
-	cancel()
+	runSync := func(parent context.Context) error {
+		ctx, cancel := context.WithTimeout(parent, 12*time.Second)
+		defer cancel()
+		ctx = context.WithValue(ctx, syncTargetKey{}, SyncTarget{job.agent, job.sessionID, job.nativeHandle, job.title})
+		return e.syncer(ctx, job.orcaID, job.expected, job.title)
+	}
+	syncErr := runSync(e.ctx)
 	if syncErr != nil && !errors.Is(syncErr, ErrSyncStale) && !errors.Is(syncErr, ErrSyncSkipped) {
 		for _, delay := range e.syncRetryDelays {
 			select {
@@ -100,9 +103,7 @@ func (e *Engine) processSync() (bool, error) {
 				return true, nil
 			case <-time.After(delay):
 			}
-			ctx, cancel = context.WithTimeout(e.ctx, 12*time.Second)
-			syncErr = e.syncer(ctx, job.orcaID, job.expected, job.title)
-			cancel()
+			syncErr = runSync(e.ctx)
 			if syncErr == nil || errors.Is(syncErr, ErrSyncStale) || errors.Is(syncErr, ErrSyncSkipped) {
 				break
 			}
@@ -112,7 +113,7 @@ func (e *Engine) processSync() (bool, error) {
 	if e.ctx.Err() != nil {
 		return true, nil
 	}
-	ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_, err = transact(ctx, e.db, func(tx *sql.Tx) (bool, error) {
 		status := "synced"

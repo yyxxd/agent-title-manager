@@ -23,6 +23,7 @@ func call[T any](t *testing.T, e *Engine, method string, p any) T {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.syncRetryDelays = nil
 	v, err := e.Handle(context.Background(), method, params)
 	if err != nil {
 		t.Fatalf("%s: %v", method, err)

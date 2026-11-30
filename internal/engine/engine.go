@@ -78,7 +78,7 @@ func Open(dataDir string, syncer func(context.Context, string, string, string) e
 	readDB.SetMaxOpenConns(4)
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{db: db, readDB: readDB, dir: dataDir, lock: lock, ctx: ctx, cancel: cancel, now: time.Now,
-		syncRetryDelays: nil,
+		syncRetryDelays: []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second},
 		modelWake:       make(chan struct{}, 1), syncWake: make(chan struct{}, 1), syncer: syncer,
 		catalogSnapshots: loadCatalogCache(dataDir)}
 	e.generate = e.runProvider

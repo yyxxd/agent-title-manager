@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 )
@@ -152,6 +153,11 @@ func (e *Engine) observeChangedTitle(ctx context.Context, tx *sql.Tx, p claimReq
 		return "claimed", nil
 	}
 	s.manual = true
+	if p.Agent == "antigravity" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO title_operations(op_id,agent,session_id,surface,policy_id,ownership_state,claim_state,error_code,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, "user:"+rand.Text(), p.Agent, p.SessionID, "native", "user_observed", OwnershipUser, Failed, decisionManual, e.now().UnixMilli(), e.now().UnixMilli()); err != nil {
+			return "", err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET manual=1,title=? WHERE agent=? AND session_id=?`,
 		p.CurrentTitle, p.Agent, p.SessionID); err != nil {
 		return "", err

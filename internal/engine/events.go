@@ -175,6 +175,7 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 		}
 	}
 	if manual {
+		wasManual := s.manual
 		s.manualChanged = !first && s.title != p.CurrentTitle
 		s.priorTitle = s.title
 		if s.protectionReason != decisionManual {
@@ -182,6 +183,12 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 		}
 		s.manual = true
 		s.protectionReason = decisionManual
+		if p.Agent == "antigravity" && !wasManual {
+			_, err = tx.ExecContext(ctx, `INSERT INTO title_operations(op_id,agent,session_id,surface,policy_id,ownership_state,claim_state,error_code,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, "user:"+rand.Text(), p.Agent, p.SessionID, p.Surface, "user_observed", OwnershipUser, Failed, decisionManual, now, now)
+			if err != nil {
+				return s, err
+			}
+		}
 	}
 	if first {
 		agyTakeover := p.Agent == "antigravity" && p.TurnCount == 1 && p.Revision != "" && !manual && p.TitleOrigin != "manual" && p.OrcaOrigin != "manual"
