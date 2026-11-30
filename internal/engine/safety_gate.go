@@ -1,6 +1,11 @@
 package engine
 
-import "context"
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+)
 
 const AGYFirstTurnTakeoverV1 = "agy_first_turn_takeover_v1"
 
@@ -28,7 +33,7 @@ func EvaluateSafetyGate(o SafetyObservation) SafetyDecision {
 	if o.UserOwned || o.ManualLocked {
 		return SafetyDecision{PolicyID: AGYFirstTurnTakeoverV1, ReasonCode: "user_owned", OwnershipState: string(OwnershipUser)}
 	}
-	if stringsTrim(o.CurrentTitle) != "" && !(o.NativeDefault || o.NativeAutomatic) {
+	if strings.TrimSpace(o.CurrentTitle) != "" && !(o.NativeDefault || o.NativeAutomatic) {
 		return SafetyDecision{PolicyID: AGYFirstTurnTakeoverV1, ReasonCode: "title_origin_ambiguous", OwnershipState: string(OwnershipUnknown)}
 	}
 	if !o.CASValid {
@@ -37,23 +42,31 @@ func EvaluateSafetyGate(o SafetyObservation) SafetyDecision {
 	return SafetyDecision{Allowed: true, PolicyID: AGYFirstTurnTakeoverV1, ReasonCode: "eligible", OwnershipState: string(OwnershipATM)}
 }
 
-func stringsTrim(s string) string {
-	for len(s) > 0 && (s[0] == ' ' || s[0] == '\t' || s[0] == '\n' || s[0] == '\r') {
-		s = s[1:]
-	}
-	for len(s) > 0 && (s[len(s)-1] == ' ' || s[len(s)-1] == '\t' || s[len(s)-1] == '\n' || s[len(s)-1] == '\r') {
-		s = s[:len(s)-1]
-	}
-	return s
-}
-
 func (e *Engine) ClaimSafetyOperation(ctx context.Context, o SafetyObservation, opID string) (SafetyDecision, error) {
 	d := EvaluateSafetyGate(o)
 	d.OperationID = opID
 	if !d.Allowed {
 		return d, nil
 	}
-	_, err := e.ClaimOperation(ctx, Operation{OpID: opID, Agent: o.Agent, SessionID: o.SessionID, Surface: o.Surface, PolicyID: d.PolicyID, OwnershipState: OwnershipATM, TurnID: o.TurnID, BeforeTitleDigest: DigestTitle(o.CurrentTitle), ClaimState: Claimed})
+	if opID == "" {
+		return d, errors.New("操作标识无效")
+	}
+	now := e.now().UnixMilli()
+	err := transactVoid(ctx, e.db, func(tx *sql.Tx) error {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM title_operations WHERE agent=? AND session_id=?)`, o.Agent, o.SessionID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			d.Allowed = false
+			d.ReasonCode = "history_exists"
+			d.OwnershipState = string(OwnershipUnknown)
+			return nil
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO title_operations(op_id,agent,session_id,surface,policy_id,ownership_state,turn_id,before_title_digest,claim_state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, opID, o.Agent, o.SessionID, o.Surface, d.PolicyID, OwnershipATM, o.TurnID, DigestTitle(o.CurrentTitle), Claimed, now, now)
+		return err
+	})
+	d.OperationID = opID
 	return d, err
 }
 

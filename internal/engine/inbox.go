@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -48,11 +49,13 @@ func (e *Engine) EnqueueInbox(ctx context.Context, key, agent, session string, p
 		return InboxEntry{}, false, err
 	}
 	now := e.now().UnixMilli()
+	duplicate := false
 	entry, err := transact(ctx, e.db, func(tx *sql.Tx) (InboxEntry, error) {
 		var existing InboxEntry
 		err := tx.QueryRowContext(ctx, `SELECT id,idempotency_key,agent,session_id,payload_json,status,attempts,max_attempts,next_retry_at,error_code,observed_title,observed_origin,observed_version,created_at,updated_at FROM event_inbox WHERE idempotency_key=?`, key).
 			Scan(&existing.ID, &existing.IdempotencyKey, &existing.Agent, &existing.SessionID, &existing.PayloadJSON, &existing.Status, &existing.Attempts, &existing.MaxAttempts, &existing.NextRetryAt, &existing.ErrorCode, &existing.ObservedTitle, &existing.ObservedOrigin, &existing.ObservedVersion, &existing.CreatedAt, &existing.UpdatedAt)
 		if err == nil {
+			duplicate = true
 			return existing, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -67,7 +70,6 @@ func (e *Engine) EnqueueInbox(ctx context.Context, key, agent, session string, p
 	if err != nil {
 		return InboxEntry{}, false, err
 	}
-	duplicate := entry.Status != InboxReceived
 	return entry, duplicate, nil
 }
 
@@ -75,13 +77,69 @@ func (e *Engine) UpdateInbox(ctx context.Context, key, status, errorCode string,
 	if key == "" || !validInboxStatus(status) {
 		return errors.New("inbox 状态无效")
 	}
-	now := e.now().UnixMilli()
-	var next any
 	if retry {
-		next = now + int64(time.Second)
+		_, err := e.MarkInboxRetry(ctx, key, errorCode, "", "", "")
+		return err
 	}
-	_, err := e.db.ExecContext(ctx, `UPDATE event_inbox SET status=?,attempts=attempts+CASE WHEN ? THEN 1 ELSE 0 END,next_retry_at=?,error_code=?,updated_at=? WHERE idempotency_key=?`, status, retry, next, errorCode, now, key)
+	now := e.now().UnixMilli()
+	_, err := e.db.ExecContext(ctx, `UPDATE event_inbox SET status=?,next_retry_at=NULL,error_code=?,updated_at=? WHERE idempotency_key=?`, status, errorCode, now, key)
 	return err
+}
+
+func (e *Engine) MarkInboxRetry(ctx context.Context, key, errorCode, title, origin, version string) (string, error) {
+	if key == "" || errorCode == "" {
+		return "", errors.New("inbox retry 参数无效")
+	}
+	now := e.now().UnixMilli()
+	var status string
+	err := transactVoid(ctx, e.db, func(tx *sql.Tx) error {
+		var attempts, max int
+		if err := tx.QueryRowContext(ctx, `SELECT attempts,max_attempts FROM event_inbox WHERE idempotency_key=?`, key).Scan(&attempts, &max); err != nil {
+			return err
+		}
+		attempts++
+		status = InboxRetryableFailed
+		var next any = now + int64(time.Second)*int64(1<<min(attempts-1, 8))
+		if attempts >= max {
+			status, next = InboxTerminalFailed, nil
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE event_inbox SET status=?,attempts=?,next_retry_at=?,error_code=?,observed_title=?,observed_origin=?,observed_version=?,updated_at=? WHERE idempotency_key=?`, status, attempts, next, errorCode, title, origin, version, now, key)
+		return err
+	})
+	return status, err
+}
+
+func (e *Engine) RecoverProcessingInbox(ctx context.Context) error {
+	_, err := e.db.ExecContext(ctx, `UPDATE event_inbox SET status='queued',updated_at=? WHERE status IN ('processing','received')`, e.now().UnixMilli())
+	return err
+}
+
+func (e *Engine) ClaimDueInbox(ctx context.Context, limit int) ([]InboxEntry, error) {
+	if limit <= 0 || limit > 64 {
+		return nil, fmt.Errorf("inbox limit 无效")
+	}
+	now := e.now().UnixMilli()
+	rows, err := e.db.QueryContext(ctx, `SELECT id,idempotency_key,agent,session_id,payload_json,status,attempts,max_attempts,next_retry_at,error_code,observed_title,observed_origin,observed_version,created_at,updated_at FROM event_inbox WHERE status IN ('received','queued','retryable_failed') AND (next_retry_at IS NULL OR next_retry_at<=?) ORDER BY created_at LIMIT ?`, now, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var entries []InboxEntry
+	for rows.Next() {
+		var x InboxEntry
+		if err := rows.Scan(&x.ID, &x.IdempotencyKey, &x.Agent, &x.SessionID, &x.PayloadJSON, &x.Status, &x.Attempts, &x.MaxAttempts, &x.NextRetryAt, &x.ErrorCode, &x.ObservedTitle, &x.ObservedOrigin, &x.ObservedVersion, &x.CreatedAt, &x.UpdatedAt); err != nil {
+			return nil, err
+		}
+		entries = append(entries, x)
+	}
+	return entries, rows.Err()
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func validInboxStatus(s string) bool {

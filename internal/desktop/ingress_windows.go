@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 	"time"
@@ -27,19 +26,29 @@ type pendingEvent struct {
 }
 
 type eventIngress struct {
-	done    chan struct{}
-	queue   chan pendingEvent
-	mutex   sync.Mutex
-	pending map[eventKey]struct{}
-	late    *lateBindings
+	done         chan struct{}
+	queue        chan pendingEvent
+	mutex        sync.Mutex
+	pending      map[eventKey]struct{}
+	sessionLocks map[string]*sync.Mutex
+	late         *lateBindings
+	workers      sync.WaitGroup
 }
 
 func startIngress(parent context.Context, backend Backend) *eventIngress {
 	ingress := &eventIngress{
 		done: make(chan struct{}), queue: make(chan pendingEvent, 24),
-		pending: make(map[eventKey]struct{}), late: startLateBindings(parent, backend),
+		pending: make(map[eventKey]struct{}), sessionLocks: make(map[string]*sync.Mutex), late: startLateBindings(parent, backend),
 	}
-	go ingress.run(context.WithoutCancel(parent), backend)
+	workerCount := 1
+	if backend.InboxEnqueue != nil {
+		workerCount = 4
+	}
+	for i := 0; i < workerCount; i++ {
+		ingress.workers.Add(1)
+		go ingress.run(context.WithoutCancel(parent), backend)
+	}
+	go func() { ingress.workers.Wait(); close(ingress.done) }()
 	return ingress
 }
 
@@ -94,6 +103,15 @@ func (s *Service) pluginEvent(ctx context.Context, method string, params json.Ra
 	}
 	event := pendingEvent{key: key, fields: fields}
 	event.probe = event.needsBinding() && s.backend.orcaEnabled(ctx, agent)
+	if s.backend.InboxEnqueue != nil {
+		entry, duplicate, err := s.backend.InboxEnqueue(ctx, engine.InboxKey(key.agent, key.session, key.revision, key.nativeOnly), key.agent, key.session, fields)
+		if err != nil {
+			return nil, err
+		}
+		if duplicate {
+			return map[string]any{"accepted": true, "status": entry.Status, "duplicate": true}, nil
+		}
+	}
 	if key.nativeOnly && !event.probe {
 		return map[string]bool{"accepted": true}, nil
 	}
@@ -153,18 +171,6 @@ func (ingress *eventIngress) sessionPending(agent, session string) bool {
 	ingress.mutex.Lock()
 	defer ingress.mutex.Unlock()
 	return ingress.hasSession(eventKey{agent: agent, session: session})
-}
-
-func (ingress *eventIngress) run(ctx context.Context, backend Backend) {
-	defer close(ingress.done)
-	for event := range ingress.queue {
-		if err := event.forward(ctx, backend, ingress.late); err != nil {
-			log.Print("后台提交被拒绝，未记录会话内容")
-		}
-		ingress.mutex.Lock()
-		delete(ingress.pending, event.key)
-		ingress.mutex.Unlock()
-	}
 }
 
 func (backend Backend) orcaEnabled(ctx context.Context, agent string) bool {

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"time"
 )
 
 type OwnershipState string
@@ -77,9 +78,13 @@ func (e *Engine) CommitOperation(ctx context.Context, opID, afterTitle string, r
 		op.OwnershipState = OwnershipState(state)
 		op.ClaimState = ClaimState(claim)
 		now := e.now().UnixMilli()
-		_, err = tx.ExecContext(ctx, `UPDATE title_operations SET after_title=?,claim_state='committed',readback_confirmed=1,ownership_epoch=ownership_epoch+1,updated_at=? WHERE op_id=? AND claim_state='claimed'`, afterTitle, now, opID)
+		result, err := tx.ExecContext(ctx, `UPDATE title_operations SET after_title=?,claim_state='committed',readback_confirmed=1,ownership_epoch=ownership_epoch+1,updated_at=? WHERE op_id=? AND claim_state='claimed'`, afterTitle, now, opID)
 		if err != nil {
 			return err
+		}
+		changed, err := result.RowsAffected()
+		if err != nil || changed != 1 {
+			return errors.New("操作 claim 已失效")
 		}
 		op.AfterTitle = afterTitle
 		op.ClaimState = Committed
@@ -89,6 +94,59 @@ func (e *Engine) CommitOperation(ctx context.Context, opID, afterTitle string, r
 		return nil
 	})
 	return op, err
+}
+
+func (e *Engine) InvalidateOperation(ctx context.Context, opID, reason string) error {
+	return e.transitionOperation(ctx, opID, Invalidated, reason)
+}
+
+func (e *Engine) FailOperation(ctx context.Context, opID, reason string) error {
+	return e.transitionOperation(ctx, opID, Failed, reason)
+}
+
+func (e *Engine) transitionOperation(ctx context.Context, opID string, state ClaimState, reason string) error {
+	if opID == "" {
+		return errors.New("操作标识无效")
+	}
+	result, err := e.db.ExecContext(ctx, `UPDATE title_operations SET claim_state=?,error_code=?,updated_at=? WHERE op_id=? AND claim_state='claimed'`, state, reason, e.now().UnixMilli(), opID)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("操作 claim 已失效")
+	}
+	return nil
+}
+
+func (e *Engine) RecordLedgerObservation(ctx context.Context, op Operation) error {
+	if op.OpID == "" {
+		op.OpID = "observation-" + DigestTitle(op.Agent+op.SessionID+op.ErrorCode+time.Now().String())
+	}
+	if op.ClaimState == "" {
+		op.ClaimState = Failed
+	}
+	if op.OwnershipState == "" {
+		op.OwnershipState = OwnershipUnknown
+	}
+	_, err := e.ClaimOperation(ctx, op)
+	return err
+}
+
+func (e *Engine) MatchManagedOperation(ctx context.Context, agent, session, title string) (Operation, bool, error) {
+	var opID string
+	err := e.db.QueryRowContext(ctx, `SELECT op_id FROM title_operations AS own WHERE agent=? AND session_id=? AND claim_state='committed' AND readback_confirmed=1 AND after_title=? AND NOT EXISTS (SELECT 1 FROM title_operations AS later WHERE later.agent=own.agent AND later.session_id=own.session_id AND later.created_at>own.updated_at AND later.ownership_state='user_owned') ORDER BY ownership_epoch DESC,updated_at DESC LIMIT 1`, agent, session, title).Scan(&opID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Operation{}, false, nil
+	}
+	if err != nil {
+		return Operation{}, false, err
+	}
+	op, err := e.Operation(ctx, opID)
+	return op, err == nil, err
 }
 
 func transactVoid(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error {

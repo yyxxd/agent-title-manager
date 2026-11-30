@@ -31,6 +31,9 @@ type Backend struct {
 	AttachBinding        func(context.Context, engine.ConfirmedBinding) error
 	Observe              func(context.Context)
 	Close                func() error
+	InboxEnqueue         func(context.Context, string, string, string, any) (engine.InboxEntry, bool, error)
+	InboxRecover         func(context.Context) error
+	InboxRetry           func(context.Context, string, string, string, string, string) (string, error)
 }
 
 type Service struct {
@@ -98,6 +101,11 @@ func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptio
 		}
 	}
 	s.ingress = startIngress(ctx, backend)
+	if backend.InboxRecover != nil {
+		if err := backend.InboxRecover(ctx); err != nil {
+			return errors.Join(err, listener.Close(), backend.Close())
+		}
+	}
 	if s.updater != nil {
 		s.updater.start(ctx)
 	}
