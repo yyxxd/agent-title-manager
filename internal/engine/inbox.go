@@ -119,20 +119,39 @@ func (e *Engine) ClaimDueInbox(ctx context.Context, limit int) ([]InboxEntry, er
 		return nil, fmt.Errorf("inbox limit 无效")
 	}
 	now := e.now().UnixMilli()
-	rows, err := e.db.QueryContext(ctx, `SELECT id,idempotency_key,agent,session_id,payload_json,status,attempts,max_attempts,next_retry_at,error_code,observed_title,observed_origin,observed_version,created_at,updated_at FROM event_inbox WHERE status IN ('received','queued','retryable_failed') AND (next_retry_at IS NULL OR next_retry_at<=?) ORDER BY created_at LIMIT ?`, now, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var entries []InboxEntry
-	for rows.Next() {
-		var x InboxEntry
-		if err := rows.Scan(&x.ID, &x.IdempotencyKey, &x.Agent, &x.SessionID, &x.PayloadJSON, &x.Status, &x.Attempts, &x.MaxAttempts, &x.NextRetryAt, &x.ErrorCode, &x.ObservedTitle, &x.ObservedOrigin, &x.ObservedVersion, &x.CreatedAt, &x.UpdatedAt); err != nil {
+	return transact(ctx, e.db, func(tx *sql.Tx) ([]InboxEntry, error) {
+		rows, err := tx.QueryContext(ctx, `SELECT id,idempotency_key,agent,session_id,payload_json,status,attempts,max_attempts,next_retry_at,error_code,observed_title,observed_origin,observed_version,created_at,updated_at FROM event_inbox WHERE status IN ('received','queued','retryable_failed') AND (next_retry_at IS NULL OR next_retry_at<=?) ORDER BY created_at LIMIT ?`, now, limit)
+		if err != nil {
 			return nil, err
 		}
-		entries = append(entries, x)
-	}
-	return entries, rows.Err()
+		defer rows.Close()
+		var entries []InboxEntry
+		for rows.Next() {
+			var x InboxEntry
+			if err := rows.Scan(&x.ID, &x.IdempotencyKey, &x.Agent, &x.SessionID, &x.PayloadJSON, &x.Status, &x.Attempts, &x.MaxAttempts, &x.NextRetryAt, &x.ErrorCode, &x.ObservedTitle, &x.ObservedOrigin, &x.ObservedVersion, &x.CreatedAt, &x.UpdatedAt); err != nil {
+				return nil, err
+			}
+			entries = append(entries, x)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		for i, x := range entries {
+			result, err := tx.ExecContext(ctx, `UPDATE event_inbox SET status='processing',updated_at=? WHERE id=? AND status IN ('received','queued','retryable_failed')`, now, x.ID)
+			if err != nil {
+				return nil, err
+			}
+			changed, err := result.RowsAffected()
+			if err != nil {
+				return nil, err
+			}
+			if changed != 1 {
+				continue
+			}
+			entries[i].Status = InboxProcessing
+		}
+		return entries, nil
+	})
 }
 
 func min(a, b int) int {

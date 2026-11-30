@@ -33,12 +33,16 @@ type eventIngress struct {
 	sessionLocks map[string]*sync.Mutex
 	late         *lateBindings
 	workers      sync.WaitGroup
+	pumpCancel   context.CancelFunc
+	pumpDone     chan struct{}
 }
 
 func startIngress(parent context.Context, backend Backend) *eventIngress {
+	pumpCtx, pumpCancel := context.WithCancel(parent)
 	ingress := &eventIngress{
 		done: make(chan struct{}), queue: make(chan pendingEvent, 24),
 		pending: make(map[eventKey]struct{}), sessionLocks: make(map[string]*sync.Mutex), late: startLateBindings(parent, backend),
+		pumpCancel: pumpCancel, pumpDone: make(chan struct{}),
 	}
 	workerCount := 1
 	if backend.InboxEnqueue != nil {
@@ -49,10 +53,13 @@ func startIngress(parent context.Context, backend Backend) *eventIngress {
 		go ingress.run(context.WithoutCancel(parent), backend)
 	}
 	go func() { ingress.workers.Wait(); close(ingress.done) }()
+	if backend.InboxClaimDue != nil { go ingress.pump(pumpCtx, backend) } else { close(ingress.pumpDone) }
 	return ingress
 }
 
 func (ingress *eventIngress) stop() {
+	ingress.pumpCancel()
+	<-ingress.pumpDone
 	close(ingress.queue)
 	<-ingress.done
 	ingress.late.stop()

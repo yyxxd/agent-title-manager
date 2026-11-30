@@ -33,6 +33,8 @@ type Backend struct {
 	Close                func() error
 	InboxEnqueue         func(context.Context, string, string, string, any) (engine.InboxEntry, bool, error)
 	InboxRecover         func(context.Context) error
+	InboxClaimDue        func(context.Context, int) ([]engine.InboxEntry, error)
+	InboxUpdate          func(context.Context, string, string, string, bool) error
 	InboxRetry           func(context.Context, string, string, string, string, string) (string, error)
 }
 
