@@ -31,7 +31,7 @@ func installSubscriptionFixtures(t *testing.T) func(string) {
 	// Windows 在进程退出后仍会短暂持有映像句柄，清理失败不代表测试逻辑失败。
 	t.Cleanup(func() {
 		var err error
-		for attempt := 0; attempt < 100; attempt++ {
+		for attempt := 0; attempt < 300; attempt++ {
 			if err = os.RemoveAll(root); err == nil {
 				return
 			}
