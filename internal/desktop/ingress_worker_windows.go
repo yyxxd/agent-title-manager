@@ -81,6 +81,11 @@ func (ingress *eventIngress) run(ctx context.Context, backend Backend) {
 					log.Printf("ingress retry update failed: agent=%s session_hash=%x err=%v", event.key.agent, sha256Session(event.key.session), retryErr)
 				}
 			}
+		} else if backend.InboxUpdate != nil {
+			key := engine.InboxKey(event.key.agent, event.key.session, event.key.revision, event.key.nativeOnly)
+			if updateErr := backend.InboxUpdate(ctx, key, engine.InboxApplied, "", false); updateErr != nil {
+				log.Printf("inbox applied update failed: agent=%s session_hash=%x err=%v", event.key.agent, sha256Session(event.key.session), updateErr)
+			}
 		}
 		lock.Unlock()
 		ingress.mutex.Lock()
