@@ -167,6 +167,7 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 	if err != nil && !first {
 		return s, err
 	}
+	wasManual := s.manual
 	manual := p.TitleOrigin == "manual"
 	if !manual && !first {
 		manual, err = confirmedExternalCodexRename(ctx, tx, p, s)
@@ -175,7 +176,6 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 		}
 	}
 	if manual {
-		wasManual := s.manual
 		s.manualChanged = !first && s.title != p.CurrentTitle
 		s.priorTitle = s.title
 		if s.protectionReason != decisionManual {
@@ -183,12 +183,6 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 		}
 		s.manual = true
 		s.protectionReason = decisionManual
-		if p.Agent == "antigravity" && !wasManual {
-			_, err = tx.ExecContext(ctx, `INSERT INTO title_operations(op_id,agent,session_id,surface,policy_id,ownership_state,claim_state,error_code,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, "user:"+rand.Text(), p.Agent, p.SessionID, p.Surface, "user_observed", OwnershipUser, Failed, decisionManual, now, now)
-			if err != nil {
-				return s, err
-			}
-		}
 	}
 	if first {
 		agyTakeover := p.Agent == "antigravity" && p.TurnCount == 1 && p.Revision != "" && !manual && p.TitleOrigin != "manual" && p.OrcaOrigin != "manual"
@@ -220,6 +214,12 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 	}
 	if s.orcaUnlockedBase != nil && p.OrcaID == s.orcaID && p.OrcaTitle != nil && *p.OrcaTitle != *s.orcaUnlockedBase {
 		s.manual = true
+	}
+	if p.Agent == "antigravity" && !wasManual && s.manual {
+		_, err = tx.ExecContext(ctx, `INSERT INTO title_operations(op_id,agent,session_id,surface,policy_id,ownership_state,claim_state,error_code,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, "user:"+rand.Text(), p.Agent, p.SessionID, p.Surface, "user_observed", OwnershipUser, Failed, decisionManual, now, now)
+		if err != nil {
+			return s, err
+		}
 	}
 	s.supersedes = !p.NativeOnly || p.CurrentTitle != s.title || s.manual
 	s.preserveInitial = !p.NativeOnly && !s.manual && s.title == "" && p.CurrentTitle == ""

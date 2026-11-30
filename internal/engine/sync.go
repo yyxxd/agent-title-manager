@@ -97,7 +97,7 @@ func (e *Engine) processSync() (bool, error) {
 	}
 	syncErr := runSync(e.ctx)
 	if syncErr != nil && !errors.Is(syncErr, ErrSyncStale) && !errors.Is(syncErr, ErrSyncSkipped) {
-		for _, delay := range e.syncRetryDelays {
+		for _, delay := range e.getSyncRetryDelays() {
 			select {
 			case <-e.ctx.Done():
 				return true, nil
