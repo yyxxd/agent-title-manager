@@ -27,7 +27,9 @@ func (ingress *eventIngress) run(ctx context.Context, backend Backend) {
 			log.Printf("ingress forward failed: agent=%s session_hash=%x err=%v", event.key.agent, sha256Session(event.key.session), err)
 			if backend.InboxRetry != nil {
 				key := engine.InboxKey(event.key.agent, event.key.session, event.key.revision, event.key.nativeOnly)
-				_, _ = backend.InboxRetry(ctx, key, "external_forward_failed", fieldString(event.fields, "currentTitle"), fieldString(event.fields, "titleOrigin"), event.key.revision)
+				if _, retryErr := backend.InboxRetry(ctx, key, "external_forward_failed", fieldString(event.fields, "currentTitle"), fieldString(event.fields, "titleOrigin"), event.key.revision); retryErr != nil {
+					log.Printf("ingress retry update failed: agent=%s session_hash=%x err=%v", event.key.agent, sha256Session(event.key.session), retryErr)
+				}
 			}
 		}
 		lock.Unlock()
