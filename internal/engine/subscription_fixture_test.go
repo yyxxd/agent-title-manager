@@ -48,7 +48,15 @@ func installSubscriptionFixtures(t *testing.T) func(string) {
 		if runtime.GOOS == "windows" {
 			path += ".exe"
 		}
-		if err := os.Link(original, path); err != nil {
+		// Windows keeps the running test executable open, so a hardlink would
+		// remain locked for the lifetime of the test process and could not be
+		// removed by the cleanup below.
+		if runtime.GOOS == "windows" {
+			err = os.ErrInvalid
+		} else {
+			err = os.Link(original, path)
+		}
+		if err != nil {
 			data, err := os.ReadFile(original)
 			if err != nil {
 				t.Fatal(err)
