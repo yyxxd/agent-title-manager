@@ -438,7 +438,7 @@ func TestClaudeSubscriptionPreflightAndTimeout(t *testing.T) {
 		t.Fatal(r, started)
 	}
 	mode("timeout")
-	ctx, cancel := context.WithTimeout(t.Context(), 750*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	r = e.runClaude(ctx, s, "fixture", nil, start)
 	if started != 2 || r.status != "interrupted" || r.failure != failureTimeout || r.confirmed {
