@@ -1,6 +1,8 @@
 name: ci
 
 on:
+  push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -29,20 +31,42 @@ jobs:
         with:
           node-version: 22
 
+      - uses: golangci/golangci-lint-action@v6
+        with:
+          version: v1.62.2
+          install-only: true
+
       - name: Frontend build
         run: |
           pnpm --dir frontend install --frozen-lockfile
           pnpm --dir frontend build
 
+      - name: Go formatting and static checks
+        shell: pwsh
+        run: |
+          if ((gofmt -l . | Measure-Object).Count -ne 0) { throw 'gofmt required' }
+          go vet ./...
+          golangci-lint run --version
+          golangci-lint run
+          node scripts/check-architecture.mjs
+
+      - name: Frontend checks
+        run: |
+          pnpm --dir frontend lint
+          pnpm --dir frontend typecheck
+          pnpm --dir frontend test
+
       - name: Go tests
-        run: go test ./...
+        run: go test -race ./...
 
       - name: Release notes tests
         shell: pwsh
         run: ./packaging/read-release-notes.test.ps1
 
       - name: Plugin tests
-        run: node --test plugins/tests/*.test.mjs
+        run: |
+          node plugins/check-static.mjs
+          node --test plugins/tests/*.test.mjs
 
       - name: Shared plugin copies
         run: node plugins/sync-support.mjs --check

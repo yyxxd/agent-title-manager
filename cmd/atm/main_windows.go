@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/yyxxd/agent-title-manager/frontend"
+	"github.com/yyxxd/agent-title-manager/internal/applog"
 	"github.com/yyxxd/agent-title-manager/internal/desktop"
 	"github.com/yyxxd/agent-title-manager/internal/engine"
 	"github.com/yyxxd/agent-title-manager/internal/ipc"
@@ -34,6 +36,12 @@ func main() {
 }
 
 func run() error {
+	logSink, err := applog.Default()
+	if err != nil {
+		return err
+	}
+	defer logSink.Close()
+	log.SetOutput(logSink)
 	dir, scope, err := ipc.Profile()
 	if err != nil {
 		return err

@@ -35,9 +35,12 @@ type updateController struct {
 	enabled    bool
 	busy       bool
 	lastError  string
+	logMu      sync.Mutex
 	emit       func(string, any)
 	quit       func()
 	launch     func(string, string) error
+	stop       context.CancelFunc
+	done       chan struct{}
 }
 
 // NewUpdateController constructs the update controller for a desktop service.
@@ -92,7 +95,18 @@ func (c *updateController) bind(emit func(string, any)) {
 	if c == nil {
 		return
 	}
+	c.mu.Lock()
 	c.emit = emit
+	c.mu.Unlock()
+}
+
+func (c *updateController) emitEvent(name string, data any) {
+	c.mu.Lock()
+	emit := c.emit
+	c.mu.Unlock()
+	if emit != nil {
+		emit(name, data)
+	}
 }
 
 func (c *updateController) snapshot() (updateView, error) {
@@ -122,19 +136,39 @@ func (c *updateController) start(ctx context.Context) {
 		return
 	}
 	_ = cleanupInstallers(filepath.Join(c.dataDir, "updates"))
+	workerCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	c.mu.Lock()
+	c.stop, c.done = cancel, done
+	c.mu.Unlock()
 	go func() {
+		defer close(done)
 		// A short delay keeps startup work off the UI's critical path.
 		timer := time.NewTimer(3 * time.Second)
 		defer timer.Stop()
 		select {
-		case <-ctx.Done():
+		case <-workerCtx.Done():
 			return
 		case <-timer.C:
 		}
-		if _, err := c.checkNow(ctx); err != nil && !errors.Is(err, update.ErrNoUpdate) {
+		if _, err := c.checkNow(workerCtx); err != nil && !errors.Is(err, update.ErrNoUpdate) {
 			log.Printf("后台检查更新失败（静默）: %v", err)
 		}
 	}()
+}
+
+func (c *updateController) stopWorker() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	stop, done := c.stop, c.done
+	c.stop, c.done = nil, nil
+	c.mu.Unlock()
+	if stop != nil {
+		stop()
+		<-done
+	}
 }
 
 func (c *updateController) refresh(ctx context.Context) (updateView, error) {
@@ -165,15 +199,17 @@ func (c *updateController) checkNow(ctx context.Context) (update.Check, error) {
 		c.latest = check
 	}
 	c.mu.Unlock()
+	c.mu.Lock()
 	if c.emit != nil {
-		c.mu.Lock()
 		view := updateView{Current: c.current, Enabled: c.enabled, Busy: c.busy, Error: c.lastError, LogPath: filepath.Join(c.dataDir, "updates", "update.log")}
 		if c.enabled && c.latest.Version != "" {
 			available := c.latest
 			view.Available = &available
 		}
 		c.mu.Unlock()
-		c.emit("desktop:update-state", view)
+		c.emitEvent("desktop:update-state", view)
+	} else {
+		c.mu.Unlock()
 	}
 	return check, err
 }
@@ -212,9 +248,7 @@ func (c *updateController) install(ctx context.Context, raw json.RawMessage) (ma
 	installer, err := c.download(ctx, check)
 	if err != nil {
 		c.setError("download", err)
-		if c.emit != nil {
-			c.emit("desktop:update-progress", map[string]any{"done": false, "downloaded": 0, "total": 0})
-		}
+		c.emitEvent("desktop:update-progress", map[string]any{"done": false, "downloaded": 0, "total": 0})
 		return nil, err
 	}
 	c.mu.Lock()
@@ -239,11 +273,12 @@ func (c *updateController) setError(operation string, err error) {
 	c.lastError = err.Error()
 	c.mu.Unlock()
 	c.logResult(operation, err)
-	if c.emit != nil {
-		c.mu.Lock()
-		view := c.viewLocked()
-		c.mu.Unlock()
-		c.emit("desktop:update-state", view)
+	c.mu.Lock()
+	enabled := c.emit != nil
+	view := c.viewLocked()
+	c.mu.Unlock()
+	if enabled {
+		c.emitEvent("desktop:update-state", view)
 	}
 }
 
@@ -254,9 +289,7 @@ func (c *updateController) download(ctx context.Context, check update.Check) (st
 	}
 	_ = cleanupInstallers(dir)
 	progress := func(done, total int64) {
-		if c.emit != nil {
-			c.emit("desktop:update-progress", map[string]any{"done": false, "downloaded": done, "total": total})
-		}
+		c.emitEvent("desktop:update-progress", map[string]any{"done": false, "downloaded": done, "total": total})
 	}
 	var file *os.File
 	var err error
@@ -293,9 +326,7 @@ func (c *updateController) download(ctx context.Context, check update.Check) (st
 	if err != nil {
 		return "", err
 	}
-	if c.emit != nil {
-		c.emit("desktop:update-progress", map[string]any{"done": true, "downloaded": check.Size, "total": check.Size})
-	}
+	c.emitEvent("desktop:update-progress", map[string]any{"done": true, "downloaded": check.Size, "total": check.Size})
 	// Verify the final filename is the signed one before handoff.
 	final := filepath.Join(dir, check.Installer)
 	if err := os.Rename(file.Name(), final); err != nil {
@@ -326,6 +357,8 @@ func cleanupInstallers(dir string) error {
 }
 
 func (c *updateController) logResult(operation string, err error) {
+	c.logMu.Lock()
+	defer c.logMu.Unlock()
 	dir := filepath.Join(c.dataDir, "updates")
 	_ = os.MkdirAll(dir, 0700)
 	path := filepath.Join(dir, "update.log")
@@ -341,7 +374,11 @@ func (c *updateController) logResult(operation string, err error) {
 	if info, statErr := os.Stat(path); statErr == nil && info.Size() > 1<<20 {
 		data, readErr := os.ReadFile(path)
 		if readErr == nil {
-			_ = os.WriteFile(path, data[len(data)/2:], 0600)
+			cut := len(data) / 2
+			if i := bytes.IndexByte(data[cut:], '\n'); i >= 0 {
+				cut += i + 1
+			}
+			_ = os.WriteFile(path, data[cut:], 0600)
 		}
 	}
 }

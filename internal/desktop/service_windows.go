@@ -126,6 +126,9 @@ func (s *Service) ServiceShutdown() error {
 	if s.stopObserver != nil {
 		s.stopObserver()
 	}
+	if s.updater != nil {
+		s.updater.stopWorker()
+	}
 	err := s.listener.Close()
 	<-s.done
 	s.ingress.stop()

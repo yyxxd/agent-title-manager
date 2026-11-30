@@ -106,7 +106,8 @@ function ModelForm({
   function save() {
     void actions.run(async () => {
       try {
-        const { hasApiKey: _, ...payload } = nativeDraft(false);
+        const { hasApiKey, ...payload } = nativeDraft(false);
+        void hasApiKey;
         if (addressChanged && saved.hasApiKey && !keyValue && !removeKey) {
           throw new InlineActionError('Base URL 已更改，请填写新密钥或点击「清除」移除旧密钥。');
         }
