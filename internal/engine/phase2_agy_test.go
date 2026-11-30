@@ -90,9 +90,99 @@ func TestPhase2NonAGYUnknownTitleRemainsProtected(t *testing.T) {
 }
 
 func TestPhase2SyncRetryWritesOrcaLedger(t *testing.T) {
-	e := engineAt(t, t.TempDir(), func(context.Context, string, string, string) error { return errors.New("transient") })
+	var attempts int
+	e := engineAt(t, t.TempDir(), nil)
 	e.setSyncRetryDelays([]time.Duration{5 * time.Millisecond, 10 * time.Millisecond})
-	if got := e.getSyncRetryDelays(); len(got) != 2 || got[0] != 5*time.Millisecond {
-		t.Fatalf("retry delays = %v", got)
+	e.syncer = func(ctx context.Context, _, _, _ string) error {
+		attempts++
+		if _, ok := SyncTargetFromContext(ctx); !ok {
+			t.Error("sync target missing")
+		}
+		if attempts == 1 {
+			return errors.New("transient")
+		}
+		return nil
+	}
+	expected := "旧标题"
+	now := time.Now().UnixMilli()
+	if _, err := e.db.Exec(`INSERT INTO sessions(agent,session_id,revision,title,manual,orca_id) VALUES(?,?,?,?,?,?)`, "antigravity", "phase2-sync", "r1", "规范标题", 0, "orca-sync"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.Exec(`INSERT INTO events(id,agent,session_id,revision,native_only,base,title,status,orca_id,orca_base,orca_origin,sync_status,created,updated,native_handle) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, "sync-r1", "antigravity", "phase2-sync", "r1", 1, "规范标题", "规范标题", "native", "orca-sync", expected, "auto", "pending", now, now, "phase2-sync"); err != nil {
+		t.Fatal(err)
+	}
+	worked, err := e.processSync()
+	if err != nil || !worked {
+		t.Fatalf("processSync: %v %v", worked, err)
+	}
+	var surface, claim, ownership string
+	var readback int
+	if err := e.db.QueryRow(`SELECT surface,claim_state,readback_confirmed,ownership_state FROM title_operations WHERE agent=? AND session_id=?`, "antigravity", "phase2-sync").Scan(&surface, &claim, &readback, &ownership); err != nil {
+		t.Fatal(err)
+	}
+	if surface != "orca" || claim != "committed" || readback != 1 || ownership != "atm_owned" {
+		t.Fatalf("ledger %s %s %d %s", surface, claim, readback, ownership)
+	}
+	e.syncer = func(context.Context, string, string, string) error { return errors.New("persistent") }
+	managed := "规范标题"
+	if _, err := e.db.Exec(`UPDATE sessions SET title=?,orca_managed=? WHERE agent=? AND session_id=?`, "再次标题", managed, "antigravity", "phase2-sync"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.Exec(`INSERT INTO events(id,agent,session_id,revision,native_only,base,title,status,orca_id,orca_base,orca_origin,sync_status,created,updated,native_handle) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, "sync-r2", "antigravity", "phase2-sync", "r2", 1, "再次标题", "再次标题", "native", "orca-sync", managed, "auto", "pending", now+1, now+1, "phase2-sync"); err != nil {
+		t.Fatal(err)
+	}
+	worked, err = e.processSync()
+	if err != nil || !worked {
+		t.Fatalf("failed processSync: %v %v", worked, err)
+	}
+	var status string
+	if err := e.db.QueryRow(`SELECT sync_status FROM events WHERE revision='r2'`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" {
+		t.Fatalf("sync status=%s", status)
+	}
+}
+
+func TestPhase2AGYManagedTurnThenExternalRenameLocks(t *testing.T) {
+	e := engineAt(t, t.TempDir(), nil)
+	httpProvider(t, e, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(usageReply)) })
+	first := event("r1", "初始")
+	first.Agent = "antigravity"
+	first.TurnCount = 1
+	first.TitleOrigin = "unknown"
+	if !call[accepted](t, e, "event.submit", first).Accepted {
+		t.Fatal("first submit")
+	}
+	eventually(t, func() bool { return latest(t, e).Status == "candidate" })
+	c := call[claimResponse](t, e, "title.claim", claimRequest{Agent: first.Agent, SessionID: first.SessionID, Revision: first.Revision, CurrentTitle: first.CurrentTitle}).Candidate
+	if c == nil || !call[accepted](t, e, "title.ack", ackRequest{Agent: first.Agent, SessionID: first.SessionID, ID: c.ID, ObservedTitle: c.Title}).Accepted {
+		t.Fatal("first ack")
+	}
+	managed := c.Title
+	second := first
+	second.Revision = "r2"
+	second.TurnCount = 2
+	second.CurrentTitle = managed
+	second.TitleOrigin = "auto"
+	if !call[accepted](t, e, "event.submit", second).Accepted {
+		t.Fatal("managed turn rejected")
+	}
+	third := second
+	third.Revision = "r3"
+	third.CurrentTitle = "用户手动改名"
+	third.TitleOrigin = "unknown"
+	if !call[accepted](t, e, "event.submit", third).Accepted {
+		t.Fatal("external rename not accepted")
+	}
+	var ownership string
+	if err := e.db.QueryRow(`SELECT ownership_state FROM title_operations WHERE agent=? AND session_id=? ORDER BY updated_at DESC LIMIT 1`, third.Agent, third.SessionID).Scan(&ownership); err != nil {
+		t.Fatal(err)
+	}
+	if ownership != "user_owned" {
+		t.Fatalf("ownership=%s", ownership)
+	}
+	if _, matched, err := e.MatchManagedOperation(context.Background(), third.Agent, third.SessionID, managed); err != nil || matched {
+		t.Fatal("user-owned operation matched")
 	}
 }

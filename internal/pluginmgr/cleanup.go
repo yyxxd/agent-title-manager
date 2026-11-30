@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"github.com/yyxxd/agent-title-manager/internal/platform"
 )
 
 var orphanPackageName = regexp.MustCompile(`^pkg-[0-9]{8}-[0-9]+$`)
@@ -26,7 +28,7 @@ func cleanOrphanPackages(parent string, state registry, now time.Time) error {
 		}
 		path := filepath.Join(parent, entry.Name())
 		info, err := os.Lstat(path)
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		if err != nil || !info.IsDir() || !platform.UnredirectedPath(path, info) {
 			continue
 		}
 		if now.Sub(info.ModTime()) > 24*time.Hour {

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/yyxxd/agent-title-manager/internal/platform"
 )
 
 func cleanupExecDirs(dataDir string, now time.Time) error {
@@ -27,7 +29,7 @@ func cleanupExecDirs(dataDir string, now time.Time) error {
 		}
 		path := filepath.Join(dataDir, name)
 		info, err := os.Lstat(path)
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		if err != nil || !info.IsDir() || !platform.UnredirectedPath(path, info) {
 			continue
 		}
 		if now.Sub(info.ModTime()) > 24*time.Hour {

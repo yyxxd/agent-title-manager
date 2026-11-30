@@ -188,3 +188,36 @@ func putACPFixture(t *testing.T, db *sql.DB, data, account, orca, native, source
 		t.Fatal(err)
 	}
 }
+
+func TestReadACPSettlementsUserSourceMatchManaged(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		match func(context.Context, string, string, string, string) (bool, error)
+		want  int
+	}{
+		{"nil", nil, 0},
+		{"false", func(context.Context, string, string, string, string) (bool, error) { return false, nil }, 0},
+		{"error", func(context.Context, string, string, string, string) (bool, error) {
+			return false, errors.New("ledger unavailable")
+		}, 0},
+		{"managed", func(context.Context, string, string, string, string) (bool, error) { return true, nil }, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("ORCA_USER_DATA_PATH", home)
+			account := filepath.Join(home, "antigravity-chat")
+			data := filepath.Join(account, "antigravity-acp")
+			db := makeACPDatabase(t, home)
+			now := time.Now()
+			putACPFixture(t, db, data, account, manualChat, manualNative, "user", now)
+			i := Integration{Enabled: alwaysEnabled, MatchManaged: tc.match}
+			rows, err := i.readACPSettlements(t.Context(), now.Add(-time.Second).UnixMilli())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != tc.want {
+				t.Fatalf("rows=%d want %d", len(rows), tc.want)
+			}
+		})
+	}
+}
