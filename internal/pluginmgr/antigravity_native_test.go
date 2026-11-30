@@ -16,6 +16,8 @@ func TestAntigravityACPPreflightReadsVerifiedNativeTranscriptRoot(t *testing.T) 
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("HOME", home)
 	t.Setenv("ANTIGRAVITY_DATA_DIR", "")
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", "")
+	t.Setenv("GEMINI_HOME", "")
 	const id = "b68b5391-bfed-45ae-948e-259bb4abf012"
 	parent := filepath.Join(home, "explicit data")
 	plugin, err := filepath.Abs("../../plugins/antigravity")

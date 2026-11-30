@@ -16,7 +16,8 @@ const manualId = "b68b5391-bfed-45ae-948e-259bb4abf013";
 async function isolated(t) {
   const temp = await mkdtemp(join(tmpdir(), "atm-antigravity-observe-"));
   t.after(() => rm(temp, { recursive: true, force: true }));
-  const environment = { USERPROFILE: temp, HOME: temp, ANTIGRAVITY_DATA_DIR: undefined };
+  const environment = { USERPROFILE: temp, HOME: temp, ANTIGRAVITY_DATA_DIR: undefined,
+    ANTIGRAVITY_APP_DATA_DIR: undefined, GEMINI_HOME: undefined };
   const before = Object.fromEntries(Object.keys(environment).map(key => [key, process.env[key]]));
   for (const [key, value] of Object.entries(environment)) {
     if (value === undefined) delete process.env[key];

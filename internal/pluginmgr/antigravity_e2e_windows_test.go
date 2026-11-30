@@ -28,6 +28,8 @@ func TestAntigravityIsolatedCmdHookRoundTripWithRealBridge(t *testing.T) {
 	t.Setenv("ATM_DATA_DIR", profile)
 	t.Setenv("ANTIGRAVITY_CONFIG_DIR", host)
 	t.Setenv("ANTIGRAVITY_DATA_DIR", data)
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", "")
+	t.Setenv("GEMINI_HOME", "")
 	t.Setenv("ATM_ANTIGRAVITY_WORKER", "")
 	t.Setenv("ORCA_CLI_COMMAND", filepath.Join(root, "orca-offline.exe"))
 	t.Setenv("ORCA_USER_DATA_PATH", filepath.Join(root, "Orca Data"))

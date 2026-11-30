@@ -12,7 +12,8 @@ export function roots() {
   const home = normalize(homedir());
   const entries = [
     [process.env.ANTIGRAVITY_DATA_DIR || join(homedir(), ".gemini", "antigravity-cli"), "cli", "default"],
-    [process.env.ANTIGRAVITY_APP_DATA_DIR || join(homedir(), ".gemini", "antigravity"), "desktop", "default"],
+    [join(homedir(), ".gemini", "antigravity"), "desktop", "default"],
+    [process.env.ANTIGRAVITY_APP_DATA_DIR, "managed", "environment"],
     [process.env.GEMINI_HOME, "managed", "environment"],
   ];
   const seen = new Set();

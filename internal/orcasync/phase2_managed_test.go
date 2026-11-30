@@ -24,6 +24,11 @@ func TestPhase2ManagedConversationUserSourceFailsClosed(t *testing.T) {
 			}
 		case "agent list":
 			result = map[string]any{"agents": []place{{ID: idPrefix + id, Agent: "antigravity", Kind: "chat", HostID: "local", Title: &placeTitle}}, "truncated": false}
+		case "chat rename":
+			if len(args) != 6 || args[2] != "--session" || args[3] != id || args[4] != "--name" {
+				return nil, errors.New("invalid rename")
+			}
+			placeTitle = args[5]
 		default:
 			return nil, errors.New("unexpected command")
 		}
