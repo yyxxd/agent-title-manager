@@ -23,6 +23,7 @@ func init() {
 type listRequest struct {
 	Limit   int           `json:"limit"`
 	Filter  string        `json:"filter"`
+	Agent   string        `json:"agent,omitempty"`
 	Query   string        `json:"query"`
 	Before  *recordCursor `json:"before"`
 	Grouped bool          `json:"grouped"`
@@ -116,6 +117,7 @@ func recordSearch(query string) (string, []any) {
 }
 
 func (e *Engine) records(ctx context.Context, p listRequest, markRead bool) (recordList, error) {
+	p = normalizeRecordRequest(p)
 	limit := p.Limit
 	if limit == 0 {
 		limit = 50
@@ -123,21 +125,27 @@ func (e *Engine) records(ctx context.Context, p listRequest, markRead bool) (rec
 	if limit < 0 || limit > 200 {
 		return recordList{}, errors.New("记录条数必须在 1 到 200 之间")
 	}
-	if len(p.Query) > 2048 || (p.Filter != "" && p.Filter != "all" && p.Filter != "attention" && !validAgent.MatchString(p.Filter)) ||
+	if len(p.Query) > 2048 || (p.Agent != "" && !validAgent.MatchString(p.Agent)) || (p.Filter != "" && p.Filter != "all" && p.Filter != "attention" && p.Filter != "changes" && p.Filter != "locked") ||
 		(p.Before != nil && (p.Before.RowID <= 0 || p.Before.Updated < 0)) {
 		return recordList{}, errors.New("记录筛选参数无效")
 	}
 	local := e.now().Location()
-	return transact(ctx, e.db, func(tx *sql.Tx) (recordList, error) {
-		if markRead {
-			if _, err := tx.ExecContext(ctx, `UPDATE events AS e SET reminder_read=1 WHERE `+recordUnread); err != nil {
-				return recordList{}, err
-			}
+	if markRead {
+		if _, err := e.db.ExecContext(ctx, `UPDATE events AS e SET reminder_read=1 WHERE `+recordUnread); err != nil {
+			return recordList{}, err
 		}
+	}
+	readCtx, cancel := readContext(ctx)
+	defer cancel()
+	return transact(readCtx, e.reader(), func(tx *sql.Tx) (recordList, error) {
 		if p.Grouped {
 			return groupedRecords(ctx, tx, local, p, limit)
 		}
 		where, args := recordSearch(p.Query)
+		if p.Agent != "" {
+			where += " AND e.agent=?"
+			args = append(args, p.Agent)
+		}
 		var result recordList
 		err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(*) FILTER (WHERE `+recordUnread+`),COUNT(*) FILTER (WHERE `+recordAttention+`),
 			COUNT(*) FILTER (WHERE e.status='failed'),COUNT(*) FILTER (WHERE e.sync_status='failed'),
@@ -150,9 +158,10 @@ func (e *Engine) records(ctx context.Context, p listRequest, markRead bool) (rec
 		case "", "all":
 		case "attention":
 			where += " AND " + recordAttention
-		default:
-			where += " AND e.agent=?"
-			args = append(args, p.Filter)
+		case "changes":
+			where += " AND e.status IN ('applied','manual_change','observed_change') AND e.title<>e.base"
+		case "locked":
+			where += " AND e.protection_reason='manual_locked'"
 		}
 		if p.Before != nil {
 			where += " AND (e.updated,e.rowid)<(?,?)"
@@ -178,6 +187,40 @@ func (e *Engine) records(ctx context.Context, p listRequest, markRead bool) (rec
 			[]any{limit}, func(_ string, item attemptRecord) { result.TestAttempts = append(result.TestAttempts, item) })
 		return result, err
 	})
+}
+
+func normalizeRecordRequest(p listRequest) listRequest {
+	if p.Agent == "" && (p.Filter == "codex" || p.Filter == "claude" || p.Filter == "antigravity" || p.Filter == "pi") {
+		p.Agent, p.Filter = p.Filter, "all"
+	}
+	return p
+}
+
+func (e *Engine) recordCounts(ctx context.Context, p listRequest) (recordCounts, error) {
+	p = normalizeRecordRequest(p)
+	if len(p.Query) > 2048 || (p.Agent != "" && !validAgent.MatchString(p.Agent)) {
+		return recordCounts{}, errors.New("��¼ɸѡ������Ч")
+	}
+	readCtx, cancel := readContext(ctx)
+	defer cancel()
+	where, args := recordSearch(p.Query)
+	if p.Agent != "" {
+		where += " AND e.agent=?"
+		args = append(args, p.Agent)
+	}
+	var result recordCounts
+	err := e.reader().QueryRowContext(readCtx, `SELECT COUNT(*),COUNT(*) FILTER (WHERE `+recordUnread+`),COUNT(*) FILTER (WHERE `+recordAttention+`),
+		COUNT(*) FILTER (WHERE e.status='failed'),COUNT(*) FILTER (WHERE e.sync_status='failed'),COUNT(*) FILTER (WHERE `+recordAdoptable+`) FROM events e`+where, args...).
+		Scan(&result.Total, &result.Unread, &result.Attention, &result.Failed, &result.SyncFailed, &result.Protected)
+	return result, err
+}
+
+func (e *Engine) markRecordsRead(ctx context.Context) (accepted, error) {
+	result, err := transact(ctx, e.db, func(tx *sql.Tx) (accepted, error) {
+		_, err := tx.ExecContext(ctx, `UPDATE events SET reminder_read=1 WHERE reminder_read=0`)
+		return accepted{Accepted: err == nil}, err
+	})
+	return result, err
 }
 
 func listRecords(ctx context.Context, tx *sql.Tx, local *time.Location, where string, args []any) ([]record, error) {

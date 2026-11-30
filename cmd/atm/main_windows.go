@@ -64,6 +64,7 @@ func run() error {
 		}
 		return desktop.Backend{
 			Engine: core.Handle, Plugins: plugins.Handle, Enabled: plugins.Enabled,
+			OnChange:     func(callback func(engine.ChangeEvent)) func() { return core.OnChange(callback) },
 			InboxEnqueue: core.EnqueueInbox, InboxRecover: core.RecoverProcessingInbox, InboxClaimDue: core.ClaimDueInbox, InboxUpdate: core.UpdateInbox, InboxRetry: core.MarkInboxRetry,
 			ObserveCodexHook:   plugins.ObserveCodexHook,
 			AutoUpdateBuiltins: func(ctx context.Context) (any, error) { return plugins.AutoUpdateBuiltins(ctx) },
