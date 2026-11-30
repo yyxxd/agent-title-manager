@@ -14,7 +14,7 @@ function match(row, since) {
   const identified = identify({ conversationId: row.native, transcriptPath: transcriptPath(row.root, row.native) }, row.root);
   if (!identified) return;
   const turn = completedTurn(identified);
-  if (!turn?.answer.at || turn.answer.at < since || turn.answer.at > row.at || turn.user.at > row.at) return;
+  if (!turn?.answer.at || turn.answer.at < since || turn.answer.at > row.at + 5000) return;
   const state = snapshot(identified);
   if (state?.revision === turn.revision) return { identified, state };
 }

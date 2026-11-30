@@ -29,6 +29,9 @@ type submission struct {
 	Turns               []turn  `json:"turns"`
 	ProtectionEpoch     *int64  `json:"protectionEpoch"`
 	SessionKind         string  `json:"sessionKind"`
+	TurnCount           int     `json:"turnCount"`
+	TurnID              *int    `json:"turnId"`
+	Surface             string  `json:"surface"`
 	ReviewOnly          bool    `json:"reviewOnly"`
 }
 
@@ -74,7 +77,8 @@ func (p submission) validate() error {
 		(p.OrcaOrigin != "" && p.OrcaTitle == nil) || (p.OrcaNativeHandle != "" && p.OrcaID == "") {
 		return errors.New("标题来源或 Orca 绑定无效")
 	}
-	if (p.ProtectionEpoch != nil && *p.ProtectionEpoch < 0) ||
+	if p.TurnCount < 0 || !validString(p.Surface, 128) ||
+		(p.ProtectionEpoch != nil && *p.ProtectionEpoch < 0) ||
 		(p.SessionKind != "" && p.SessionKind != "project" && p.SessionKind != "bot") ||
 		p.ReviewOnly {
 		return errors.New("会话保护版本或类型无效")
@@ -180,7 +184,15 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 		s.protectionReason = decisionManual
 	}
 	if first {
-		s.manual = s.manual || (p.CurrentTitle != "" && p.TitleOrigin != "auto")
+		agyTakeover := p.Agent == "antigravity" && p.TurnCount == 1 && p.TurnID != nil && !manual && p.TitleOrigin != "manual" && p.OrcaOrigin != "manual"
+		if agyTakeover {
+			var history bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM title_operations WHERE agent=? AND session_id=?)`, p.Agent, p.SessionID).Scan(&history); err != nil {
+				return s, err
+			}
+			agyTakeover = !history
+		}
+		s.manual = s.manual || (!agyTakeover && p.CurrentTitle != "" && p.TitleOrigin != "auto")
 	} else if p.CurrentTitle != s.title {
 		var inFlight bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events

@@ -130,5 +130,5 @@ export async function writeTitleOfficial(id, title, expected) {
   if (!response.ok) throw new Error(`Antigravity ConversationService HTTP ${response.status}`);
   const payload = await response.json();
   const observed = payload?.annotations?.title;
-  return observed === title && (expected === undefined || observed !== expected);
+  return observed === title;
 }

@@ -64,6 +64,10 @@ func run() error {
 			names.Close()
 			return desktop.Backend{}, err
 		}
+		orca.MatchManaged = func(ctx context.Context, agent, session, surface, title string) (bool, error) {
+			_, matched, err := core.MatchManagedOperation(ctx, agent, session, title)
+			return matched, err
+		}
 		return desktop.Backend{
 			Engine: core.Handle, Plugins: plugins.Handle, Enabled: plugins.Enabled,
 			OnChange:     func(callback func(engine.ChangeEvent)) func() { return core.OnChange(callback) },

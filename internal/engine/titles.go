@@ -131,6 +131,13 @@ func (e *Engine) issueClaim(ctx context.Context, tx *sql.Tx, c candidate, status
 		return claimResponse{Status: "kept"}, err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE events SET status='claimed',updated=? WHERE id=?`, now, c.ID)
+	if err == nil {
+		var agent, session, surface, revision string
+		if err = tx.QueryRowContext(ctx, `SELECT agent,session_id,revision FROM events WHERE id=?`, c.ID).Scan(&agent, &session, &revision); err == nil && agent == "antigravity" {
+			surface = "native"
+			_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO title_operations(op_id,agent,session_id,surface,policy_id,ownership_state,turn_id,before_title_digest,claim_state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, "event:"+c.ID, agent, session, surface, "agy_first_turn_takeover_v1", OwnershipATM, 0, DigestTitle(c.BaseTitle), Claimed, now, now)
+		}
+	}
 	return claimResponse{Candidate: &c, Status: "claimed"}, err
 }
 
@@ -209,6 +216,9 @@ func (e *Engine) applyAck(ctx context.Context, tx *sql.Tx, p ackRequest, title, 
 	now := e.now().UnixMilli()
 	if _, err := tx.ExecContext(ctx, `UPDATE events SET status='applied',sync_status=?,updated=?,finalized=?,renamed_at=? WHERE id=?`,
 		syncStatus, now, now, now, p.ID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE title_operations SET after_title=?,claim_state='committed',readback_confirmed=1,ownership_state=?,ownership_epoch=ownership_epoch+1,updated_at=? WHERE op_id=?`, title, OwnershipATM, now, "event:"+p.ID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET title=? WHERE agent=? AND session_id=?`,

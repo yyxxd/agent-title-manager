@@ -14,6 +14,7 @@ type Integration struct {
 	Validate     NativeHandleValidator
 	ReadNative   NativeTitleReader
 	ReadNativeAt NativeTitleReader
+	MatchManaged func(context.Context, string, string, string, string) (bool, error)
 
 	run    runCLI
 	origin func(context.Context, string, string, string) string

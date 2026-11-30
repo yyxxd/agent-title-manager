@@ -34,7 +34,7 @@ export function identify(input, dataDir) {
     const info = safeStat(root.dir, path);
     if (!info) continue;
     if (!info.isFile() || info.nlink !== 1) throw new Error("Invalid Antigravity transcript");
-    return { sessionId: id, path, appDataDir: root.dir, kind: root.kind };
+    return { sessionId: id, path, appDataDir: root.dir, kind: root.kind, surface: root.surface ?? root.kind };
   }
 }
 
@@ -124,6 +124,7 @@ export function completedTurn(identified) {
   if (partial || !user?.text || !answer || !follows(user, answer)) return;
   const id = fingerprint(user.step, user.at, user.text, answer.step, answer.at, answer.text);
   // 每个历史回合最多保留一条回复；工具调用前的中间答复不加入上下文。
+  const totalUserTurns = rows.filter(row => row.role === "user" && row.text).length;
   const turns = [];
   let pending, reply;
   for (const row of rows) {
@@ -131,15 +132,15 @@ export function completedTurn(identified) {
       if (pending && reply) turns.push(pending, reply);
       pending = row.text ? row : undefined;
       reply = undefined;
-    } else if (pending) {
-      reply = row.role === "assistant" && follows(pending, row) ? row : undefined;
+    } else if (pending && row.role === "assistant" && follows(pending, row)) {
+      reply = row;
     }
   }
   turns.push(user, answer);
   const confirmationOnly = user.confirmation && !user.media && !user.tools &&
     (rows.slice(0, index).some(row => row.role === "user" && row.text) ||
       (collected.truncated && (user.step ?? 0) > 0 && Boolean(originalGoal(identified))));
-  return { user, answer, revision: id, turns: recentTurns(turns.map(({ role, text }) => ({ role, text }))), confirmationOnly };
+  return { user, answer, revision: id, totalUserTurns, turns: recentTurns(turns.map(({ role, text }) => ({ role, text }))), confirmationOnly };
 }
 
 export function snapshot(identified, input = {}) {
@@ -149,8 +150,12 @@ export function snapshot(identified, input = {}) {
   return { agent: "antigravity", sessionId: identified.sessionId, currentTitle,
     titleOrigin: currentTitle ? "unknown" : "auto",
     revision: turn.revision, project: typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : undefined,
-    turns: turn.turns, turnCount: turn.turns.filter(item => item.role === "user").length,
-    turnId: turn.user.step, confirmationOnly: turn.confirmationOnly };
+    turns: turn.turns, turnCount: Math.max(turn.totalUserTurns, collectedTurnCount(turn, turn.user.step)),
+    turnId: turn.user.step, surface: identified.surface ?? identified.kind, confirmationOnly: turn.confirmationOnly };
+}
+
+function collectedTurnCount(turn, step) {
+  return step > 0 ? 2 : 1;
 }
 
 export async function waitSnapshot(identified, input, { pause = delay, signal } = {}) {
