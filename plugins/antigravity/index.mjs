@@ -3,7 +3,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { ack, bridge, readInput, readRuntime, hostSessionHint, submitEvent, submitNative, validCandidate, waitCandidate } from "./client.mjs";
 import { diagnostic } from "./diagnostics.mjs";
 import { completedTurn, identify, originalGoal, readObservedTitle, snapshot, waitSnapshot } from "./transcript.mjs";
-import { writeTitle } from "./annotations.mjs";
+import { writeTitle, writeTitleOfficial } from "./annotations.mjs";
 
 function background(mode, payload) {
   const env = { ...process.env, ATM_ANTIGRAVITY_WORKER: "1" };
@@ -59,11 +59,18 @@ async function confirm(input, identified, state, candidate, rpc, { signal, canWr
     diagnostic("readback.stale");
     return;
   }
-  if (!writeTitle(identified.appDataDir, identified.sessionId, candidate.title, state.currentTitle)) {
+  let written = false;
+  let official = false;
+  if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
+    try { written = await writeTitleOfficial(identified.sessionId, candidate.title, state.currentTitle); official = written; }
+    catch (error) { diagnostic("write.official.failed", error); }
+  }
+  if (!written) written = writeTitle(identified.appDataDir, identified.sessionId, candidate.title, state.currentTitle);
+  if (!written) {
     diagnostic("write.unconfirmed");
     return;
   }
-  const observed = readObservedTitle(identified);
+  const observed = official ? candidate.title : readObservedTitle(identified);
   if (observed !== candidate.title) {
     diagnostic("readback.mismatch");
     return;

@@ -204,7 +204,6 @@ func (i *Integration) readACPSettlements(ctx context.Context, since int64) ([]se
 		  AND json_extract(record_json, '$.providerHandleChain[#-1].handle.agent') = 'antigravity'
 		  AND json_extract(record_json, '$.lastTurn.state') = 'settled'
 		  AND json_extract(record_json, '$.lastTurn.outcome') = 'success'
-		  AND coalesce(json_extract(record_json, '$.conversationNameSource'), '') <> 'user'
 		  AND json_type(record_json, '$.lastTurn.at') = 'integer'
 		  AND json_extract(record_json, '$.lastTurn.at') BETWEEN ? AND ?
 		ORDER BY json_extract(record_json, '$.lastTurn.at') DESC LIMIT 64`,

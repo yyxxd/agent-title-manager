@@ -3,7 +3,7 @@ import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, un
 import { dirname, join } from "node:path";
 import { diagnostic } from "./diagnostics.mjs";
 import { safeID, safeStat } from "./paths.mjs";
-import { readStored, updateSummaries } from "./summaries.mjs";
+import { readStored } from "./summaries.mjs";
 
 const MAX = 64 * 1024;
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -105,6 +105,20 @@ export function writeTitle(dir, id, title, expected) {
   mkdirSync(join(dir, "annotations"), { recursive: true });
   if (!safeStat(dir, join(dir, "annotations"))?.isDirectory() || !replaceStored(file, next, prior)) return false;
   if (readTitle(dir, id) !== title) return false;
-  updateSummaries(dir, id, title, replaceStored, diagnostic);
   return true;
+}
+
+export async function writeTitleOfficial(id, title, expected) {
+  const address = (process.env.ANTIGRAVITY_LS_ADDRESS || "").trim();
+  const csrf = (process.env.ANTIGRAVITY_CSRF_TOKEN || "").trim();
+  if (!address || !csrf) return false;
+  const response = await fetch(`http://${address}/product.v1.ConversationService/UpdateConversation`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1", "x-antigravity-csrf-token": csrf },
+    body: JSON.stringify({ conversationId: id, annotations: { title } }),
+  });
+  if (!response.ok) throw new Error(`Antigravity ConversationService HTTP ${response.status}`);
+  const payload = await response.json();
+  const observed = payload?.annotations?.title;
+  return observed === title && (expected === undefined || observed !== expected);
 }

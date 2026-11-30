@@ -9,12 +9,22 @@ const normalize = path => process.platform === "win32" ? resolve(path).toLowerCa
 export const samePath = (a, b) => normalize(a) === normalize(b);
 
 export function roots() {
-  const override = process.env.ANTIGRAVITY_DATA_DIR;
-  if (override && !isAbsolute(override)) throw new Error("Invalid Antigravity data root");
-  return [
-    { dir: override ? resolve(override) : join(homedir(), ".gemini", "antigravity-cli"), kind: "cli" },
-    { dir: join(homedir(), ".gemini", "antigravity"), kind: "desktop" },
+  const home = normalize(homedir());
+  const entries = [
+    [process.env.ANTIGRAVITY_DATA_DIR || join(homedir(), ".gemini", "antigravity-cli"), "cli", "default"],
+    [process.env.ANTIGRAVITY_APP_DATA_DIR || join(homedir(), ".gemini", "antigravity"), "desktop", "default"],
+    [process.env.GEMINI_HOME, "managed", "environment"],
   ];
+  const seen = new Set();
+  return entries.flatMap(([dir, kind, source]) => {
+    if (!dir || !isAbsolute(dir)) return [];
+    const normalized = normalize(dir);
+    const outsideHome = relative(home, normalized);
+    if (outsideHome && (isAbsolute(outsideHome) || outsideHome.split(/[\\/]/).includes(".."))) return [];
+    if (seen.has(normalized)) return [];
+    seen.add(normalized);
+    return [{ dir: resolve(dir), kind, surface: kind, source, rootId: `${kind}:${seen.size}` }];
+  });
 }
 
 // 逐级检查现有路径，连缺失文件上方的 junction 也必须拒绝。
@@ -53,4 +63,10 @@ export function sameFileIdentity(info, stat) {
 export function transcriptPath(dir, id) {
   if (!safeID(id)) throw new Error("Invalid Antigravity session ID");
   return join(dir, "brain", id, ".system_generated", "logs", "transcript.jsonl");
+}
+
+export function pathError(code, message = code) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
 }
