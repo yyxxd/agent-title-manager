@@ -106,8 +106,18 @@ func (i *Integration) handleACP(ctx context.Context, id, method string, fields m
 	switch method {
 	case "event.submit":
 		bound, ok := i.resolve(ctx, agent, session, session, id, "chat", []time.Duration{0})
-		if !ok || bound.Origin == titleManual {
+		if !ok {
 			return map[string]bool{"accepted": false}, nil
+		}
+		if bound.Origin == titleManual {
+			if i.MatchManaged == nil {
+				return map[string]bool{"accepted": false}, nil
+			}
+			managed, matchErr := i.MatchManaged(ctx, agent, session, "orca", bound.Title)
+			if matchErr != nil || !managed {
+				return map[string]bool{"accepted": false}, nil
+			}
+			bound.Origin = titleAuto
 		}
 		for key, value := range map[string]string{"orcaSessionId": bound.ID, "orcaNativeHandle": bound.Handle, "orcaTitle": bound.Title, "orcaTitleOrigin": bound.Origin} {
 			fields[key], _ = json.Marshal(value)
@@ -193,7 +203,8 @@ func (i *Integration) readACPSettlements(ctx context.Context, since int64) ([]se
 	defer cancel()
 	rows, err := db.QueryContext(ctx, `
 		SELECT session_id, json_extract(record_json, '$.providerHandleChain[#-1].handle.nativeId'),
-		       json_extract(record_json, '$.lastTurn.at'), json_extract(record_json, '$.accountHome.path')
+		       json_extract(record_json, '$.lastTurn.at'), json_extract(record_json, '$.accountHome.path'),
+		       coalesce(json_extract(record_json, '$.conversationName'), ''), coalesce(json_extract(record_json, '$.conversationNameSource'), '')
 		FROM agent_session_records
 		WHERE json_extract(record_json, '$.schemaVersion') = 2
 		  AND json_extract(record_json, '$.sessionId') = session_id
@@ -204,7 +215,6 @@ func (i *Integration) readACPSettlements(ctx context.Context, since int64) ([]se
 		  AND json_extract(record_json, '$.providerHandleChain[#-1].handle.agent') = 'antigravity'
 		  AND json_extract(record_json, '$.lastTurn.state') = 'settled'
 		  AND json_extract(record_json, '$.lastTurn.outcome') = 'success'
-		  AND coalesce(json_extract(record_json, '$.conversationNameSource'), '') <> 'user'
 		  AND json_type(record_json, '$.lastTurn.at') = 'integer'
 		  AND json_extract(record_json, '$.lastTurn.at') BETWEEN ? AND ?
 		ORDER BY json_extract(record_json, '$.lastTurn.at') DESC LIMIT 64`,
@@ -215,12 +225,21 @@ func (i *Integration) readACPSettlements(ctx context.Context, since int64) ([]se
 	defer rows.Close()
 	for rows.Next() {
 		var item settlement
-		var native, account sql.NullString
-		if err := rows.Scan(&item.Orca, &native, &item.At, &account); err != nil {
+		var native, account, name, source sql.NullString
+		if err := rows.Scan(&item.Orca, &native, &item.At, &account, &name, &source); err != nil {
 			return nil, err
 		}
 		if !nativeID.MatchString(item.Orca) || !nativeID.MatchString(native.String) {
 			continue
+		}
+		if source.String == "user" {
+			if i.MatchManaged == nil {
+				continue
+			}
+			managed, matchErr := i.MatchManaged(ctx, "antigravity", native.String, "orca", name.String)
+			if matchErr != nil || !managed {
+				continue
+			}
 		}
 		root, err := acpAccountRoot(path, account.String)
 		if err == nil {

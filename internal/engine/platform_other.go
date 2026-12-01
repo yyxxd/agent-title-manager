@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 
+	"github.com/yyxxd/agent-title-manager/internal/platform"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -29,6 +31,6 @@ func credential(input []byte, _ bool) ([]byte, error) {
 	return nil, errors.New("API 密钥存储需要 Windows DPAPI")
 }
 
-func hideProcess(*exec.Cmd) {}
+func hideProcess(cmd *exec.Cmd) { platform.HideProcess(cmd) }
 
 func checkClaudePolicyRegistry() error { return nil }

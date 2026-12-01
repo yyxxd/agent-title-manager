@@ -29,6 +29,9 @@ type submission struct {
 	Turns               []turn  `json:"turns"`
 	ProtectionEpoch     *int64  `json:"protectionEpoch"`
 	SessionKind         string  `json:"sessionKind"`
+	TurnCount           int     `json:"turnCount"`
+	TurnID              *int    `json:"turnId"`
+	Surface             string  `json:"surface"`
 	ReviewOnly          bool    `json:"reviewOnly"`
 }
 
@@ -74,7 +77,8 @@ func (p submission) validate() error {
 		(p.OrcaOrigin != "" && p.OrcaTitle == nil) || (p.OrcaNativeHandle != "" && p.OrcaID == "") {
 		return errors.New("标题来源或 Orca 绑定无效")
 	}
-	if (p.ProtectionEpoch != nil && *p.ProtectionEpoch < 0) ||
+	if p.TurnCount < 0 || !validString(p.Surface, 128) ||
+		(p.ProtectionEpoch != nil && *p.ProtectionEpoch < 0) ||
 		(p.SessionKind != "" && p.SessionKind != "project" && p.SessionKind != "bot") ||
 		p.ReviewOnly {
 		return errors.New("会话保护版本或类型无效")
@@ -163,6 +167,7 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 	if err != nil && !first {
 		return s, err
 	}
+	wasManual := s.manual
 	manual := p.TitleOrigin == "manual"
 	if !manual && !first {
 		manual, err = confirmedExternalCodexRename(ctx, tx, p, s)
@@ -180,7 +185,15 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 		s.protectionReason = decisionManual
 	}
 	if first {
-		s.manual = s.manual || (p.CurrentTitle != "" && p.TitleOrigin != "auto")
+		agyTakeover := p.Agent == "antigravity" && p.TurnCount == 1 && p.Revision != "" && !manual && p.TitleOrigin != "manual" && p.OrcaOrigin != "manual"
+		if agyTakeover {
+			var history bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM title_operations WHERE agent=? AND session_id=?)`, p.Agent, p.SessionID).Scan(&history); err != nil {
+				return s, err
+			}
+			agyTakeover = !history
+		}
+		s.manual = s.manual || (!agyTakeover && p.CurrentTitle != "" && p.TitleOrigin != "auto")
 	} else if p.CurrentTitle != s.title {
 		var inFlight bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events
@@ -188,12 +201,25 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 		if err != nil {
 			return s, err
 		}
-		if !inFlight && p.TitleOrigin != "auto" {
+		var managed bool
+		if !inFlight && p.Agent == "antigravity" {
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM title_operations own WHERE own.agent=? AND own.session_id=? AND own.claim_state='committed' AND own.readback_confirmed=1 AND own.after_title=? AND NOT EXISTS (SELECT 1 FROM title_operations later WHERE later.agent=own.agent AND later.session_id=own.session_id AND later.created_at>own.updated_at AND later.ownership_state='user_owned'))`, p.Agent, p.SessionID, p.CurrentTitle).Scan(&managed)
+			if err != nil {
+				return s, err
+			}
+		}
+		if !inFlight && !managed && p.TitleOrigin != "auto" {
 			s.manual = true
 		}
 	}
 	if s.orcaUnlockedBase != nil && p.OrcaID == s.orcaID && p.OrcaTitle != nil && *p.OrcaTitle != *s.orcaUnlockedBase {
 		s.manual = true
+	}
+	if p.Agent == "antigravity" && !wasManual && s.manual {
+		_, err = tx.ExecContext(ctx, `INSERT INTO title_operations(op_id,agent,session_id,surface,policy_id,ownership_state,claim_state,error_code,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, "user:"+rand.Text(), p.Agent, p.SessionID, p.Surface, "user_observed", OwnershipUser, Failed, decisionManual, now, now)
+		if err != nil {
+			return s, err
+		}
 	}
 	s.supersedes = !p.NativeOnly || p.CurrentTitle != s.title || s.manual
 	s.preserveInitial = !p.NativeOnly && !s.manual && s.title == "" && p.CurrentTitle == ""

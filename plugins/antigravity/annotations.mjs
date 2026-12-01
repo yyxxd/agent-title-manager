@@ -3,7 +3,7 @@ import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, un
 import { dirname, join } from "node:path";
 import { diagnostic } from "./diagnostics.mjs";
 import { safeID, safeStat } from "./paths.mjs";
-import { readStored, updateSummaries } from "./summaries.mjs";
+import { readStored } from "./summaries.mjs";
 
 const MAX = 64 * 1024;
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -73,7 +73,16 @@ export function replaceStored(file, bytes, prior) {
     try { writeFileSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
     const current = readStored(dirname(file), file, Math.max(64 * 1024, prior?.length ?? 0));
     if (prior === undefined ? current !== undefined : !current?.equals(prior)) return false;
-    renameSync(temp, file);
+    let lastError;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try { renameSync(temp, file); lastError = undefined; break; }
+      catch (error) {
+        lastError = error;
+        if (!(["EBUSY", "EPERM"].includes(error?.code)) || attempt === 3) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));
+      }
+    }
+    if (lastError) throw lastError;
     installed = true;
     return true;
   } finally {
@@ -105,6 +114,21 @@ export function writeTitle(dir, id, title, expected) {
   mkdirSync(join(dir, "annotations"), { recursive: true });
   if (!safeStat(dir, join(dir, "annotations"))?.isDirectory() || !replaceStored(file, next, prior)) return false;
   if (readTitle(dir, id) !== title) return false;
-  updateSummaries(dir, id, title, replaceStored, diagnostic);
   return true;
+}
+
+export async function writeTitleOfficial(id, title, expected) {
+  const address = (process.env.ANTIGRAVITY_LS_ADDRESS || "").trim();
+  const csrf = (process.env.ANTIGRAVITY_CSRF_TOKEN || "").trim();
+  if (!address || !csrf) return false;
+  const response = await fetch(`http://${address}/product.v1.ConversationService/UpdateConversation`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1", "x-antigravity-csrf-token": csrf },
+    body: JSON.stringify({ conversationId: id, annotations: { title } }),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) throw new Error(`Antigravity ConversationService HTTP ${response.status}`);
+  const payload = await response.json();
+  const observed = payload?.annotations?.title;
+  return observed === title;
 }

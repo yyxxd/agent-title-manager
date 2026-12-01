@@ -1,14 +1,26 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fingerprint, isTextConfirmation, recentTurns, textOf } from "./client.mjs";
+import { fingerprint, isTextConfirmation, recentTurns } from "./client.mjs";
 import { readTitle } from "./annotations.mjs";
 import { roots, safeID, safeStat, sameFileIdentity, samePath, transcriptPath } from "./paths.mjs";
 
 function clean(value) {
-  return textOf(value).replace(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i, "$1")
-    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, "").trim().slice(0, 1500);
+  const text = Array.isArray(value)
+    ? value.filter(part => part?.type === "text" && typeof part.text === "string").map(part => part.text).join("\n")
+    : typeof value === "string" ? value : "";
+  let cleaned = text;
+  const request = cleaned.match(/<USER_REQUEST\b[^>]*>([\s\S]*?)<\/USER_REQUEST>/i);
+  if (request) cleaned = request[1];
+  for (const tag of ["ADDITIONAL_METADATA", "SYSTEM_MESSAGE", "USER_SETTINGS_CHANGE",
+    "environment_context", "in-app-browser-context", "recommended_plugins",
+    "skills_instructions", "app-context"]) {
+    cleaned = cleaned.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, "gi"), "");
+  }
+  return cleaned.trim().slice(0, 1500);
 }
+
+const slashCommands = new Set(["/help", "/clear", "/reset", "/exit", "/quit"]);
 
 export function identify(input, dataDir) {
   const id = input?.conversationId ?? input?.conversation_id;
@@ -22,7 +34,7 @@ export function identify(input, dataDir) {
     const info = safeStat(root.dir, path);
     if (!info) continue;
     if (!info.isFile() || info.nlink !== 1) throw new Error("Invalid Antigravity transcript");
-    return { sessionId: id, path, appDataDir: root.dir, kind: root.kind };
+    return { sessionId: id, path, appDataDir: root.dir, kind: root.kind, surface: root.surface ?? root.kind };
   }
 }
 
@@ -72,7 +84,7 @@ function collect(identified, limit, head = false) {
     const metadata = { step, at: Date.parse(row.created_at) || undefined };
     if (row.type === "USER_INPUT" && row.source === "USER_EXPLICIT") {
       const text = clean(row.content);
-      rows.push({ ...metadata, role: "user", text: finished && !text.startsWith("/") ? text : "",
+      rows.push({ ...metadata, role: "user", text: finished && !slashCommands.has(text.toLowerCase()) ? text : "",
         confirmation: isTextConfirmation(text), media: Array.isArray(row.media) && row.media.length > 0, tools });
       partial = false;
     } else if (row.type === "PLANNER_RESPONSE" && row.source === "MODEL") {
@@ -103,10 +115,16 @@ export function completedTurn(identified) {
   if (collected.truncated && !collected.rows.some(row => row.role === "user")) collected = collect(identified, 8 * 1024 * 1024);
   const { rows, partial } = collected;
   const index = rows.findLastIndex(row => row.role === "user");
-  const user = rows[index], answer = rows.at(-1);
-  if (partial || !user?.text || answer?.role !== "assistant" || index >= rows.length - 1 || !follows(user, answer)) return;
+  const user = rows[index];
+  let answer;
+  for (let i = index + 1; i < rows.length; i++) {
+    if (rows[i].role === "user") break;
+    if (rows[i].role === "assistant" && follows(user, rows[i])) answer = rows[i];
+  }
+  if (partial || !user?.text || !answer || !follows(user, answer)) return;
   const id = fingerprint(user.step, user.at, user.text, answer.step, answer.at, answer.text);
   // 每个历史回合最多保留一条回复；工具调用前的中间答复不加入上下文。
+  const totalUserTurns = rows.filter(row => row.role === "user" && row.text).length;
   const turns = [];
   let pending, reply;
   for (const row of rows) {
@@ -114,15 +132,16 @@ export function completedTurn(identified) {
       if (pending && reply) turns.push(pending, reply);
       pending = row.text ? row : undefined;
       reply = undefined;
-    } else if (pending) {
-      reply = row.role === "assistant" && follows(pending, row) ? row : undefined;
+    } else if (pending && row.role === "assistant" && follows(pending, row)) {
+      reply = row;
     }
   }
   turns.push(user, answer);
   const confirmationOnly = user.confirmation && !user.media && !user.tools &&
     (rows.slice(0, index).some(row => row.role === "user" && row.text) ||
       (collected.truncated && (user.step ?? 0) > 0 && Boolean(originalGoal(identified))));
-  return { user, answer, revision: id, turns: recentTurns(turns.map(({ role, text }) => ({ role, text }))), confirmationOnly };
+  return { user, answer, revision: id, totalUserTurns, truncated: collected.truncated,
+    turns: recentTurns(turns.map(({ role, text }) => ({ role, text }))), confirmationOnly };
 }
 
 export function snapshot(identified, input = {}) {
@@ -132,11 +151,14 @@ export function snapshot(identified, input = {}) {
   return { agent: "antigravity", sessionId: identified.sessionId, currentTitle,
     titleOrigin: currentTitle ? "unknown" : "auto",
     revision: turn.revision, project: typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : undefined,
-    turns: turn.turns, confirmationOnly: turn.confirmationOnly };
+    turns: turn.turns, turnCount: turn.truncated && (turn.user.step ?? 0) > 0 && Boolean(originalGoal(identified))
+      ? Math.max(2, turn.totalUserTurns) : turn.totalUserTurns,
+    turnId: turn.user.step, surface: identified.surface ?? identified.kind, confirmationOnly: turn.confirmationOnly };
 }
 
+
 export async function waitSnapshot(identified, input, { pause = delay, signal } = {}) {
-  const intervals = [150, 350, 750];
+  const intervals = [150, 350, 750, 1500, 2500];
   for (const ms of intervals) {
     if (ms) await pause(ms, undefined, { signal });
     const session = identified ?? identify(input);

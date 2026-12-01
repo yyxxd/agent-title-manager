@@ -123,7 +123,7 @@ BEGIN
 END;
 PRAGMA user_version=12;`
 
-const schemaVersion = 17
+const schemaVersion = 18
 
 const schemaV13 = `
 ALTER TABLE events ADD COLUMN review_only INTEGER NOT NULL DEFAULT 0;
@@ -238,6 +238,11 @@ func initialize(db *sql.DB) error {
 		fallthrough
 	case 16:
 		if _, err = tx.Exec(schemaV17); err != nil {
+			return err
+		}
+		fallthrough
+	case 17:
+		if _, err = tx.Exec(schemaV18); err != nil {
 			return err
 		}
 		fallthrough

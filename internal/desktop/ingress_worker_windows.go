@@ -16,7 +16,7 @@ import (
 func sha256Session(session string) [32]byte { return sha256.Sum256([]byte(session)) }
 
 func (event pendingEvent) params(bound bool) (json.RawMessage, error) {
-	fields := []string{"agent", "sessionId", "revision", "currentTitle", "titleOrigin", "nativeTitleOnly", "originalGoal", "confirmationOnly", "substantiveActivity", "project", "turns", "protectionEpoch"}
+	fields := []string{"agent", "sessionId", "revision", "currentTitle", "titleOrigin", "nativeTitleOnly", "originalGoal", "confirmationOnly", "substantiveActivity", "project", "turns", "protectionEpoch", "turnCount", "turnId", "surface"}
 	if bound {
 		fields = append(fields, "orcaSessionId", "orcaTitle", "orcaTitleOrigin", "orcaNativeHandle", "sessionKind")
 		if event.key.nativeOnly {

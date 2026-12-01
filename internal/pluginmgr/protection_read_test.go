@@ -54,6 +54,8 @@ func TestStandaloneProtectionReadsNativeTitleWithoutHandle(t *testing.T) {
 		}
 	})
 	t.Run("Antigravity conflicting roots", func(t *testing.T) {
+		t.Setenv("ANTIGRAVITY_APP_DATA_DIR", "")
+		t.Setenv("GEMINI_HOME", "")
 		duplicate := filepath.Join(root, ".gemini", "antigravity", "brain", nativeFixture, ".system_generated", "logs", "transcript.jsonl")
 		writeFixture(t, duplicate, "{}\n")
 		if got, err := m.ReadNativeTitle(t.Context(), "antigravity", nativeFixture, ""); got != "" || !errors.Is(err, ErrNativePending) {

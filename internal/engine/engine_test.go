@@ -36,6 +36,7 @@ func engineAt(t *testing.T, dir string, syncer func(context.Context, string, str
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.setSyncRetryDelays(nil)
 	t.Cleanup(func() {
 		if err := e.Close(); err != nil {
 			t.Error(err)

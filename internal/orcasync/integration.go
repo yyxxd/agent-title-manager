@@ -14,6 +14,7 @@ type Integration struct {
 	Validate     NativeHandleValidator
 	ReadNative   NativeTitleReader
 	ReadNativeAt NativeTitleReader
+	MatchManaged func(context.Context, string, string, string, string) (bool, error)
 
 	run    runCLI
 	origin func(context.Context, string, string, string) string
@@ -151,7 +152,7 @@ func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, age
 	lock.Lock()
 	defer lock.Unlock()
 	return syncWithChecks(ctx, i.command(agent), id, expected, title, agent, session, handle, syncChecks{
-		validate: i.Validate, read: i.ReadNative, origin: i.titleOrigin,
+		validate: i.Validate, read: i.ReadNative, origin: i.titleOrigin, matchManaged: i.MatchManaged,
 		readChat: func(ctx context.Context, _, session, _ string) (string, error) {
 			if !i.Active(ctx, agent) {
 				return "", ErrSkipped

@@ -46,13 +46,13 @@
 
 `originalGoal` 来自原生会话开头的第一条真实用户消息，无法读取时省略。只有能确认本轮用户输入均为白名单内的纯文本确认语时才发送 `confirmationOnly: true`。图片、引用占位和 Claude 独立附件记录都会留给正常处理。核心还会核验标题和上一次完整基线。
 
-`ingress_pending`、`queued`、`running` 表示仍在处理。`kept`、`failed`、`interrupted`、`stale`、`applied`、`disabled` 使后台立即结束查询。`none` 表示桥接尚未发现该版本的记录。只有 `event.submit` 明确返回 `ingress_busy` 时才针对同一版本有限退避重试。
+`ingress_pending`、`queued`、`running` 表示仍在处理。`kept`、`failed`、`interrupted`、`stale`、`applied`、`disabled` 使后台立即结束查询。`none` 表示桥接尚未发现该版本的记录。只有 `event.submit` 明确返回 `ingress_busy` 时才针对同一版本有限退避重试。 `locked` 表示会话已锁定，后续外部改名不会自动覆盖。
 
 ## 已有标题与 Orca
 
 首次打开已有原生标题时，可发送 `nativeTitleOnly: true`、真实 `currentTitle`、`turns: []` 和经过验证的 Orca 绑定。该事件由核心走原名同步路径。没有 Orca 绑定时无需发送此事件。
 
-使用 Orca 后，先以宿主原生 handle 查询 `orca agent show <原生 handle> --json`，再按 Orca 返回的唯一 ID 反查 `orca agent show orca_session_id:<原始 ID> --json`。校验 Agent 类型、唯一活动位置和注入身份（如有），把原始 ID、已观测标题及原生 handle 分别放到 `orcaSessionId`、`orcaTitle`、`orcaNativeHandle`。Codex 与 Claude 用原生会话 ID 反查。Pi 用 `getSessionFile()` 反查，协议会话键仍然用 `getSessionId()`。当前 Orca CLI 的显示结果没有标题来源，适配器上报 `orcaTitleOrigin: "unknown"`，空标题以空字符串传递。非空且来源未知的现有标题可由桌面明确采用。查不到唯一映射时省略 Orca 字段，Agent 的原生命名仍可工作。
+Orca 绑定与标题来源统一由桌面服务侧 `orcasync` 解析，插件按协议上报原生标识和提示即可，不直接调用 `orca` CLI。
 
 ## 第一方发布目录
 
@@ -61,6 +61,7 @@
 | Codex | `codex/index.mjs stop` 注册异步 Stop。 `codex/index.mjs start` 注册异步 SessionStart，用于已有标题和恢复候选。 | Node 22+ 与 Codex 原生 CLI。可通过 `atm-runtime.json` 的 `codexPath` 设置 `codex.exe` 绝对路径，缺省从 PATH 的原生或 npm 安装定位。Stop 通过 App Server 复核最新已完成的 turn，关闭 App Server 等待候选，再打开核对并写回。 |
 | Claude Code | `claude/index.mjs stop` 注册异步 Stop，`prompt` 注册 UserPromptSubmit，`start` 注册 SessionStart。 | Node 22+。Stop 提交已落盘版本，后续 UserPromptSubmit 或 SessionStart 领取。原生 Hook 接受 `sessionTitle` 后由短时观察进程读取 transcript 或 sidecar 确认。 |
 | Pi | 将 `pi/index.js` 的绝对路径登记到 Pi 的 `extensions`，一并安装包内依赖。 | 当前 Pi 扩展环境。使用 `agent_settled` 异步提交，在当前分支仍空闲时设置原生标题并显示本地通知。 |
+| Antigravity | `antigravity/index.mjs` 提供 ACP 观察与 Stop 入口 | 由桌面服务侧 `orcasync` 读取 ACP 结算、解析绑定并执行安全写回。 |
 | 外部 | `example/index.mjs` 提供宿主接入示例，由外部宿主触发。 | Node 22+ 用于此例。第三方可使用任意支持 stdin/stdout 的语言。 |
 
 Windows 桌面发行可以附带 Node 22+，由管理器在 Codex、Claude 的命令中使用 Node 与脚本的绝对路径。Pi 由宿主自己加载，不额外启动 Node。管理器安装和撤销其登记的 Hook/扩展项。接管旧插件的选项由桌面统一管理。

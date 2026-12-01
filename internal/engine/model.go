@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -295,7 +297,25 @@ func providerInfo(provider string, s Settings) (model, source, tier string) {
 
 func readDecision(data []byte) (decision, error) {
 	var d decision
-	err := json.Unmarshal(data, &d)
+	text := strings.TrimSpace(string(data))
+	text = regexp.MustCompile(`(?s)<think>.*?</think>`).ReplaceAllString(text, "")
+	text = regexp.MustCompile("(?is)^\\s*```(?:json)?\\s*|\\s*```\\s*$").ReplaceAllString(text, "")
+	err := json.Unmarshal([]byte(strings.TrimSpace(text)), &d)
+	if err != nil {
+		for start := 0; start < len(text); {
+			pos := strings.IndexByte(text[start:], '{')
+			if pos < 0 {
+				break
+			}
+			start += pos
+			decoder := json.NewDecoder(strings.NewReader(text[start:]))
+			if scanErr := decoder.Decode(&d); scanErr == nil && (d.Action == "keep" || d.Action == "rename") {
+				err = nil
+				break
+			}
+			start++
+		}
+	}
 	if err != nil || (d.Action != "keep" && d.Action != "rename") || (d.Action == "rename" && d.Title == "") {
 		return decision{}, errors.New("命名服务返回的决策格式无效")
 	}

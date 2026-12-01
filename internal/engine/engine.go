@@ -35,10 +35,25 @@ type Engine struct {
 	syncer              func(context.Context, string, string, string) error
 	isEnabled           func(context.Context, string) bool
 	now                 func() time.Time
+	syncRetryDelays     []time.Duration
+	retryMu             sync.RWMutex
 	activeMu            sync.Mutex
 	activeModel         *activeModel
 	changeMu            sync.RWMutex
 	onChange            []func(ChangeEvent)
+}
+
+func (e *Engine) setSyncRetryDelays(delays []time.Duration) {
+	e.retryMu.Lock()
+	e.syncRetryDelays = append([]time.Duration(nil), delays...)
+	e.retryMu.Unlock()
+}
+
+func (e *Engine) getSyncRetryDelays() []time.Duration {
+	e.retryMu.RLock()
+	delays := append([]time.Duration(nil), e.syncRetryDelays...)
+	e.retryMu.RUnlock()
+	return delays
 }
 
 // Open starts one durable worker per queue. dataDir belongs to a single running engine.
@@ -52,6 +67,7 @@ func Open(dataDir string, syncer func(context.Context, string, string, string) e
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return nil, err
 	}
+	_ = cleanupExecDirs(dataDir, time.Now())
 	lock, err := lockDirectory(filepath.Join(dataDir, "engine.lock"))
 	if err != nil {
 		return nil, err
@@ -77,7 +93,8 @@ func Open(dataDir string, syncer func(context.Context, string, string, string) e
 	readDB.SetMaxOpenConns(4)
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{db: db, readDB: readDB, dir: dataDir, lock: lock, ctx: ctx, cancel: cancel, now: time.Now,
-		modelWake: make(chan struct{}, 1), syncWake: make(chan struct{}, 1), syncer: syncer,
+		syncRetryDelays: []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second},
+		modelWake:       make(chan struct{}, 1), syncWake: make(chan struct{}, 1), syncer: syncer,
 		catalogSnapshots: loadCatalogCache(dataDir)}
 	e.generate = e.runProvider
 	e.catalog = e.subscriptionModels
