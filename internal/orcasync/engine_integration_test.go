@@ -130,7 +130,7 @@ func waitForSyncRecord(t *testing.T, e *engine.Engine, status string) string {
 	// The production sync worker retries transient native-read failures with
 	// backoff before recording the terminal status. Allow the configured retry
 	// schedule plus Windows runner startup variance to settle.
-	deadline := time.Now().Add(12 * time.Second)
+	deadline := time.Now().Add(25 * time.Second)
 	for time.Now().Before(deadline) {
 		engineRPC(t, e, "records.list", map[string]any{}, &result)
 		if len(result.Items) != 0 && result.Items[0].SyncStatus == status {
