@@ -22,13 +22,11 @@ async function transcript(t, rows) {
 
 test("GEMINI_HOME roots and safeStat reject untrusted paths", async t => {
   const home = await mkdtemp(join(tmpdir(), "atm-home-"));
-  const prior = process.env.GEMINI_HOME;
-  process.env.GEMINI_HOME = join(home, "managed");
-  t.after(() => { if (prior === undefined) delete process.env.GEMINI_HOME; else process.env.GEMINI_HOME = prior; });
-  assert.equal(roots().some(root => root.source === "environment"), true);
-  assert.equal(roots().some(root => root.dir === "\\\\server\\share"), false);
-  process.env.GEMINI_HOME = process.platform === "win32" ? "C:\\outside\\managed" : "/var/tmp/outside/managed";
-  assert.equal(roots().some(root => root.source === "environment"), false);
+  const environment = { ...process.env, GEMINI_HOME: join(home, "managed") };
+  assert.equal(roots(environment).some(root => root.source === "environment"), true);
+  assert.equal(roots(environment).some(root => root.dir === "\\\\server\\share"), false);
+  environment.GEMINI_HOME = process.platform === "win32" ? "C:\\outside\\managed" : "/var/tmp/outside/managed";
+  assert.equal(roots(environment).some(root => root.source === "environment"), false);
   assert.throws(() => safeStat("\\\\server\\share", "\\\\server\\share\\x"), error => error.code === "root_unregistered");
   assert.throws(() => safeStat(home, join(home, "..", "escaped")), error => error.code === "path_escaped");
 });
