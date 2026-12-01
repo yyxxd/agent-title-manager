@@ -322,4 +322,9 @@
   font-weight: 500;
 }
 
+@media (max-width: 820px) {
+  .source-cards { grid-template-columns: 1fr; }
+  .field-row-2, .style-grid { grid-template-columns: 1fr; }
+}
+
 

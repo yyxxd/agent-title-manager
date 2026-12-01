@@ -2,53 +2,67 @@ package desktop
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"log"
-	"strings"
-	"sync"
-	"time"
-
 	"github.com/yyxxd/agent-title-manager/internal/engine"
 	"github.com/yyxxd/agent-title-manager/internal/orcasync"
+	"sync"
+	"time"
 )
 
 type eventKey struct {
 	agent, session, revision string
 	nativeOnly               bool
 }
-
 type pendingEvent struct {
-	key    eventKey
-	fields map[string]json.RawMessage
-	probe  bool
+	key             eventKey
+	fields          map[string]json.RawMessage
+	probe           bool
+	ready, complete chan struct{}
 }
-
 type eventIngress struct {
-	done    chan struct{}
-	queue   chan pendingEvent
-	mutex   sync.Mutex
-	pending map[eventKey]struct{}
-	late    *lateBindings
+	done         chan struct{}
+	queue        chan pendingEvent
+	mutex        sync.Mutex
+	pending      map[eventKey]struct{}
+	sessionLocks map[string]*sync.Mutex
+	sessionTails map[string]chan struct{}
+	late         *lateBindings
+	workers      sync.WaitGroup
+	pumpCancel   context.CancelFunc
+	pumpDone     chan struct{}
 }
 
 func startIngress(parent context.Context, backend Backend) *eventIngress {
+	pumpCtx, pumpCancel := context.WithCancel(parent)
 	ingress := &eventIngress{
 		done: make(chan struct{}), queue: make(chan pendingEvent, 24),
-		pending: make(map[eventKey]struct{}), late: startLateBindings(parent, backend),
+		pending: make(map[eventKey]struct{}), sessionLocks: make(map[string]*sync.Mutex), sessionTails: make(map[string]chan struct{}), late: startLateBindings(parent, backend),
+		pumpCancel: pumpCancel, pumpDone: make(chan struct{}),
 	}
-	go ingress.run(context.WithoutCancel(parent), backend)
+	workerCount := 1
+	if backend.InboxEnqueue != nil {
+		workerCount = 4
+	}
+	for i := 0; i < workerCount; i++ {
+		ingress.workers.Add(1)
+		go ingress.run(context.WithoutCancel(parent), backend)
+	}
+	go func() { ingress.workers.Wait(); close(ingress.done) }()
+	if backend.InboxClaimDue != nil {
+		go ingress.pump(pumpCtx, backend)
+	} else {
+		close(ingress.pumpDone)
+	}
 	return ingress
 }
-
 func (ingress *eventIngress) stop() {
+	ingress.pumpCancel()
+	<-ingress.pumpDone
 	close(ingress.queue)
 	<-ingress.done
 	ingress.late.stop()
 }
-
 func (s *Service) pluginEvent(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	if method == "hook.observed" {
 		if s.backend.ObserveCodexHook == nil {
@@ -94,6 +108,15 @@ func (s *Service) pluginEvent(ctx context.Context, method string, params json.Ra
 	}
 	event := pendingEvent{key: key, fields: fields}
 	event.probe = event.needsBinding() && s.backend.orcaEnabled(ctx, agent)
+	if s.backend.InboxEnqueue != nil {
+		entry, duplicate, err := s.backend.InboxEnqueue(ctx, engine.InboxKey(key.agent, key.session, key.revision, key.nativeOnly), key.agent, key.session, fields)
+		if err != nil {
+			return nil, err
+		}
+		if duplicate {
+			return map[string]any{"accepted": true, "status": entry.Status, "duplicate": true}, nil
+		}
+	}
 	if key.nativeOnly && !event.probe {
 		return map[string]bool{"accepted": true}, nil
 	}
@@ -113,7 +136,6 @@ func (s *Service) pluginEvent(ctx context.Context, method string, params json.Ra
 	}
 	return s.backend.Engine(ctx, method, body)
 }
-
 func (s *Service) pluginEnabled(ctx context.Context, id string) bool {
 	if id == "" {
 		return false
@@ -121,7 +143,6 @@ func (s *Service) pluginEnabled(ctx context.Context, id string) bool {
 	enabled, err := s.backend.Enabled(ctx, id)
 	return err == nil && enabled
 }
-
 func (ingress *eventIngress) add(event pendingEvent) (queued, duplicate bool, err error) {
 	ingress.mutex.Lock()
 	defer ingress.mutex.Unlock()
@@ -131,15 +152,22 @@ func (ingress *eventIngress) add(event pendingEvent) (queued, duplicate bool, er
 	if !event.probe && !ingress.hasSession(event.key) {
 		return false, false, nil
 	}
+	session := event.key.agent + "\x00" + event.key.session
+	event.ready = ingress.sessionTails[session]
+	if event.ready == nil {
+		event.ready = make(chan struct{})
+		close(event.ready)
+	}
+	event.complete = make(chan struct{})
 	select {
 	case ingress.queue <- event:
+		ingress.sessionTails[session] = event.complete
 		ingress.pending[event.key] = struct{}{}
 		return true, false, nil
 	default:
 		return false, false, errors.New("ingress_busy: 事件核验队列已满，请重试")
 	}
 }
-
 func (ingress *eventIngress) hasSession(key eventKey) bool {
 	for pending := range ingress.pending {
 		if key.agent == pending.agent && key.session == pending.session {
@@ -148,29 +176,14 @@ func (ingress *eventIngress) hasSession(key eventKey) bool {
 	}
 	return false
 }
-
 func (ingress *eventIngress) sessionPending(agent, session string) bool {
 	ingress.mutex.Lock()
 	defer ingress.mutex.Unlock()
 	return ingress.hasSession(eventKey{agent: agent, session: session})
 }
-
-func (ingress *eventIngress) run(ctx context.Context, backend Backend) {
-	defer close(ingress.done)
-	for event := range ingress.queue {
-		if err := event.forward(ctx, backend, ingress.late); err != nil {
-			log.Print("后台提交被拒绝，未记录会话内容")
-		}
-		ingress.mutex.Lock()
-		delete(ingress.pending, event.key)
-		ingress.mutex.Unlock()
-	}
-}
-
 func (backend Backend) orcaEnabled(ctx context.Context, agent string) bool {
 	return backend.OrcaEnabled != nil && backend.OrcaEnabled(ctx, agent)
 }
-
 func (event pendingEvent) forward(ctx context.Context, backend Backend, late *lateBindings) error {
 	agent := event.key.agent
 	var bound bool
@@ -216,7 +229,6 @@ func (event pendingEvent) forward(ctx context.Context, backend Backend, late *la
 	}
 	return err
 }
-
 func (event pendingEvent) handle() string { return fieldString(event.fields, "nativeHandle") }
 func (event pendingEvent) hint() string {
 	wire, ok := event.fields["hostSessionHint"]
@@ -230,7 +242,6 @@ func (event pendingEvent) hint() string {
 	}
 	return hint
 }
-
 func (event pendingEvent) needsBinding() bool {
 	// Antigravity Desktop 不上报 locator。Pi 只有文件路径能反查。
 	switch event.key.agent {
@@ -241,7 +252,6 @@ func (event pendingEvent) needsBinding() bool {
 	}
 	return false
 }
-
 func (event pendingEvent) setBinding(binding orcasync.Binding) {
 	for key, value := range map[string]string{
 		"orcaSessionId": binding.ID, "orcaTitle": binding.Title,
@@ -249,38 +259,4 @@ func (event pendingEvent) setBinding(binding orcasync.Binding) {
 	} {
 		event.fields[key], _ = json.Marshal(value)
 	}
-}
-
-func (event pendingEvent) params(bound bool) (json.RawMessage, error) {
-	fields := []string{"agent", "sessionId", "revision", "currentTitle", "titleOrigin", "nativeTitleOnly",
-		"originalGoal", "confirmationOnly", "substantiveActivity", "project", "turns", "protectionEpoch"}
-	if bound {
-		fields = append(fields, "orcaSessionId", "orcaTitle", "orcaTitleOrigin", "orcaNativeHandle", "sessionKind")
-		if event.key.nativeOnly {
-			identity, err := json.Marshal([]string{event.key.revision, fieldString(event.fields, "orcaSessionId"), fieldString(event.fields, "orcaTitle")})
-			if err != nil {
-				return nil, err
-			}
-			event.fields["revision"], _ = json.Marshal(fmt.Sprintf("%x", sha256.Sum256(identity)))
-		}
-	}
-	return canonicalParams(event.fields, fields...)
-}
-
-func fieldString(fields map[string]json.RawMessage, key string) string {
-	var value string
-	if json.Unmarshal(fields[key], &value) != nil || strings.TrimSpace(value) == "" {
-		return ""
-	}
-	return value
-}
-
-func canonicalParams(fields map[string]json.RawMessage, allow ...string) (json.RawMessage, error) {
-	result := make(map[string]json.RawMessage, len(allow))
-	for _, field := range allow {
-		if value, ok := fields[field]; ok {
-			result[field] = value
-		}
-	}
-	return json.Marshal(result)
 }

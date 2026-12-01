@@ -74,7 +74,9 @@ func loadSettings(ctx context.Context, q queryer) (Settings, []byte, error) {
 }
 
 func (e *Engine) getSettings(ctx context.Context) (Settings, error) {
-	s, _, err := loadSettings(ctx, e.db)
+	readCtx, cancel := readContext(ctx)
+	defer cancel()
+	s, _, err := loadSettings(readCtx, e.reader())
 	return s, err
 }
 

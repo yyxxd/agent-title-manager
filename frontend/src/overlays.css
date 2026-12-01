@@ -21,19 +21,19 @@
 
 .notice-banner.error {
   background: var(--danger-soft);
-  border-color: rgba(220, 38, 38, 0.25);
+  border-color: var(--danger-border);
   color: var(--danger);
 }
 
 .notice-banner.warn {
   background: var(--warning-soft);
-  border-color: rgba(217, 119, 6, 0.25);
+  border-color: var(--warning-border);
   color: var(--warning);
 }
 
 .notice-banner.ok {
   background: var(--success-soft);
-  border-color: rgba(5, 150, 105, 0.25);
+  border-color: var(--success-border);
   color: var(--success);
 }
 
@@ -165,6 +165,8 @@
   padding: 16px 18px;
   font-size: 13.5px;
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .modal-body p {
@@ -181,6 +183,10 @@
   background: var(--surface-subtle);
   padding: 1px 5px;
   border-radius: 4px;
+}
+
+.modal-error-slot {
+  margin-top: var(--space-3);
 }
 
 .modal-foot {
@@ -272,4 +278,48 @@
   color: var(--text-muted);
   font-size: 13px;
   flex-wrap: wrap;
+}
+
+.error-boundary {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-6);
+  background: var(--bg);
+}
+
+.error-boundary-card {
+  width: 100%;
+  max-width: 380px;
+  padding: var(--space-6);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--space-3);
+}
+
+.error-boundary-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-md);
+  background: var(--danger-soft);
+  color: var(--danger);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.error-boundary-title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.error-boundary-desc {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
 }

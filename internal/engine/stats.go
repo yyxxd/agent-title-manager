@@ -102,12 +102,14 @@ func (e *Engine) dateRange(ctx context.Context, p dateRangeRequest) (dailyStats,
 }
 
 func (e *Engine) statsBetween(ctx context.Context, start, end time.Time, date string) (dailyStats, error) {
+	readCtx, cancel := readContext(ctx)
+	defer cancel()
 	var since int64
-	if err := e.db.QueryRowContext(ctx, "SELECT since FROM settings WHERE id=1").Scan(&since); err != nil {
+	if err := e.reader().QueryRowContext(readCtx, "SELECT since FROM settings WHERE id=1").Scan(&since); err != nil {
 		return dailyStats{}, err
 	}
 	reply := dailyStats{Date: date, Since: formatTime(since, start.Location()), ByAgent: []agentTotals{}, ByModel: []modelTotals{}}
-	rows, err := e.db.QueryContext(ctx, statsQuery, start.UnixMilli(), end.UnixMilli(), start.UnixMilli(), end.UnixMilli())
+	rows, err := e.reader().QueryContext(readCtx, statsQuery, start.UnixMilli(), end.UnixMilli(), start.UnixMilli(), end.UnixMilli())
 	if err != nil {
 		return dailyStats{}, err
 	}

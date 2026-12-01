@@ -31,7 +31,7 @@ func installSubscriptionFixtures(t *testing.T) func(string) {
 	// Windows 在进程退出后仍会短暂持有映像句柄，清理失败不代表测试逻辑失败。
 	t.Cleanup(func() {
 		var err error
-		for attempt := 0; attempt < 100; attempt++ {
+		for attempt := 0; attempt < 300; attempt++ {
 			if err = os.RemoveAll(root); err == nil {
 				return
 			}
@@ -48,7 +48,15 @@ func installSubscriptionFixtures(t *testing.T) func(string) {
 		if runtime.GOOS == "windows" {
 			path += ".exe"
 		}
-		if err := os.Link(original, path); err != nil {
+		// Windows keeps the running test executable open, so a hardlink would
+		// remain locked for the lifetime of the test process and could not be
+		// removed by the cleanup below.
+		if runtime.GOOS == "windows" {
+			err = os.ErrInvalid
+		} else {
+			err = os.Link(original, path)
+		}
+		if err != nil {
 			data, err := os.ReadFile(original)
 			if err != nil {
 				t.Fatal(err)

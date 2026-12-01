@@ -83,6 +83,7 @@ func (e *Engine) AttachBinding(ctx context.Context, p ConfirmedBinding) error {
 	})
 	if err == nil && changed {
 		signal(e.syncWake)
+		e.notifyChange("binding.attached")
 	}
 	return err
 }

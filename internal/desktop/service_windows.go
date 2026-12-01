@@ -8,6 +8,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/yyxxd/agent-title-manager/internal/engine"
@@ -28,9 +29,16 @@ type Backend struct {
 	NativeTitleMatches   func(context.Context, string, string, string, string) (bool, error)
 	ReadProtectionTitles func(context.Context, string, string, string, string) (string, *string, error)
 	RecordNames          engine.RecordNameReader
+	RecordNameCache      *orcasync.RecordNameCache
+	OnChange             func(func(engine.ChangeEvent)) func()
 	AttachBinding        func(context.Context, engine.ConfirmedBinding) error
 	Observe              func(context.Context)
 	Close                func() error
+	InboxEnqueue         func(context.Context, string, string, string, any) (engine.InboxEntry, bool, error)
+	InboxRecover         func(context.Context) error
+	InboxClaimDue        func(context.Context, int) ([]engine.InboxEntry, error)
+	InboxUpdate          func(context.Context, string, string, string, bool) error
+	InboxRetry           func(context.Context, string, string, string, string, string) (string, error)
 }
 
 type Service struct {
@@ -47,6 +55,13 @@ type Service struct {
 	pendingAutoUpdate any
 	updater           *updateController
 	stopObserver      func()
+	recordNamesStop   func()
+	changeInput       chan engine.ChangeEvent
+	changeStop        chan struct{}
+	changeDone        chan struct{}
+	changeUnsubscribe func()
+	pendingChange     any
+	pendingNames      any
 }
 
 func (s *Service) bindEmitter(emit func(string, any)) {
@@ -54,6 +69,14 @@ func (s *Service) bindEmitter(emit func(string, any)) {
 	if s.pendingAutoUpdate != nil {
 		emit("plugins:auto-update", s.pendingAutoUpdate)
 		s.pendingAutoUpdate = nil
+	}
+	if s.pendingChange != nil {
+		emit("records:changed", s.pendingChange)
+		s.pendingChange = nil
+	}
+	if s.pendingNames != nil {
+		emit("records:names-updated", s.pendingNames)
+		s.pendingNames = nil
 	}
 }
 
@@ -84,6 +107,17 @@ func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptio
 		return errors.Join(err, listener.Close())
 	}
 	s.backend, s.listener, s.done = backend, listener, make(chan struct{})
+	if backend.RecordNameCache != nil {
+		backend.RecordNameCache.SetOnChange(func(changed map[string]engine.RecordName) {
+			if s.emit != nil {
+				s.emit("records:names-updated", changed)
+			} else {
+				s.pendingNames = changed
+			}
+		})
+		s.recordNamesStop = backend.RecordNameCache.Close
+	}
+	s.startChangeEmitter()
 	if backend.AutoUpdateBuiltins != nil {
 		if result, err := backend.AutoUpdateBuiltins(ctx); err == nil && s.emit != nil {
 			if summary, ok := result.(pluginmgr.AutoUpdateResult); ok && (len(summary.Upgraded) > 0 || len(summary.Failed) > 0) {
@@ -98,6 +132,14 @@ func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptio
 		}
 	}
 	s.ingress = startIngress(ctx, backend)
+	if backend.InboxRecover != nil {
+		if err := backend.InboxRecover(ctx); err != nil {
+			if s.recordNamesStop != nil {
+				s.recordNamesStop()
+			}
+			return errors.Join(err, listener.Close(), backend.Close())
+		}
+	}
 	if s.updater != nil {
 		s.updater.start(ctx)
 	}
@@ -121,10 +163,26 @@ func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptio
 
 func (s *Service) ServiceShutdown() error {
 	if s.listener == nil {
+		if s.recordNamesStop != nil {
+			s.recordNamesStop()
+		}
 		return nil
 	}
 	if s.stopObserver != nil {
 		s.stopObserver()
+	}
+	if s.changeUnsubscribe != nil {
+		s.changeUnsubscribe()
+	}
+	if s.changeStop != nil {
+		close(s.changeStop)
+		<-s.changeDone
+	}
+	if s.recordNamesStop != nil {
+		s.recordNamesStop()
+	}
+	if s.updater != nil {
+		s.updater.stopWorker()
 	}
 	err := s.listener.Close()
 	<-s.done
@@ -132,7 +190,52 @@ func (s *Service) ServiceShutdown() error {
 	return errors.Join(err, s.backend.Close())
 }
 
-var engineMethods = []string{"providers.test", "providers.models", "providers.subscriptionModels", "providers.endpoints", "stats.daily", "stats.range", "records.list", "records.open", "sync.retry", "sync.adopt"}
+func (s *Service) startChangeEmitter() {
+	if s.backend.OnChange == nil {
+		return
+	}
+	s.changeInput = make(chan engine.ChangeEvent, 16)
+	s.changeStop = make(chan struct{})
+	s.changeDone = make(chan struct{})
+	s.changeUnsubscribe = s.backend.OnChange(func(change engine.ChangeEvent) {
+		select {
+		case s.changeInput <- change:
+		default:
+		}
+	})
+	go func() {
+		defer close(s.changeDone)
+		var timer *time.Timer
+		var timerC <-chan time.Time
+		var latest engine.ChangeEvent
+		for {
+			select {
+			case <-s.changeStop:
+				if timer != nil {
+					timer.Stop()
+				}
+				return
+			case latest = <-s.changeInput:
+				if timer == nil {
+					timer = time.NewTimer(150 * time.Millisecond)
+				} else {
+					timer.Reset(150 * time.Millisecond)
+				}
+				timerC = timer.C
+			case <-timerC:
+				payload := map[string]any{"unread": latest.Unread, "reason": latest.Reason, "at": latest.At}
+				if s.emit != nil {
+					s.emit("records:changed", payload)
+				} else {
+					s.pendingChange = payload
+				}
+				timerC = nil
+			}
+		}
+	}()
+}
+
+var engineMethods = []string{"providers.test", "providers.models", "providers.subscriptionModels", "providers.endpoints", "stats.daily", "stats.range", "records.list", "records.open", "records.counts", "records.markRead", "sync.retry", "sync.adopt"}
 var pluginMethods = []string{"plugins.list", "plugins.install", "plugins.update", "plugins.enable", "plugins.disable"}
 
 func (s *Service) Call(ctx context.Context, method string, body string) (any, error) {
@@ -144,13 +247,11 @@ func (s *Service) Call(ctx context.Context, method string, body string) (any, er
 		return s.publicSettings(ctx, method, json.RawMessage(body))
 	case method == "records.unlock":
 		return s.unlockRecord(ctx, json.RawMessage(body))
-	case method == "records.list" || method == "records.open":
+	case method == "records.list" || method == "records.open" || method == "records.counts" || method == "records.markRead":
 		value, err := s.backend.Engine(ctx, method, json.RawMessage(body))
-		var request struct {
-			WithNames bool `json:"withNames"`
-		}
-		if err == nil && json.Unmarshal([]byte(body), &request) == nil && request.WithNames {
-			value = engine.AddRecordNames(ctx, value, s.backend.RecordNames)
+		if err == nil && s.backend.RecordNameCache != nil && (method == "records.list" || method == "records.open") {
+			keys := engine.RecordIdentities(value)
+			value = engine.AttachCachedRecordNames(value, s.backend.RecordNameCache.CachedRecordNames(ctx, keys))
 		}
 		return value, err
 	case slices.Contains(engineMethods, method):

@@ -105,6 +105,13 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 	if err := p.validate(); err != nil {
 		return accepted{}, err
 	}
+	// Persist the external event before any downstream work. This makes the
+	// accepted response recoverable across process restarts and gives callers a
+	// stable idempotency boundary.
+	key := InboxKey(p.Agent, p.SessionID, p.Revision, p.NativeOnly)
+	if _, _, err := e.EnqueueInbox(ctx, key, p.Agent, p.SessionID, p); err != nil {
+		return accepted{}, err
+	}
 	payload, err := makePrompt(p)
 	if err != nil {
 		return accepted{}, err
@@ -134,6 +141,13 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 		return accepted{Accepted: true}, e.insertSubmission(ctx, tx, p, observed, payload)
 	})
 	if err == nil {
+		status := InboxApplied
+		if result.Accepted && observed.protectionReason != "" {
+			status = InboxSkippedProtected
+		}
+		if updateErr := e.UpdateInbox(ctx, key, status, "", false); updateErr != nil {
+			return accepted{}, updateErr
+		}
 		if observed.supersedes {
 			e.cancelSuperseded(p.Agent, p.SessionID, observed.preserveInitial)
 		}

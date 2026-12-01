@@ -18,6 +18,7 @@ import (
 
 type Engine struct {
 	db                  *sql.DB
+	readDB              *sql.DB
 	dir                 string
 	lock                *os.File
 	ctx                 context.Context
@@ -36,6 +37,8 @@ type Engine struct {
 	now                 func() time.Time
 	activeMu            sync.Mutex
 	activeModel         *activeModel
+	changeMu            sync.RWMutex
+	onChange            []func(ChangeEvent)
 }
 
 // Open starts one durable worker per queue. dataDir belongs to a single running engine.
@@ -64,8 +67,16 @@ func Open(dataDir string, syncer func(context.Context, string, string, string) e
 		lock.Close()
 		return nil, err
 	}
+	readPath := filepath.ToSlash(filepath.Join(dataDir, "engine.sqlite3"))
+	readDB, err := sql.Open("sqlite", "file:"+readPath+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(2500)")
+	if err != nil {
+		db.Close()
+		lock.Close()
+		return nil, err
+	}
+	readDB.SetMaxOpenConns(4)
 	ctx, cancel := context.WithCancel(context.Background())
-	e := &Engine{db: db, dir: dataDir, lock: lock, ctx: ctx, cancel: cancel, now: time.Now,
+	e := &Engine{db: db, readDB: readDB, dir: dataDir, lock: lock, ctx: ctx, cancel: cancel, now: time.Now,
 		modelWake: make(chan struct{}, 1), syncWake: make(chan struct{}, 1), syncer: syncer,
 		catalogSnapshots: loadCatalogCache(dataDir)}
 	e.generate = e.runProvider
@@ -86,7 +97,15 @@ func (e *Engine) Close() error {
 	e.closeOnce.Do(func() {
 		e.cancel()
 		e.wg.Wait()
-		e.closeErr = errors.Join(e.db.Close(), e.lock.Close())
+		if e.db != nil {
+			e.closeErr = errors.Join(e.closeErr, e.db.Close())
+		}
+		if e.lock != nil {
+			e.closeErr = errors.Join(e.closeErr, e.lock.Close())
+		}
+		if e.readDB != nil {
+			e.closeErr = errors.Join(e.closeErr, e.readDB.Close())
+		}
 	})
 	return e.closeErr
 }
@@ -130,6 +149,17 @@ type accepted struct {
 
 // Handle dispatches RPC for the trusted host. Bridge callers must pass a separate allowlist.
 func (e *Engine) Handle(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	value, err := e.handle(ctx, method, params)
+	if err == nil {
+		switch method {
+		case "event.submit", "title.claim", "title.ack", "title.defer", "records.markRead", "records.open", "sync.retry", "sync.adopt", "records.releaseProtection":
+			e.notifyChange(method)
+		}
+	}
+	return value, err
+}
+
+func (e *Engine) handle(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	if len(params) > 128<<10 {
 		return nil, errors.New("请求过大")
 	}
@@ -170,6 +200,10 @@ func (e *Engine) Handle(ctx context.Context, method string, params json.RawMessa
 		return dispatch(params, func(p dateRangeRequest) (dailyStats, error) { return e.dateRange(ctx, p) })
 	case "records.list", "records.open":
 		return dispatch(params, func(p listRequest) (recordList, error) { return e.records(ctx, p, method == "records.open") })
+	case "records.counts":
+		return dispatch(params, func(p listRequest) (recordCounts, error) { return e.recordCounts(ctx, p) })
+	case "records.markRead":
+		return e.markRecordsRead(ctx)
 	case "records.protectionTarget":
 		return dispatch(params, func(p idRequest) (ProtectionTarget, error) { return e.protectionTarget(ctx, p) })
 	case "records.releaseProtection":
@@ -212,6 +246,20 @@ func dispatch[P any, R any](params json.RawMessage, fn func(P) (R, error)) (R, e
 type queryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func readContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, 5*time.Second)
+}
+
+func (e *Engine) reader() *sql.DB {
+	if e.readDB != nil {
+		return e.readDB
+	}
+	return e.db
 }
 
 func transact[T any](ctx context.Context, db *sql.DB, fn func(*sql.Tx) (T, error)) (T, error) {

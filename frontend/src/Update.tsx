@@ -160,6 +160,8 @@ export function UpdateSection() {
 
   useEffect(() => {
     if (available && available.version !== dismissedVersion.current) setNotesOpen(true);
+    // 只按版本变化提示，避免下载进度更新反复打开提示。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [available?.version]);
 
   function later() {

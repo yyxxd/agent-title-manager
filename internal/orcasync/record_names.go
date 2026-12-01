@@ -15,40 +15,42 @@ func (i *Integration) RecordNames(ctx context.Context, identities []engine.Recor
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	allowed := make(map[string]engine.RecordIdentity)
-	var agent string
+	agents := make(map[string]struct{})
 	for _, key := range identities {
 		if sessionID.MatchString(key.OrcaID) && i.Active(ctx, key.Agent) {
 			allowed[key.OrcaID] = key
-			agent = key.Agent
+			agents[key.Agent] = struct{}{}
 		}
 	}
-	if agent == "" {
+	if len(agents) == 0 {
 		return nil
 	}
 	names := make(map[string]engine.RecordName)
-	var local struct {
-		Agents []place `json:"agents"`
-	}
-	run := i.command(agent)
-	var wg sync.WaitGroup
-	var bots map[string]botChat
-	wg.Go(func() { _ = call(ctx, run, &local, "agent", "list") })
-	wg.Go(func() { bots, _ = localBotChats(ctx, run, func(id string) bool { _, ok := allowed[id]; return ok }) })
-	wg.Wait()
-	for id, chat := range bots {
-		if chat.name != "" && i.Active(ctx, allowed[id].Agent) {
-			names[id] = engine.RecordName{Kind: "bot", Name: chat.name}
+	for agent := range agents {
+		var local struct {
+			Agents []place `json:"agents"`
 		}
-	}
-	for _, candidate := range local.Agents {
-		id := strings.TrimPrefix(candidate.ID, idPrefix)
-		key, ok := allowed[id]
-		if !ok || key.Kind == "bot" || candidate.Agent != key.Agent || candidate.HostID != "local" ||
-			!i.Active(ctx, key.Agent) || !validRecordName(candidate.Repo) {
-			continue
+		run := i.command(agent)
+		var wg sync.WaitGroup
+		var bots map[string]botChat
+		wg.Go(func() { _ = call(ctx, run, &local, "agent", "list") })
+		wg.Go(func() { bots, _ = localBotChats(ctx, run, func(id string) bool { return allowed[id].Agent == agent }) })
+		wg.Wait()
+		for id, chat := range bots {
+			if chat.name != "" && allowed[id].Agent == agent && i.Active(ctx, agent) {
+				names[id] = engine.RecordName{Kind: "bot", Name: chat.name}
+			}
 		}
-		if _, bot := bots[id]; !bot {
-			names[id] = engine.RecordName{Kind: "project", Name: candidate.Repo}
+		for _, candidate := range local.Agents {
+			id := strings.TrimPrefix(candidate.ID, idPrefix)
+			key, ok := allowed[id]
+			if !ok || key.Agent != agent || key.Kind == "bot" || candidate.Agent != key.Agent || candidate.HostID != "local" ||
+				!i.Active(ctx, agent) || !validRecordName(candidate.Repo) {
+				continue
+			}
+			if _, bot := bots[id]; !bot {
+				names[id] = engine.RecordName{Kind: "project", Name: candidate.Repo}
+			}
 		}
 	}
 	return names

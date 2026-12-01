@@ -12,15 +12,15 @@ import (
 // Handoff is the helper's input. It is passed as a JSON file path so no
 // user-controlled value is ever concatenated into a shell command.
 type Handoff struct {
-	AppPID     uint32 `json:"appPid"`
-	Installer  string `json:"installer"`
-	InstallDir string `json:"installDir"`
-	DataDir    string `json:"dataDir"`
-	Version    string `json:"version"`
+	AppPID          uint32 `json:"appPid"`
+	Installer       string `json:"installer"`
+	InstallDir      string `json:"installDir"`
+	DataDir         string `json:"dataDir"`
+	Version         string `json:"version"`
 	PreviousVersion string `json:"previousVersion"`
-	Restart    string `json:"restart"`
-	Manifest   string `json:"manifest"`
-	Isolated   bool   `json:"isolated"`
+	Restart         string `json:"restart"`
+	Manifest        string `json:"manifest"`
+	Isolated        bool   `json:"isolated"`
 }
 
 // Status is written after the helper finishes so the restarted app can

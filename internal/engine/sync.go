@@ -128,6 +128,9 @@ func (e *Engine) processSync() (bool, error) {
 		}
 		return true, nil
 	})
+	if err == nil {
+		e.notifyChange("sync.finished")
+	}
 	return true, err
 }
 

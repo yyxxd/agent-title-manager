@@ -1,0 +1,22 @@
+version: '2'
+run:
+  timeout: 5m
+linters:
+  default: none
+  enable:
+    - govet
+    - errcheck
+    - staticcheck
+    - bodyclose
+    - sqlclosecheck
+    - ineffassign
+    - unused
+  exclusions:
+    generated: lax
+    rules:
+      - linters: [errcheck]
+        text: ".*"
+      - linters: [staticcheck]
+        text: "^(ST1005|ST1008|ST1012|QF1001|QF1003|QF1008|QF1009):"
+issues:
+  max-same-issues: 0

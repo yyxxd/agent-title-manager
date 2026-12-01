@@ -232,7 +232,7 @@
 }
 
 .status-chip.warn {
-  border-color: rgba(217, 119, 6, 0.28);
+  border-color: var(--warning-border);
   background: var(--warning-soft);
   color: var(--warning);
 }

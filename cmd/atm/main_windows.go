@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/yyxxd/agent-title-manager/frontend"
+	"github.com/yyxxd/agent-title-manager/internal/applog"
 	"github.com/yyxxd/agent-title-manager/internal/desktop"
 	"github.com/yyxxd/agent-title-manager/internal/engine"
 	"github.com/yyxxd/agent-title-manager/internal/ipc"
@@ -38,6 +40,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	logSink, err := applog.New(filepath.Join(dir, "logs", "atm.log"), applog.DefaultMaxBytes, applog.DefaultBackups)
+	if err != nil {
+		return err
+	}
+	defer logSink.Close()
+	log.SetOutput(logSink)
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -47,21 +55,26 @@ func run() error {
 		plugins := pluginmgr.New(dir, bundle)
 		plugins.SetBuildVersion(desktop.BuildVersion())
 		orca := orcaIntegration(plugins)
+		names := orcasync.NewRecordNameCache(orca.RecordNames, 60*time.Second, nil)
 		core, err := engine.Open(dir, syncer(orca), func(ctx context.Context, id string) bool {
 			enabled, err := plugins.Enabled(ctx, id)
 			return err == nil && enabled
 		})
 		if err != nil {
+			names.Close()
 			return desktop.Backend{}, err
 		}
 		return desktop.Backend{
 			Engine: core.Handle, Plugins: plugins.Handle, Enabled: plugins.Enabled,
+			OnChange:     func(callback func(engine.ChangeEvent)) func() { return core.OnChange(callback) },
+			InboxEnqueue: core.EnqueueInbox, InboxRecover: core.RecoverProcessingInbox, InboxClaimDue: core.ClaimDueInbox, InboxUpdate: core.UpdateInbox, InboxRetry: core.MarkInboxRetry,
 			ObserveCodexHook:   plugins.ObserveCodexHook,
 			AutoUpdateBuiltins: func(ctx context.Context) (any, error) { return plugins.AutoUpdateBuiltins(ctx) },
 			OrcaEnabled:        orca.Active, ResolveTitleOrigin: orca.ResolveTitleOrigin,
 			RetryBinding: orca.RetryBinding, NativeTitleMatches: orca.NativeTitleMatches,
 			ReadProtectionTitles: orca.ReadProtectionTitles,
 			RecordNames:          orca.RecordNames,
+			RecordNameCache:      names,
 			AttachBinding:        core.AttachBinding, Close: core.Close,
 			Observe: func(ctx context.Context) {
 				desktop.RunObservers(ctx, plugins.Changes,

@@ -23,6 +23,7 @@ func init() {
 type listRequest struct {
 	Limit   int           `json:"limit"`
 	Filter  string        `json:"filter"`
+	Agent   string        `json:"agent,omitempty"`
 	Query   string        `json:"query"`
 	Before  *recordCursor `json:"before"`
 	Grouped bool          `json:"grouped"`
@@ -116,6 +117,7 @@ func recordSearch(query string) (string, []any) {
 }
 
 func (e *Engine) records(ctx context.Context, p listRequest, markRead bool) (recordList, error) {
+	p = normalizeRecordRequest(p)
 	limit := p.Limit
 	if limit == 0 {
 		limit = 50
@@ -123,21 +125,27 @@ func (e *Engine) records(ctx context.Context, p listRequest, markRead bool) (rec
 	if limit < 0 || limit > 200 {
 		return recordList{}, errors.New("记录条数必须在 1 到 200 之间")
 	}
-	if len(p.Query) > 2048 || (p.Filter != "" && p.Filter != "all" && p.Filter != "attention" && !validAgent.MatchString(p.Filter)) ||
+	if len(p.Query) > 2048 || (p.Agent != "" && !validAgent.MatchString(p.Agent)) || (p.Filter != "" && p.Filter != "all" && p.Filter != "attention" && p.Filter != "changes" && p.Filter != "recent" && p.Filter != "locked") ||
 		(p.Before != nil && (p.Before.RowID <= 0 || p.Before.Updated < 0)) {
 		return recordList{}, errors.New("记录筛选参数无效")
 	}
 	local := e.now().Location()
-	return transact(ctx, e.db, func(tx *sql.Tx) (recordList, error) {
-		if markRead {
-			if _, err := tx.ExecContext(ctx, `UPDATE events AS e SET reminder_read=1 WHERE `+recordUnread); err != nil {
-				return recordList{}, err
-			}
+	if markRead {
+		if _, err := e.db.ExecContext(ctx, `UPDATE events AS e SET reminder_read=1 WHERE `+recordUnread); err != nil {
+			return recordList{}, err
 		}
+	}
+	readCtx, cancel := readContext(ctx)
+	defer cancel()
+	return transact(readCtx, e.reader(), func(tx *sql.Tx) (recordList, error) {
 		if p.Grouped {
-			return groupedRecords(ctx, tx, local, p, limit)
+			return groupedRecords(readCtx, tx, local, p, limit)
 		}
 		where, args := recordSearch(p.Query)
+		if p.Agent != "" {
+			where += " AND e.agent=?"
+			args = append(args, p.Agent)
+		}
 		var result recordList
 		err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(*) FILTER (WHERE `+recordUnread+`),COUNT(*) FILTER (WHERE `+recordAttention+`),
 			COUNT(*) FILTER (WHERE e.status='failed'),COUNT(*) FILTER (WHERE e.sync_status='failed'),
@@ -150,9 +158,13 @@ func (e *Engine) records(ctx context.Context, p listRequest, markRead bool) (rec
 		case "", "all":
 		case "attention":
 			where += " AND " + recordAttention
-		default:
-			where += " AND e.agent=?"
-			args = append(args, p.Filter)
+		case "changes":
+			where += " AND e.status IN ('applied','manual_change','observed_change') AND e.title<>e.base"
+		case "recent":
+			where += " AND e.updated >= ?"
+			args = append(args, e.now().Add(-24*time.Hour).UnixMilli())
+		case "locked":
+			where += " AND EXISTS (SELECT 1 FROM sessions s WHERE s.agent=e.agent AND s.session_id=e.session_id AND (s.protection_reason='manual_locked' OR s.manual=1))"
 		}
 		if p.Before != nil {
 			where += " AND (e.updated,e.rowid)<(?,?)"
