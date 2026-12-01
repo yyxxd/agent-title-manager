@@ -33,8 +33,8 @@ func platformHookEntry(id, node, entry, direct string) (string, error) {
 		if !shellExecutable.MatchString(powershell) || strings.ContainsAny(node+entry, "\"\r\n\x00") {
 			return "", fmt.Errorf("Antigravity Hook 路径包含无法安全传给 Windows Shell 的字符")
 		}
-		if strings.ContainsAny(node+entry, "%!^&()$;") {
-			return powershell + antigravityLauncher + antigravityPathLiteral(node) + " " + antigravityPathLiteral(entry) + `"`, nil
+		if strings.ContainsAny(node+entry, "%!^&()$;<>|") {
+			return powershell + antigravityProgressLauncher + antigravityPathLiteral(node) + " " + antigravityPathLiteral(entry) + `"`, nil
 		}
 		// Invoke Node directly so detached workers cannot inherit PowerShell's
 		// progress stream or retain the Hook stdio handles.

@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 )
 
@@ -120,7 +119,10 @@ func hookEntry(id, node, entry string) (string, error) {
 		if !filepath.IsAbs(node) || !filepath.IsAbs(entry) {
 			return "", errors.New("Antigravity Hook: executable and script paths must be absolute")
 		}
-		return platformHookEntry(id, node, entry, strconv.Quote(node)+" "+strconv.Quote(entry))
+		if strings.ContainsAny(node+entry, "\"\r\n\x00") {
+			return "", errors.New("Antigravity Hook: executable and script paths contain unsafe characters")
+		}
+		return platformHookEntry(id, node, entry, `"`+node+`" "`+entry+`"`)
 	}
 	quotedNode, err := quoteCommandPath(node)
 	if err != nil {
@@ -199,11 +201,17 @@ func editPi(root object, entry string, adding bool) (bool, error) {
 }
 
 const antigravityLauncher = ` -NoProfile -NonInteractive -Command "& `
+const antigravityProgressLauncher = ` -NoProfile -NonInteractive -Command "$ProgressPreference='SilentlyContinue'; & `
 
 var oldAntigravityCommand = regexp.MustCompile(`(?i)^"[^"]*[\\/]node(?:\.exe)?" "[^"]*[\\/]packages[\\/]pkg-[0-9]{8}-[0-9]+[\\/]index\.mjs" (start|prompt|stop)$`)
 var encodedAntigravityCommand = regexp.MustCompile(`(?i)^[A-Z]:/[\pL\pN_./-]+/WindowsPowerShell/v1\.0/powershell\.exe` + regexp.QuoteMeta(antigravityLauncher) +
 	regexp.QuoteMeta(`([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('`) + `[A-Za-z0-9+/]+={0,2}` +
 	regexp.QuoteMeta(`'))) ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('`) + `[A-Za-z0-9+/]+={0,2}` + regexp.QuoteMeta(`')))"`) + ` (start|prompt|stop)$`)
+
+var literalAntigravityCommand = regexp.MustCompile(`(?i)^[A-Z]:/[^"\r\n]+/WindowsPowerShell/v1\.0/powershell\.exe` +
+	`(?:` + regexp.QuoteMeta(antigravityLauncher) + `|` + regexp.QuoteMeta(antigravityProgressLauncher) + `)` +
+	`\('(?:[^']|'\+\[char\][0-9]+\+')*node(?:\.exe)?'\) ` +
+	`\('(?:[^']|'\+\[char\][0-9]+\+')*packages[\\/]pkg-[0-9]{8}-[0-9]+[\\/]index\.mjs(?:[^']|'\+\[char\][0-9]+\+')*'\)" (start|prompt|stop)$`)
 
 func editAntigravity(root object, entry string, adding bool) (bool, error) {
 	const groupName = "agent-title-manager"
@@ -226,7 +234,7 @@ func editAntigravity(root object, entry string, adding bool) (bool, error) {
 				return false, errors.New("Antigravity Hook 配置无法解析")
 			}
 			value, _ := h["command"].(string)
-			if h["type"] == "command" && (value == command || oldAntigravityCommand.MatchString(value) || encodedAntigravityCommand.MatchString(value)) {
+			if h["type"] == "command" && (value == command || oldAntigravityCommand.MatchString(value) || encodedAntigravityCommand.MatchString(value) || literalAntigravityCommand.MatchString(value)) {
 				if adding && !found && value == command {
 					found = true
 				} else {
