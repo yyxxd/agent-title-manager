@@ -210,8 +210,8 @@ var encodedAntigravityCommand = regexp.MustCompile(`(?i)^[A-Z]:/[\pL\pN_./-]+/Wi
 
 var literalAntigravityCommand = regexp.MustCompile(`(?i)^[A-Z]:/[^"\r\n]+/WindowsPowerShell/v1\.0/powershell\.exe` +
 	`(?:` + regexp.QuoteMeta(antigravityLauncher) + `|` + regexp.QuoteMeta(antigravityProgressLauncher) + `)` +
-	`\('(?:[^']|'\+\[char\][0-9]+\+')*node(?:\.exe)?'\) ` +
-	`\('(?:[^']|'\+\[char\][0-9]+\+')*packages[\\/]pkg-[0-9]{8}-[0-9]+[\\/]index\.mjs(?:[^']|'\+\[char\][0-9]+\+')*'\)" (start|prompt|stop)$`)
+	`\('(?:[^']|'\+\[char\][0-9]+\+'|'')*[\\/]node(?:\.exe)?'\) ` +
+	`\('(?:[^']|'\+\[char\][0-9]+\+'|'')*[\\/]packages[\\/]pkg-[0-9]{8}-[0-9]+[\\/]index\.mjs(?:[^']|'\+\[char\][0-9]+\+'|'')*'\)" (start|prompt|stop)$`)
 
 func editAntigravity(root object, entry string, adding bool) (bool, error) {
 	const groupName = "agent-title-manager"
