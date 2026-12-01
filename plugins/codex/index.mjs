@@ -18,6 +18,7 @@ async function prepare(mode, input, rpc, call, protectionEpoch) {
   const snapshot = {
     agent: "codex", sessionId, revision: input.turn_id ?? "session-start",
     currentTitle: thread.name ?? "", titleOrigin: nativeOrigin(thread.name), project: thread.cwd, hostSessionHint: hostSessionHint(), protectionEpoch,
+    surface: "cli",
   };
   if (mode === "start") {
     if (snapshot.currentTitle && (await readThread(call, sessionId))?.name === snapshot.currentTitle) {

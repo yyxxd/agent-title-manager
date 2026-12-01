@@ -135,7 +135,7 @@ func (r nameRecord) origin(agent, displayed string) string {
 		(!r.sourceType.Valid || r.sourceType.String == "text" && r.source.String == "auto") {
 		return titleAuto
 	}
-	if !r.nameType.Valid && !r.sourceType.Valid && displayed != "" && displayed == defaultTitles[agent] {
+	if !r.nameType.Valid && !r.sourceType.Valid && (displayed == "" || displayed == defaultTitles[agent]) {
 		return titleAuto
 	}
 	return titleUnknown

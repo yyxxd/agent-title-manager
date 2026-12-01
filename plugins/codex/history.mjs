@@ -33,6 +33,8 @@ export async function stopContext(call, thread, revision) {
       const substantiveActivity = (turn.items ?? []).some(item => !isConfirmationItem(item));
       return {
         turns: recentTurns(messages(history.slice(-5))),
+        turnCount: history.filter(item => item.status === "completed").length,
+        turnId: turn.id,
         originalGoal: firstGoal(beginning),
         confirmationOnly: (full(turn) && userMessages.length > 0 &&
           userMessages.every(item => isTextConfirmation(item.content)) && !substantiveActivity) || undefined,

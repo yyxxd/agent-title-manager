@@ -48,6 +48,30 @@ func TestAntigravityHooksPreserveOtherGroups(t *testing.T) {
 	}
 }
 
+func TestAntigravityLegacyPowerShellLiteralHookPattern(t *testing.T) {
+	base := `C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`
+	node := `('C:\Program Files\nodejs\node.exe')`
+	entry := `('C:\Users\tester\packages\pkg-20261201-42\index.mjs')`
+	for _, launcher := range []string{antigravityLauncher, antigravityProgressLauncher} {
+		command := base + launcher + node + " " + entry + `" stop`
+		if !literalAntigravityCommand.MatchString(command) {
+			t.Fatalf("legacy literal command was not recognized: %q", command)
+		}
+	}
+	encoded := base + antigravityProgressLauncher + `('C:\Temp\Hook '+[char]37+'\node.exe') ('C:\Temp\packages\pkg-20261201-42\index.mjs')" prompt`
+	if !literalAntigravityCommand.MatchString(encoded) {
+		t.Fatalf("legacy literal char fragment was not recognized: %q", encoded)
+	}
+	thirdParty := base + antigravityLauncher + `('C:\Temp\other\index.mjs') ('C:\Temp\packages\pkg-20261201-42\index.mjs')" stop`
+	if literalAntigravityCommand.MatchString(thirdParty) {
+		t.Fatal("unrelated PowerShell command matched the legacy manager pattern")
+	}
+	quoted := base + antigravityLauncher + `('C:\Users\O''Brien\nodejs\node.exe') ('C:\Users\O''Brien\packages\pkg-20261201-42\index.mjs')" stop`
+	if !literalAntigravityCommand.MatchString(quoted) {
+		t.Fatalf("legacy literal apostrophe escaping was not recognized: %q", quoted)
+	}
+}
+
 func TestAntigravityBundledUpgradeRemovesLegacyHookDuplicates(t *testing.T) {
 	m, hosts := testManager(t)
 	const id = "antigravity"
@@ -78,7 +102,10 @@ func TestAntigravityBundledUpgradeRemovesLegacyHookDuplicates(t *testing.T) {
 			return `([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('` + base64.StdEncoding.EncodeToString([]byte(value)) + `')))`
 		}
 		encoded := map[string]any{"type": "command", "command": `C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe` + antigravityLauncher + encode(node) + " " + encode(path) + `" ` + event.arg}
-		group[event.name] = append(group[event.name], legacy, legacy, encoded, encoded)
+		literal := map[string]any{"type": "command", "command": `C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe` + antigravityLauncher + `('C:\Program Files\nodejs\node.exe') ('C:\Users\tester\packages\pkg-20261201-42\index.mjs')" ` + event.arg}
+		literalSpecial := map[string]any{"type": "command", "command": `C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe` + antigravityProgressLauncher + `('C:\Temp\Hook '+[char]37+'\node.exe') ('C:\Temp\packages\pkg-20261201-42\index.mjs')" ` + event.arg}
+		literalQuoted := map[string]any{"type": "command", "command": `C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe` + antigravityLauncher + `('C:\Users\O''Brien\nodejs\node.exe') ('C:\Users\O''Brien\packages\pkg-20261201-42\index.mjs')" ` + event.arg}
+		group[event.name] = append(group[event.name], legacy, legacy, encoded, encoded, literal, literalSpecial, literalQuoted)
 	}
 	root["other-group"] = map[string][]map[string]any{"Stop": {{"type": "command", "command": "custom"}}}
 	group["Stop"] = append(group["Stop"], map[string]any{"type": "command", "command": "user-hook"})
@@ -113,7 +140,17 @@ func TestAntigravityBundledUpgradeRemovesLegacyHookDuplicates(t *testing.T) {
 			t.Fatalf("%s: got %d installed hooks", event.name, count)
 		}
 	}
-	if upgraded["other-group"]["Stop"][0]["command"] != "custom" || len(upgraded["agent-title-manager"]["Stop"]) != 2 {
+	mustInvoke(t, m, "disable", request{ID: id})
+	var disabled map[string]map[string][]map[string]any
+	if err := json.Unmarshal([]byte(readFixture(t, settings)), &disabled); err != nil {
+		t.Fatal(err)
+	}
+	if managed, ok := disabled["agent-title-manager"]; ok {
+		if len(managed["SessionStart"]) != 0 || len(managed["PreInvocation"]) != 0 || len(managed["Stop"]) != 1 || managed["Stop"][0]["command"] != "user-hook" {
+			t.Fatalf("manager-owned legacy literal hooks remain after disable: %#v", managed)
+		}
+	}
+	if disabled["other-group"]["Stop"][0]["command"] != "custom" || len(upgraded["agent-title-manager"]["Stop"]) != 2 {
 		t.Fatal("user hooks not preserved")
 	}
 }

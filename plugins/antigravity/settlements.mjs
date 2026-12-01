@@ -13,7 +13,7 @@ export function observeSettlements({ started, read, match, change, process }) {
       for (const row of await read(since)) {
         if (stopped) return;
         try {
-          const key = row.native;
+          const key = row.key ?? row.native;
           const version = change(row);
           if (seen.get(key)?.change === version) continue;
           const ready = match(row, since);
@@ -29,7 +29,7 @@ export function observeSettlements({ started, read, match, change, process }) {
           const canWrite = async () => {
             const current = await read(since);
             return !stopped && !controller.signal.aborted &&
-              current.some(item => item.native === key && change(item) === version);
+              current.some(item => (item.key ?? item.native) === key && change(item) === version);
           };
           void process(row, identified, state, { signal: controller.signal, canWrite })
             .then(handled => {

@@ -186,14 +186,15 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 	}
 	if first {
 		agyTakeover := p.Agent == "antigravity" && p.TurnCount == 1 && p.Revision != "" && !manual && p.TitleOrigin != "manual" && p.OrcaOrigin != "manual"
-		if agyTakeover {
+		codexTakeover := p.Agent == "codex" && p.Surface == "cli" && p.TurnCount == 1 && p.Revision != "" && !manual && p.TitleOrigin != "manual" && p.OrcaOrigin != "manual" && !p.NativeOnly
+		if agyTakeover || codexTakeover {
 			var history bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM title_operations WHERE agent=? AND session_id=?)`, p.Agent, p.SessionID).Scan(&history); err != nil {
 				return s, err
 			}
-			agyTakeover = !history
+			agyTakeover, codexTakeover = agyTakeover && !history, codexTakeover && !history
 		}
-		s.manual = s.manual || (!agyTakeover && p.CurrentTitle != "" && p.TitleOrigin != "auto")
+		s.manual = s.manual || (!agyTakeover && !codexTakeover && p.CurrentTitle != "" && p.TitleOrigin != "auto")
 	} else if p.CurrentTitle != s.title {
 		var inFlight bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events
