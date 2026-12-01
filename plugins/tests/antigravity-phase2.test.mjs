@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import test from "node:test";
 import { roots, safeStat } from "../antigravity/paths.mjs";
 import { identify, snapshot } from "../antigravity/transcript.mjs";
@@ -21,7 +21,7 @@ async function transcript(t, rows) {
 }
 
 test("GEMINI_HOME roots and safeStat reject untrusted paths", async t => {
-  const home = await mkdtemp(join(tmpdir(), "atm-home-"));
+  const home = join(homedir(), ".atm-home-test");
   const environment = { ...process.env, GEMINI_HOME: join(home, "managed") };
   assert.equal(roots(environment).some(root => root.source === "environment"), true);
   assert.equal(roots(environment).some(root => root.dir === "\\\\server\\share"), false);
