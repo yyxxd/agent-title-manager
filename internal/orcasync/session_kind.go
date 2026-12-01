@@ -2,6 +2,7 @@ package orcasync
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -10,10 +11,27 @@ import (
 
 func botTitlePlace(ctx context.Context, run runCLI, at place) (place, error) {
 	id := strings.TrimPrefix(at.ID, idPrefix)
-	if at.Kind != "chat" || !nativeID.MatchString(id) || !botFolder(ctx, id, at.Agent) {
+	if at.Kind != "chat" || !nativeID.MatchString(id) {
+		return at, nil
+	}
+	if at.Title != nil && *at.Title == defaultTitles[at.Agent] {
+		return at, nil
+	}
+	// The orchestration ledger intentionally does not contain every handoff or
+	// newly-created Bot chat. The local Bot roster is the authoritative fallback.
+	inFolder := botFolder(ctx, id, at.Agent)
+	if !inFolder && !folderSession(ctx, id, at.Agent) {
 		return at, nil
 	}
 	chats, complete := localBotChats(ctx, run, func(candidate string) bool { return candidate == id })
+	if !inFolder {
+		if !complete {
+			return at, nil
+		}
+		if _, ok := chats[id]; !ok {
+			return at, nil
+		}
+	}
 	match := chats[id]
 	if !complete || match.name == "" {
 		return place{}, errors.Join(ErrUnavailable, errors.New("无法核对 Bot 话题标题"))
@@ -35,6 +53,23 @@ func botFolder(ctx context.Context, id, agent string) bool {
 		return false
 	}
 	defer records.Close()
+	if !folderSessionWithDB(ctx, records, id, agent) {
+		return false
+	}
+	return botOwnsConversation(ctx, domain, id)
+}
+
+func folderSession(ctx context.Context, id, agent string) bool {
+	domain := orcaDatabase()
+	records, err := openOrcaDatabase(domain)
+	if err != nil {
+		return false
+	}
+	defer records.Close()
+	return folderSessionWithDB(ctx, records, id, agent)
+}
+
+func folderSessionWithDB(ctx context.Context, records *sql.DB, id, agent string) bool {
 	var folder bool
 	if err := records.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_session_records WHERE session_id=?
 		AND json_extract(record_json,'$.schemaVersion')=2 AND json_extract(record_json,'$.sessionId')=session_id
@@ -43,7 +78,7 @@ func botFolder(ctx context.Context, id, agent string) bool {
 		Scan(&folder); err != nil || !folder {
 		return false
 	}
-	return botOwnsConversation(ctx, domain, id)
+	return true
 }
 
 func botOwnsConversation(ctx context.Context, domain, id string) bool {

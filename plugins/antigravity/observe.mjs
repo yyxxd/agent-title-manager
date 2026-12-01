@@ -38,11 +38,12 @@ export function matchDesktopSettlement(root, row, since) {
 }
 
 export function createObserver(rpc, { started = Date.now(), process = processTurn } = {}) {
-  const root = roots().find(root => root.kind === "desktop");
+  const observedRoots = roots().filter(root => root.kind === "desktop" || root.kind === "cli");
   return observeSettlements({
-    started, read: since => readDesktopSettlements(root, since),
-    match: (row, since) => matchDesktopSettlement(root, row, since),
-    change: row => row.steps,
+    started,
+    read: since => observedRoots.flatMap(root => readDesktopSettlements(root, since).map(row => ({ ...row, rootId: root.rootId, key: `${root.rootId}:${row.native}`, root }))),
+    match: (row, since) => matchDesktopSettlement(row.root, row, since),
+    change: row => `${row.rootId}:${row.steps}`,
     process: (_row, identified, state, options) => process({}, identified, state, rpc, options),
   });
 }

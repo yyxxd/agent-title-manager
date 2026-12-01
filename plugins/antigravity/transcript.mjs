@@ -1,5 +1,5 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { isAbsolute, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fingerprint, isTextConfirmation, recentTurns } from "./client.mjs";
 import { readTitle } from "./annotations.mjs";
@@ -26,21 +26,58 @@ export function identify(input, dataDir) {
   const id = input?.conversationId ?? input?.conversation_id;
   const file = input?.transcriptPath ?? input?.transcript_path;
   if (dataDir !== undefined && (typeof dataDir !== "string" || !isAbsolute(dataDir))) return;
-  if (!safeID(id) || typeof file !== "string" || !isAbsolute(file) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(file)) return;
+  if (!safeID(id)) return;
+  if (typeof file === "string" && (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(file) || /^\\\\/.test(file))) return;
   const candidates = dataDir ? [{ dir: dataDir, kind: "explicit" }] : roots();
-  for (const root of candidates) {
-    const path = transcriptPath(root.dir, id);
-    if (!samePath(file, path)) continue;
-    const info = safeStat(root.dir, path);
-    if (!info) continue;
-    if (!info.isFile() || info.nlink !== 1) throw new Error("Invalid Antigravity transcript");
-    return { sessionId: id, path, appDataDir: root.dir, kind: root.kind, surface: root.surface ?? root.kind };
+  const validPath = typeof file === "string" && isAbsolute(file) &&
+    !/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(file) && !/^\\\\/.test(file);
+  if (validPath) {
+    let controlled = false;
+    for (const root of candidates) {
+      const path = transcriptPath(root.dir, id);
+      if (!samePath(file, path)) {
+        const rel = relative(root.dir, file);
+        if (!isAbsolute(rel) && !rel.split(/[\\/]/).includes("..")) controlled = true;
+        continue;
+      }
+      controlled = true;
+      const info = safeStat(root.dir, path);
+      if (!info) continue;
+      if (!info.isFile() || info.nlink !== 1) throw new Error("Invalid Antigravity transcript");
+      return { sessionId: id, path, appDataDir: root.dir, kind: root.kind, surface: root.surface ?? root.kind };
+    }
+    // Existing paths outside every configured root must never be accepted.
+    if (controlled) {
+      const exists = candidates.some(root => {
+        try { return Boolean(safeStat(root.dir, file)); } catch { return false; }
+      });
+      const alternateTranscript = /[\\/]transcript_full\.jsonl$/i.test(file);
+      if (exists && !alternateTranscript && !candidates.some(root => samePath(file, transcriptPath(root.dir, id)))) return;
+    }
+    if (candidates.every(root => {
+      const rel = relative(root.dir, file);
+      return isAbsolute(rel) || rel.split(/[\\/]/).includes("..");
+    })) return;
   }
+  // AGY CLI has emitted missing, stale, and transcript_full.jsonl paths. Only
+  // recover by locating the unique canonical transcript under trusted roots.
+  if (dataDir === undefined) return locateNative(id);
 }
 
 export function locateNative(id) {
   if (!safeID(id)) return;
-  const found = roots().map(root => identify({ conversationId: id, transcriptPath: transcriptPath(root.dir, id) })).filter(Boolean);
+  const found = roots().flatMap(root => {
+    const path = transcriptPath(root.dir, id);
+    try {
+      const info = safeStat(root.dir, path);
+      if (!info) return [];
+      if (!info.isFile() || info.nlink !== 1) throw new Error("Invalid Antigravity transcript");
+      return [{ sessionId: id, path, appDataDir: root.dir, kind: root.kind, surface: root.surface ?? root.kind }];
+    } catch (error) {
+      if (error?.message === "Antigravity path redirected") throw error;
+      return [];
+    }
+  });
   if (found.length === 1) return found[0];
 }
 

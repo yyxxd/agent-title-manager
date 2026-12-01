@@ -100,7 +100,11 @@ export async function handleAntigravity(mode, input, rpc, runBackground = backgr
   }
   const identified = identify(input);
   if (!identified) {
-    diagnostic("snapshot.path.unavailable");
+    const id = input?.conversationId ?? input?.conversation_id;
+    const file = input?.transcriptPath ?? input?.transcript_path;
+    const reason = !id ? "missing_id" : !file ? "missing_path" :
+      (typeof file === "string" && /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(file)) ? "root_mismatch" : "not_found";
+    diagnostic(`snapshot.path.unavailable.${reason}`);
     return {};
   }
   if (!["start", "prompt", "confirm"].includes(mode)) return {};
