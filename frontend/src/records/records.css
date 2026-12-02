@@ -584,6 +584,18 @@
   color: var(--text-muted);
 }
 
+.record-attempt-note.is-warn {
+  color: var(--warning);
+  font-weight: 500;
+}
+
+.record-attempt-fallback {
+  flex-basis: 100%;
+  font-size: var(--text-xs);
+  color: var(--warning);
+  line-height: 1.4;
+}
+
 .record-attempt-status.is-danger {
   color: var(--danger);
 }

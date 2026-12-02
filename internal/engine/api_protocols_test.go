@@ -55,7 +55,7 @@ func TestProviderProtocolRoundTrips(t *testing.T) {
 			p := endpointRequest{fixture.protocol, server.URL, "demo"}
 			endpoints := call[apiEndpoints](t, e, "providers.endpoints", p)
 			models := call[modelCatalog](t, e, "providers.models", p)
-			if endpoints.GenerationURL != server.URL+fixture.generation || len(models.Items) != 1 || models.Items[0] != (modelItem{"demo", "Demo"}) {
+			if endpoints.GenerationURL != server.URL+fixture.generation || len(models.Items) != 1 || models.Items[0] != (modelItem{ID: "demo", Name: "Demo"}) {
 				t.Fatal(endpoints, models)
 			}
 			if stats := call[dailyStats](t, e, "stats.daily", dateRequest{}); stats.Attempts != 0 {
@@ -364,7 +364,7 @@ func TestProviderModelPagination(t *testing.T) {
 			}))
 			defer server.Close()
 			e := engineAt(t, t.TempDir(), nil)
-			models := call[modelCatalog](t, e, "providers.models", modelsRequest{tc.protocol, server.URL, nil})
+			models := call[modelCatalog](t, e, "providers.models", modelsRequest{APIProtocol: tc.protocol, APIBaseURL: server.URL})
 			if len(models.Items) != 2 || models.Items[0].ID != "one" || models.Items[1].ID != "two" {
 				t.Fatal(models)
 			}

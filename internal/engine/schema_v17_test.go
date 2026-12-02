@@ -25,7 +25,7 @@ func TestSchemaV16MigratesToV17AndKeepsData(t *testing.T) {
 	}
 	e := engineAt(t, dir, nil)
 	var version int
-	if err := e.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 18 {
+	if err := e.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != schemaVersion {
 		t.Fatalf("version=%d err=%v", version, err)
 	}
 	var title string

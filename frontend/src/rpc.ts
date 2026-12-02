@@ -101,9 +101,40 @@ export type Daily = Counts & {
 
 export type ApiProtocol = 'chat' | 'responses' | 'anthropic' | 'gemini';
 
+export type ReasoningMode = 'none' | 'effort' | 'toggle' | 'budget';
+export type ReasoningConfidence = 'exact' | 'protocol_model' | 'fallback_builtin' | 'conflict' | 'none';
+export type EffortSource = 'default' | 'catalog' | 'fallback' | 'native';
+
+export type ReasoningCapability = {
+  mode: ReasoningMode;
+  efforts: string[];
+  defaultEffort: string;
+  confidence: ReasoningConfidence;
+  sources: string[];
+  conflict: boolean;
+};
+
+export type ReasoningCatalogStatus = {
+  source: 'models.dev' | 'builtin';
+  fetchedAt?: string;
+  stale: boolean;
+  refreshing: boolean;
+};
+
 export type ApiTarget = { apiProtocol: ApiProtocol; apiBaseUrl: string };
 export type ApiEndpoints = { generationUrl: string; modelsUrl: string };
-export type ApiModel = { id: string; name?: string };
+export type ApiModel = { id: string; name?: string; reasoning?: ReasoningCapability };
+export type ApiModelsResponse = { items: ApiModel[]; catalog?: ReasoningCatalogStatus };
+export type ApiReasoningResponse = { reasoning: ReasoningCapability; catalog?: ReasoningCatalogStatus };
+export type ProviderTestResult = {
+  provider: string;
+  model: string;
+  ok: boolean;
+  requestedEffort?: string | null;
+  actualEffort?: string | null;
+  effortSource?: EffortSource | null;
+  effortFallbackReason?: string;
+};
 export type NativeProvider = 'codex' | 'claude';
 export type SubscriptionModel = ApiModel & { resolvedModel?: string; efforts: string[]; defaultEffort?: string };
 export type SubscriptionCatalog = { items: SubscriptionModel[]; notice?: string; authRequired?: boolean };
@@ -116,6 +147,7 @@ export type Settings = ApiTarget & {
   claudeEffort: string;
   fast: boolean;
   apiModel: string;
+  apiEffort: string;
   hasApiKey: boolean;
   fallbackEnabled: boolean;
   maxTitleLength: number;
@@ -168,6 +200,10 @@ export type Attempt = TokenUsage & {
   startedAt?: string;
   requestedTier?: string;
   actualTier?: string;
+  requestedEffort?: string | null;
+  actualEffort?: string | null;
+  effortSource?: EffortSource | null;
+  effortFallbackReason?: string;
 };
 
 export type RecordItem = {

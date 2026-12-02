@@ -1,8 +1,22 @@
 import { useEffect, useState } from 'react';
+import {
+  buildReasoningOptions,
+  isSelectableReasoning,
+  resolveApiEffort,
+  useApiReasoning,
+} from './apiReasoning';
 import { endpointsKey, STALE_TIME } from './lib/cacheKeys';
 import { useCachedQuery } from './lib/useCachedQuery';
 import { ModelCombobox } from './ModelCombobox';
-import { rpc, type ApiEndpoints, type ApiModel, type ApiProtocol, type Settings } from './rpc';
+import { ReasoningSelect } from './ReasoningSelect';
+import {
+  rpc,
+  type ApiEndpoints,
+  type ApiModel,
+  type ApiModelsResponse,
+  type ApiProtocol,
+  type Settings,
+} from './rpc';
 import { toast } from './toast';
 import { StatusNotice, useAction } from './ui';
 
@@ -13,16 +27,23 @@ const protocols: { value: ApiProtocol; label: string }[] = [
   { value: 'gemini', label: 'Google Gemini' },
 ];
 
+export type ApiTestFallbackNotice = {
+  reason: string;
+};
+
 type ApiFieldsProps = {
   title: string;
   settings: Settings;
   edit: <K extends keyof Settings>(field: K, value: Settings[K]) => void;
+  onAutoFallbackEffort: (next: string) => void;
   keyValue: string;
   apiKey?: string;
   removeKey: boolean;
   addressChanged: boolean;
   busy: boolean;
   credentialRevision: number;
+  testFallback?: ApiTestFallbackNotice | null;
+  onResetEffortToDefault: () => void;
   setKey: (key: string) => void;
   setRemoveKey: (enabled: boolean) => void;
 };
@@ -31,16 +52,19 @@ export function ModelApiFields({
   title,
   settings,
   edit,
+  onAutoFallbackEffort,
   keyValue,
   apiKey,
   removeKey,
   addressChanged,
   busy,
   credentialRevision,
+  testFallback,
+  onResetEffortToDefault,
   setKey,
   setRemoveKey,
 }: ApiFieldsProps) {
-  const { apiBaseUrl, apiProtocol, apiModel, hasApiKey } = settings;
+  const { apiBaseUrl, apiProtocol, apiModel, apiEffort, hasApiKey } = settings;
   const target = { apiBaseUrl, apiProtocol };
   const hasAddress = !!apiBaseUrl.trim();
   const targetKey = JSON.stringify([apiProtocol, apiBaseUrl]);
@@ -57,6 +81,7 @@ export function ModelApiFields({
   );
 
   const [models, setModels] = useState<ApiModel[]>();
+  const [refreshRevision, setRefreshRevision] = useState(0);
   const modelsAction = useAction();
 
   useEffect(() => {
@@ -66,6 +91,23 @@ export function ModelApiFields({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetKey, credentialRevision]);
 
+  const reasoningState = useApiReasoning({
+    apiProtocol,
+    apiBaseUrl,
+    apiModel,
+    models,
+    skipQuery: Boolean(listing.error),
+    refreshRevision,
+  });
+
+  useEffect(() => {
+    if (!reasoningState.settled || !reasoningState.reasoning) return;
+    const next = resolveApiEffort(apiEffort, reasoningState.reasoning);
+    if (next !== apiEffort) {
+      onAutoFallbackEffort(next);
+    }
+  }, [apiEffort, onAutoFallbackEffort, reasoningState.reasoning, reasoningState.settled]);
+
   const generationUrl = listing.value && (apiModel ? generation.value?.generationUrl : listing.value.generationUrl);
   const modelsUrl = listing.value?.modelsUrl;
   const canListModels = !!modelsUrl;
@@ -73,12 +115,24 @@ export function ModelApiFields({
   const canUseSavedKey = hasApiKey && !addressChanged;
   const keyNeedsAttention = hasApiKey && addressChanged && !keyValue.trim() && !removeKey;
 
-  function fetchModels(notify = false) {
+  const reasoning = reasoningState.reasoning;
+  const canSelectReasoning = isSelectableReasoning(reasoning);
+  const reasoningOptions = buildReasoningOptions(reasoning);
+  const effectiveEffort = canSelectReasoning ? resolveApiEffort(apiEffort, reasoning) : '';
+
+  function fetchModels(refresh = false) {
     if (!canListModels) return;
     void modelsAction.run(async () => {
-      const result = await rpc<{ items: ApiModel[] }>('providers.models', { ...target, apiKey });
+      const result = await rpc<ApiModelsResponse>('providers.models', {
+        ...target,
+        apiKey,
+        ...(refresh ? { refresh: true } : {}),
+      });
       setModels(result.items ?? []);
-      if (notify) toast.success('已拉取最新可用模型列表');
+      if (refresh) {
+        setRefreshRevision((rev) => rev + 1);
+        toast.success('已拉取最新可用模型列表');
+      }
     }, { success: 'silent', failure: 'inline' });
   }
 
@@ -194,6 +248,40 @@ export function ModelApiFields({
             onRefresh={() => fetchModels(true)}
           />
         </div>
+
+        <div className="field">
+          <span id="api-effort-label" className="field-label">
+            思考强度
+          </span>
+          <ReasoningSelect
+            id="api-effort"
+            labelId="api-effort-label"
+            value={effectiveEffort}
+            options={reasoningOptions}
+            disabled={busy || !canSelectReasoning}
+            loading={reasoningState.loading}
+            onChange={(next) => edit('apiEffort', next)}
+          />
+        </div>
+
+        {testFallback && (
+          <div className="notice-banner warn" role="status">
+            <span className="notice-banner-left">
+              <span className="status-dot warn" />
+              <span>{testFallback.reason}</span>
+            </span>
+            {apiEffort !== '' && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busy}
+                onClick={onResetEffortToDefault}
+              >
+                改用跟随默认
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );

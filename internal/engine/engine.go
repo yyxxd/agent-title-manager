@@ -32,6 +32,7 @@ type Engine struct {
 	catalogMu           sync.Mutex
 	catalogSequence     uint64
 	catalogSnapshots    map[string]subscriptionSnapshot
+	reasoningCatalog    reasoningCatalogCache
 	syncer              func(context.Context, string, string, string) error
 	isEnabled           func(context.Context, string) bool
 	now                 func() time.Time
@@ -114,6 +115,7 @@ func (e *Engine) Close() error {
 	e.closeOnce.Do(func() {
 		e.cancel()
 		e.wg.Wait()
+		e.closeReasoningCatalog()
 		if e.db != nil {
 			e.closeErr = errors.Join(e.closeErr, e.db.Close())
 		}
@@ -205,6 +207,8 @@ func (e *Engine) handle(ctx context.Context, method string, params json.RawMessa
 		return dispatch(params, func(p providerTest) (testResult, error) { return e.testProvider(ctx, p) })
 	case "providers.models":
 		return dispatch(params, func(p modelsRequest) (modelCatalog, error) { return e.listModels(ctx, p) })
+	case "providers.reasoning":
+		return dispatch(params, func(p reasoningRequest) (reasoningResponse, error) { return e.modelReasoning(ctx, p) })
 	case "providers.subscriptionModels":
 		return dispatch(params, func(p subscriptionRequest) (subscriptionCatalog, error) {
 			return e.cachedSubscription(ctx, p.Provider, p.Refresh)

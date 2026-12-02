@@ -85,26 +85,29 @@ type record struct {
 }
 
 type attemptRecord struct {
-	Provider      string `json:"provider"`
-	Model         string `json:"model"`
-	ActualModel   string `json:"actualModel,omitempty"`
-	Source        string `json:"source"`
-	RequestedTier string `json:"requestedTier"`
-	ActualTier    string `json:"actualTier"`
-	Status        string `json:"status"`
-	StartedAt     string `json:"startedAt"`
-	InputTokens   *int64 `json:"inputTokens"`
-	OutputTokens  *int64 `json:"outputTokens"`
-	CachedTokens  *int64 `json:"cachedTokens"`
-	UsageKnown    bool   `json:"usageKnown"`
-	eventID       string
+	attemptEffort
+	RequestedEffort      *string `json:"requestedEffort"`
+	EffortFallbackReason string  `json:"effortFallbackReason,omitempty"`
+	Provider             string  `json:"provider"`
+	Model                string  `json:"model"`
+	ActualModel          string  `json:"actualModel,omitempty"`
+	Source               string  `json:"source"`
+	RequestedTier        string  `json:"requestedTier"`
+	ActualTier           string  `json:"actualTier"`
+	Status               string  `json:"status"`
+	StartedAt            string  `json:"startedAt"`
+	InputTokens          *int64  `json:"inputTokens"`
+	OutputTokens         *int64  `json:"outputTokens"`
+	CachedTokens         *int64  `json:"cachedTokens"`
+	UsageKnown           bool    `json:"usageKnown"`
+	eventID              string
 }
 
 const recordAdoptable = `(e.sync_status='protected' AND e.orca_id<>'' AND e.orca_base IS NOT NULL AND ` + currentSyncSession + `)`
 const recordAttention = `(e.status IN ('failed','needs_review') OR e.sync_status IN ('failed','blocked') OR ` + recordAdoptable + `)`
 const recordUnread = `(e.reminder_read=0 AND ` + recordAttention + `)`
 const attemptColumns = `a.provider,a.model,a.source,a.requested_tier,a.actual_tier,a.status,a.started,
-	a.input_tokens,a.output_tokens,a.cached_tokens,a.actual_model`
+	a.input_tokens,a.output_tokens,a.cached_tokens,a.actual_model,a.requested_effort,a.actual_effort,a.effort_source`
 const attemptFields = `SELECT a.event_id,a.event_id,` + attemptColumns + ` FROM attempts a`
 
 func recordSearch(query string) (string, []any) {
@@ -279,7 +282,7 @@ func readAttempts(ctx context.Context, tx *sql.Tx, local *time.Location, query s
 		var id, eventID sql.NullString
 		var started int64
 		err = rows.Scan(&id, &eventID, &item.Provider, &item.Model, &item.Source, &item.RequestedTier, &item.ActualTier,
-			&item.Status, &started, &item.InputTokens, &item.OutputTokens, &item.CachedTokens, &item.ActualModel)
+			&item.Status, &started, &item.InputTokens, &item.OutputTokens, &item.CachedTokens, &item.ActualModel, &item.RequestedEffort, &item.ActualEffort, &item.EffortSource)
 		if err != nil {
 			return err
 		}
@@ -288,6 +291,7 @@ func readAttempts(ctx context.Context, tx *sql.Tx, local *time.Location, query s
 		}
 		item.StartedAt = formatTime(started, local)
 		item.eventID = eventID.String
+		item.EffortFallbackReason = fallbackReason(item.EffortSource)
 		item.UsageKnown = item.InputTokens != nil && item.OutputTokens != nil && item.CachedTokens != nil
 		add(id.String, item)
 	}

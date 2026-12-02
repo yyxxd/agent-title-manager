@@ -16,15 +16,18 @@ type modelsRequest struct {
 	APIProtocol string  `json:"apiProtocol"`
 	APIBaseURL  string  `json:"apiBaseUrl"`
 	APIKey      *string `json:"apiKey"`
+	Refresh     bool    `json:"refresh"`
 }
 
 type modelItem struct {
-	ID   string `json:"id"`
-	Name string `json:"name,omitempty"`
+	ID        string               `json:"id"`
+	Name      string               `json:"name,omitempty"`
+	Reasoning *ReasoningCapability `json:"reasoning,omitempty"`
 }
 
 type modelCatalog struct {
-	Items []modelItem `json:"items"`
+	Items   []modelItem            `json:"items"`
+	Catalog reasoningCatalogStatus `json:"catalog"`
 }
 
 func (e *Engine) listModels(parent context.Context, p modelsRequest) (modelCatalog, error) {
@@ -49,7 +52,23 @@ func (e *Engine) listModels(parent context.Context, p modelsRequest) (modelCatal
 	defer cancel()
 	stop := context.AfterFunc(e.ctx, cancel)
 	defer stop()
-	return fetchModels(ctx, endpoints.ModelsURL, p.APIProtocol, key)
+	// 自动刷新与远端 /models 并行进行，手动刷新按父上下文等待。
+	if !p.Refresh {
+		e.catalogForQuery(ctx, false)
+	}
+	result, err := fetchModels(ctx, endpoints.ModelsURL, p.APIProtocol, key)
+	if err != nil {
+		return modelCatalog{}, err
+	}
+	index, status := e.catalogForQuery(parent, p.Refresh)
+	result.Catalog = status
+	for i := range result.Items {
+		item := &result.Items[i]
+		if capability := index.resolve(p.APIProtocol, p.APIBaseURL, item.ID); capability.Confidence != confidenceNone {
+			item.Reasoning = &capability
+		}
+	}
+	return result, nil
 }
 
 type modelPage struct {
@@ -168,7 +187,7 @@ func cleanModelItem(id, name string) modelItem {
 	if !validString(name, 256) {
 		name = ""
 	}
-	return modelItem{strings.TrimSpace(id), strings.TrimSpace(name)}
+	return modelItem{ID: strings.TrimSpace(id), Name: strings.TrimSpace(name)}
 }
 
 func canGenerateContent(methods []string) bool {
