@@ -20,7 +20,7 @@ func (e *Engine) UnboundAppliedTitle(ctx context.Context, agent, session, revisi
 	p := ConfirmedBinding{Agent: agent, SessionID: session, SessionRevision: revision}
 	err := e.db.QueryRowContext(ctx, `
 		SELECT e.id,e.revision,e.title,s.protection_epoch FROM events e JOIN sessions s USING(agent,session_id)
-		WHERE e.agent=? AND e.session_id=? AND s.manual=0 AND e.title=s.title
+		WHERE e.agent=? AND e.session_id=? AND s.revision=? AND s.manual=0 AND e.title=s.title
 		  AND e.title<>'' AND e.status='applied' AND e.sync_status='unbound' AND e.review_only=0
 		ORDER BY e.renamed_at DESC,e.rowid DESC LIMIT 1`, agent, session, revision).
 		Scan(&p.ID, &p.Revision, &p.NativeTitle, &p.ProtectionEpoch)
@@ -49,7 +49,7 @@ func (e *Engine) AttachBinding(ctx context.Context, p ConfirmedBinding) error {
 	}
 	changed, err := transact(ctx, e.db, func(tx *sql.Tx) (bool, error) {
 		s, err := loadSession(ctx, tx, p.Agent, p.SessionID)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && (s.title != p.NativeTitle || s.manual) {
+		if errors.Is(err, sql.ErrNoRows) || err == nil && (s.revision != p.SessionRevision || s.title != p.NativeTitle || s.manual) {
 			return false, nil
 		}
 		if err != nil {
