@@ -6,12 +6,23 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestACPResolveKeepsSevenSecondProbeBudget(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ORCA_USER_DATA_PATH", home)
+	account := filepath.Join(home, "gemini")
+	root := filepath.Join(account, "antigravity-cli")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db := makeACPDatabase(t, home)
+	putACPFixture(t, db, root, account, acpChat, nativeFixture, "", time.Now())
 	var remaining time.Duration
 	title := "原生标题"
 	i := Integration{Enabled: alwaysEnabled, origin: func(context.Context, string, string, string) string { return titleAuto }}

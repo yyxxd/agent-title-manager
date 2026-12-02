@@ -89,22 +89,16 @@ func (i *Integration) titleOrigin(ctx context.Context, agent, id, title string) 
 
 func (i *Integration) ResolveTitleOrigin(ctx context.Context, agent, session, handle, hint string) (Binding, bool) {
 	kind := ""
-	if agent == "antigravity" {
-		if handle == "" {
-			return Binding{}, false
-		}
-		kind = "terminal"
+	if agent == "antigravity" && handle == "" {
+		return Binding{}, false
 	}
 	return i.resolve(ctx, agent, session, handle, hint, kind, []time.Duration{0})
 }
 
 func (i *Integration) RetryBinding(ctx context.Context, agent, session, handle, hint string) (Binding, bool) {
 	kind := ""
-	if agent == "antigravity" {
-		if handle == "" {
-			return Binding{}, false
-		}
-		kind = "terminal"
+	if agent == "antigravity" && handle == "" {
+		return Binding{}, false
 	}
 	return i.resolve(ctx, agent, session, handle, hint, kind, []time.Duration{0, 250 * time.Millisecond, 750 * time.Millisecond, 1500 * time.Millisecond})
 }
@@ -121,6 +115,11 @@ func (i *Integration) resolve(ctx context.Context, agent, session, handle, hint,
 	at, ok := discover(ctx, i.command(agent), i.Validate, agent, session, handle, hint, kind, delays)
 	if !ok {
 		return Binding{}, false
+	}
+	if agent == "antigravity" && at.Kind == "chat" {
+		if _, err := acpRoot(ctx, at.ID, session); err != nil {
+			return Binding{}, false
+		}
 	}
 	origin := resolvePlaceOrigin(ctx, at, i.titleOrigin)
 	if agent == "codex" && at.Kind == "chat" && origin == titleUnknown {
