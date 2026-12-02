@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { invalidateRecordsRelated } from './lib/cacheKeys';
 import { agentName, recordCounts, rpc, type RecordItem } from './rpc';
 import type { RecordFilter } from './records/messages';
 import { RecordRow } from './records/RecordRow';
@@ -10,10 +11,12 @@ export type { RecordFilter };
 
 export function Records({
   initialFilter = 'all',
+  unread,
   onOpened,
   onChanged,
 }: {
   initialFilter?: RecordFilter;
+  unread?: number;
   onOpened: (unread: number) => void;
   onChanged: () => void;
 }) {
@@ -24,6 +27,7 @@ export function Records({
   const records = useRecords({
     initialFilter,
     pauseAutoRefresh: Boolean(confirmItem),
+    unread,
     onOpened,
   });
 
@@ -41,6 +45,7 @@ export function Records({
         if (verb === 'adopt') return '已采用新标题并同步至 Orca';
         return verb === 'bind' ? '已提交补同步至 Orca' : '已重新同步至 Orca';
       } finally {
+        invalidateRecordsRelated();
         records.refresh();
       }
     }, { success: 'toast', failure: confirmItem ? 'inline' : 'toast' });
@@ -50,6 +55,7 @@ export function Records({
     void action.run(async () => {
       const result = await rpc<{ accepted: boolean }>('records.unlock', { id });
       if (!result.accepted) throw new Error('会话状态已更新，请刷新记录。');
+      invalidateRecordsRelated();
       records.refresh();
       onChanged();
       return '已允许后续回合自动命名';

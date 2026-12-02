@@ -1,10 +1,13 @@
 import { Check } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { AgentIcon } from './icons';
+import { CACHE_KEYS, STALE_TIME } from './lib/cacheKeys';
+import { pageCache } from './lib/pageCache';
+import { useCachedQuery } from './lib/useCachedQuery';
 import { ModelApiFields } from './ModelApiFields';
 import { ModelCombobox } from './ModelCombobox';
 import { rpc, type Settings } from './rpc';
-import { InlineActionError, StatusNotice, Switch, useAction, useLoad } from './ui';
+import { InlineActionError, StatusNotice, Switch, useAction } from './ui';
 import { effortFor, nativeChoice, useSubscriptionDraft } from './useSubscription';
 
 const titleLengthOptions = [
@@ -16,10 +19,14 @@ export function Models({
   onSaved,
   onDirtyChange,
 }: {
-  onSaved: () => void;
+  onSaved: (persisted: Settings) => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
-  const { value, error, loading } = useLoad(() => rpc<Settings>('settings.get'), 'settings');
+  const { value, error, loading } = useCachedQuery(
+    CACHE_KEYS.settings,
+    (signal) => rpc<Settings>('settings.get', {}, { signal }),
+    { staleTimeMs: STALE_TIME.settings },
+  );
 
   useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
 
@@ -51,7 +58,7 @@ function ModelForm({
   onDirtyChange,
 }: {
   initial: Settings;
-  onSaved: () => void;
+  onSaved: (persisted: Settings) => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
   const [settings, setSettings] = useState<Settings>(() => ({
@@ -116,7 +123,7 @@ function ModelForm({
         setSaved(persisted);
         setDraftKey({ address: persisted.apiBaseUrl, value: '' });
         if (removeKey) setRemoveKey(false);
-        onSaved();
+        onSaved(persisted);
         return '模型配置已保存并生效';
       } catch (error) {
         setSettings((draft) => ({
@@ -151,11 +158,16 @@ function ModelForm({
         provider === 'api'
           ? { apiProtocol, apiBaseUrl, apiModel, apiKey }
           : { codexModel, codexEffort, claudeModel, claudeEffort, fast };
-      const result = await rpc<{ ok: boolean; model: string }>('providers.test', {
-        provider,
-        maxTitleLength,
-        ...target,
-      });
+      let result: { ok: boolean; model: string };
+      try {
+        result = await rpc<{ ok: boolean; model: string }>('providers.test', {
+          provider,
+          maxTitleLength,
+          ...target,
+        });
+      } finally {
+        pageCache.invalidatePrefix('stats.');
+      }
       if (!result.ok) throw new Error('连接测试未通过。');
       return result.model ? `连接成功 · ${result.model}` : '连接成功';
     }, { success: 'toast', failure: 'toast' });

@@ -7,13 +7,55 @@ declare global {
   }
 }
 
-export async function rpc<T>(method: string, params: object = {}): Promise<T> {
+export type RpcOptions = {
+  signal?: AbortSignal;
+};
+
+export function createAbortError(reason?: unknown): Error {
+  if (reason instanceof Error && reason.name === 'AbortError') return reason;
+  const message = typeof reason === 'string' && reason ? reason : '请求已取消';
+  if (typeof DOMException !== 'undefined') return new DOMException(message, 'AbortError');
+  const error = new Error(message);
+  error.name = 'AbortError';
+  return error;
+}
+
+export function isAbortError(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && 'name' in error && (error as { name?: unknown }).name === 'AbortError');
+}
+
+export async function rpc<T>(method: string, params: object = {}, options?: RpcOptions): Promise<T> {
+  const signal = options?.signal;
+  if (signal?.aborted) throw createAbortError(signal.reason);
   if (!window.wails?.Call) throw new Error('桌面服务未连接，请从 Windows 应用打开。');
-  return window.wails.Call.ByName(
+  const callPromise = window.wails.Call.ByName(
     'github.com/yyxxd/agent-title-manager/internal/desktop.Service.Call',
     method,
     JSON.stringify(params),
   ) as Promise<T>;
+  if (!signal) return callPromise;
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(createAbortError(signal.reason));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    callPromise.then(
+      (value) => {
+        if (signal.aborted) return;
+        cleanup();
+        resolve(value);
+      },
+      (error: unknown) => {
+        if (signal.aborted) return;
+        cleanup();
+        reject(error instanceof Error ? error : new Error(errorText(error)));
+      },
+    );
+  });
 }
 
 export function errorText(error: unknown): string {

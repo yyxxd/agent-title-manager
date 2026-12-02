@@ -1,5 +1,7 @@
 import { AlertCircle, Check, Copy, X } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { CACHE_KEYS, STALE_TIME } from './lib/cacheKeys';
+import { pageCache } from './lib/pageCache';
 import { rpc } from './rpc';
 import { toast } from './toast';
 import { ConfirmDialog, StatusNotice, copyTextToClipboard, useAction } from './ui';
@@ -21,6 +23,7 @@ type Progress = { done: boolean; downloaded: number; total: number };
 const listeners = new Set<() => void>();
 let state: UpdateState | undefined;
 let progress: Progress | undefined;
+let updateFetchSeq = 0;
 
 function emit() {
   for (const listener of listeners) listener();
@@ -32,7 +35,9 @@ function subscribe(listener: () => void) {
   };
 }
 function setState(next: UpdateState) {
+  ++updateFetchSeq;
   state = next;
+  pageCache.set(CACHE_KEYS.update, next);
   emit();
 }
 function clearStateError() {
@@ -65,6 +70,24 @@ function rememberDismissedVersion(version: string) {
   }
 }
 
+function fetchUpdateState(options: { signal?: AbortSignal; force?: boolean } = {}) {
+  const seq = ++updateFetchSeq;
+  return pageCache
+    .fetch(
+      CACHE_KEYS.update,
+      (signal) => rpc<UpdateState>('desktop.update.get', {}, { signal }),
+      { signal: options.signal, staleTimeMs: STALE_TIME.update, force: options.force },
+    )
+    .then((next) => {
+      if (options.signal?.aborted || seq !== updateFetchSeq) return;
+      setState(next);
+      if (next.notice) {
+        if (next.notice.ok) toast.success(next.notice.message);
+        else toast.error(next.notice.message);
+      }
+    }, () => undefined);
+}
+
 export function useUpdateEvents() {
   useEffect(() => {
     const events = window.wails?.Events;
@@ -76,13 +99,7 @@ export function useUpdateEvents() {
         setProgress(event.done ? undefined : event);
       }),
       events.On('desktop:update-status', () => {
-        void rpc<UpdateState>('desktop.update.get').then((next) => {
-          setState(next);
-          if (next.notice) {
-            if (next.notice.ok) toast.success(next.notice.message);
-            else toast.error(next.notice.message);
-          }
-        }, () => undefined);
+        void fetchUpdateState({ force: true });
       }),
     ];
     return () => {
@@ -94,7 +111,6 @@ export function useUpdateEvents() {
 export function UpdateSection() {
   const view = useSyncExternalStore(subscribe, getState);
   const downloading = useSyncExternalStore(subscribe, getProgress);
-  const [loaded, setLoaded] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -110,16 +126,11 @@ export function UpdateSection() {
   }, []);
 
   useEffect(() => {
-    if (loaded) return;
-    setLoaded(true);
-    void rpc<UpdateState>('desktop.update.get').then((next) => {
-      setState(next);
-      if (next.notice) {
-        if (next.notice.ok) toast.success(next.notice.message);
-        else toast.error(next.notice.message);
-      }
-    }, () => undefined);
-  }, [loaded]);
+    if (state && pageCache.isFresh(CACHE_KEYS.update, STALE_TIME.update)) return;
+    const controller = new AbortController();
+    void fetchUpdateState({ signal: controller.signal });
+    return () => controller.abort();
+  }, []);
 
   function check() {
     installing.reset();
