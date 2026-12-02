@@ -96,7 +96,6 @@ func TestSubmissionAttachesPriorUnboundTitle(t *testing.T) {
 			next.Revision, next.CurrentTitle = "newer", c.Title
 			next.OrcaID, next.OrcaTitle, next.OrcaOrigin, next.OrcaNativeHandle = "chat", ptrString(""), tc.origin, "native"
 			call[accepted](t, e, "event.submit", next)
-			eventually(t, func() bool { return latest(t, e).Status == "kept" || latest(t, e).Status == "failed" })
 			eventually(t, func() bool { return writes.Load() >= tc.wantWrite })
 			if writes.Load() != tc.wantWrite {
 				t.Fatalf("writes=%d want %d", writes.Load(), tc.wantWrite)

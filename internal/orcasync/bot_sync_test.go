@@ -35,6 +35,9 @@ func TestLocalBotChatsForWorkspaceFallback(t *testing.T) {
 		if len(args) >= 2 && args[0] == "bot" && args[1] == "list" {
 			return envelope(map[string]any{"bots": []map[string]string{{"id": "bot-a", "name": "哈基米"}, {"id": "bot-b", "name": "其他"}}}), nil
 		}
+		if args[3] == "bot-a" {
+			return envelope(map[string]any{"chats": []any{}}), nil
+		}
 		return envelope(map[string]any{"chats": []map[string]string{{"id": "11111111-1111-1111-1111-111111111111", "title": "标题"}}}), nil
 	}
 	got, complete := localBotChatsForWorkspace(context.Background(), run, func(id string) bool { return id != "" }, "哈基米")
