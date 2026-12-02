@@ -126,6 +126,29 @@ func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(str
 		})
 	}
 	workers.Wait()
+	if workspace != "" && len(chats) == 0 && len(selected) == 1 && len(roster.Bots) > 1 {
+		for _, bot := range roster.Bots {
+			if bot.ID == selected[0].ID || !sessionID.MatchString(bot.ID) || !validRecordName(bot.Name) {
+				continue
+			}
+			var history struct {
+				Chats []struct {
+					ID    string
+					Title *string
+				}
+			}
+			if call(ctx, run, &history, "bot", "chats", "--bot", bot.ID, "--all") != nil {
+				complete = false
+				continue
+			}
+			for _, chat := range history.Chats {
+				id := strings.TrimPrefix(chat.ID, idPrefix)
+				if allowed(id) {
+					chats[id] = botChat{name: bot.Name, title: chat.Title}
+				}
+			}
+		}
+	}
 	return chats, complete
 }
 

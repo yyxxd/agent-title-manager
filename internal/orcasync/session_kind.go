@@ -66,31 +66,6 @@ func folderBotState(ctx context.Context, id, agent string) (isFolder, inLedger b
 	return true, err == nil && owned
 }
 
-func botFolder(ctx context.Context, id, agent string) bool {
-	ctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
-	defer cancel()
-	domain := orcaDatabase()
-	records, err := openOrcaDatabase(domain)
-	if err != nil {
-		return false
-	}
-	defer records.Close()
-	if !folderSessionWithDB(ctx, records, id, agent) {
-		return false
-	}
-	return botOwnsConversation(ctx, domain, id)
-}
-
-func folderSession(ctx context.Context, id, agent string) bool {
-	domain := orcaDatabase()
-	records, err := openOrcaDatabase(domain)
-	if err != nil {
-		return false
-	}
-	defer records.Close()
-	return folderSessionWithDB(ctx, records, id, agent)
-}
-
 func folderSessionWithDB(ctx context.Context, records *sql.DB, id, agent string) bool {
 	var folder bool
 	if err := records.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_session_records WHERE session_id=?
