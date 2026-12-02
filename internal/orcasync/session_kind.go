@@ -23,7 +23,7 @@ func botTitlePlace(ctx context.Context, run runCLI, at place) (place, error) {
 	if !isFolder {
 		return at, nil
 	}
-	chats, complete := botChatsForPlace(ctx, run, at, id)
+	chats, complete := localBotChatsForWorkspace(ctx, run, func(candidate string) bool { return candidate == id }, at.Workspace)
 	if !complete {
 		return place{}, errors.Join(ErrUnavailable, errors.New("无法核对 Bot 话题标题"))
 	}
@@ -64,30 +64,6 @@ func folderBotState(ctx context.Context, id, agent string) (isFolder, inLedger b
 	var owned bool
 	err = bots.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bot_conversation_acts_for WHERE session_id=? OR session_id=?)`, id, idPrefix+id).Scan(&owned)
 	return true, err == nil && owned
-}
-
-func botChatsForPlace(ctx context.Context, run runCLI, at place, id string) (map[string]botChat, bool) {
-	if at.Workspace != "" {
-		var roster struct {
-			Bots []struct{ ID, Name string }
-		}
-		if call(ctx, run, &roster, "bot", "list") == nil {
-			match := ""
-			for _, bot := range roster.Bots {
-				if bot.Name == at.Workspace {
-					if match != "" {
-						match = ""
-						break
-					}
-					match = bot.ID
-				}
-			}
-			if match != "" {
-				return localBotChatsSelected(ctx, run, func(candidate string) bool { return candidate == id }, match)
-			}
-		}
-	}
-	return localBotChats(ctx, run, func(candidate string) bool { return candidate == id })
 }
 
 func botFolder(ctx context.Context, id, agent string) bool {

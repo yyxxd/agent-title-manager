@@ -62,10 +62,10 @@ type botChat struct {
 }
 
 func localBotChats(ctx context.Context, run runCLI, allowed func(string) bool) (map[string]botChat, bool) {
-	return localBotChatsSelected(ctx, run, allowed, "")
+	return localBotChatsForWorkspace(ctx, run, allowed, "")
 }
 
-func localBotChatsSelected(ctx context.Context, run runCLI, allowed func(string) bool, botID string) (map[string]botChat, bool) {
+func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(string) bool, workspace string) (map[string]botChat, bool) {
 	var roster struct {
 		Bots []struct {
 			ID, Name string
@@ -78,10 +78,19 @@ func localBotChatsSelected(ctx context.Context, run runCLI, allowed func(string)
 	var workers sync.WaitGroup
 	chats := make(map[string]botChat)
 	complete := true
-	for _, bot := range roster.Bots {
-		if botID != "" && bot.ID != botID {
-			continue
+	selected := roster.Bots
+	if workspace != "" {
+		var matches []struct{ ID, Name string }
+		for _, bot := range roster.Bots {
+			if bot.Name == workspace {
+				matches = append(matches, bot)
+			}
 		}
+		if len(matches) == 1 && sessionID.MatchString(matches[0].ID) && validRecordName(matches[0].Name) {
+			selected = matches
+		}
+	}
+	for _, bot := range selected {
 		if !sessionID.MatchString(bot.ID) || !validRecordName(bot.Name) {
 			namesMu.Lock()
 			complete = false
