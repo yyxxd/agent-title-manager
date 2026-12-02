@@ -62,6 +62,10 @@ type botChat struct {
 }
 
 func localBotChats(ctx context.Context, run runCLI, allowed func(string) bool) (map[string]botChat, bool) {
+	return localBotChatsSelected(ctx, run, allowed, "")
+}
+
+func localBotChatsSelected(ctx context.Context, run runCLI, allowed func(string) bool, botID string) (map[string]botChat, bool) {
 	var roster struct {
 		Bots []struct {
 			ID, Name string
@@ -75,6 +79,9 @@ func localBotChats(ctx context.Context, run runCLI, allowed func(string) bool) (
 	chats := make(map[string]botChat)
 	complete := true
 	for _, bot := range roster.Bots {
+		if botID != "" && bot.ID != botID {
+			continue
+		}
 		if !sessionID.MatchString(bot.ID) || !validRecordName(bot.Name) {
 			namesMu.Lock()
 			complete = false

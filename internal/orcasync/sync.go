@@ -38,6 +38,7 @@ type place struct {
 	Kind      string  `json:"kind"`
 	HostID    string  `json:"hostId"`
 	Repo      string  `json:"repo"`
+	Workspace string  `json:"workspace"`
 	Title     *string `json:"title"`
 	PaneKey   string  `json:"paneKey"`
 	Handle    string  `json:"handle"`
