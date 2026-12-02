@@ -19,15 +19,15 @@ func botTitlePlace(ctx context.Context, run runCLI, at place) (place, error) {
 	}
 	// The orchestration ledger intentionally does not contain every handoff or
 	// newly-created Bot chat. The local Bot roster is the authoritative fallback.
-	inFolder := botFolder(ctx, id, at.Agent)
-	if !inFolder && !folderSession(ctx, id, at.Agent) {
+	isFolder, inLedger := folderBotState(ctx, id, at.Agent)
+	if !isFolder {
 		return at, nil
 	}
 	chats, complete := botChatsForPlace(ctx, run, at, id)
 	if !complete {
 		return place{}, errors.Join(ErrUnavailable, errors.New("无法核对 Bot 话题标题"))
 	}
-	if !inFolder {
+	if !inLedger {
 		if _, ok := chats[id]; !ok {
 			return at, nil
 		}
@@ -42,6 +42,28 @@ func botTitlePlace(ctx context.Context, run runCLI, at place) (place, error) {
 		at.Title = &empty
 	}
 	return at, nil
+}
+
+func folderBotState(ctx context.Context, id, agent string) (isFolder, inLedger bool) {
+	ctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+	defer cancel()
+	domain := orcaDatabase()
+	records, err := openOrcaDatabase(domain)
+	if err != nil {
+		return false, false
+	}
+	defer records.Close()
+	if !folderSessionWithDB(ctx, records, id, agent) {
+		return false, false
+	}
+	bots, err := openOrcaDatabase(filepath.Join(filepath.Dir(domain), "orchestration.db"))
+	if err != nil {
+		return true, false
+	}
+	defer bots.Close()
+	var owned bool
+	err = bots.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bot_conversation_acts_for WHERE session_id=? OR session_id=?)`, id, idPrefix+id).Scan(&owned)
+	return true, err == nil && owned
 }
 
 func botChatsForPlace(ctx context.Context, run runCLI, at place, id string) (map[string]botChat, bool) {
