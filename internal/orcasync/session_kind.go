@@ -23,23 +23,24 @@ func botTitlePlace(ctx context.Context, run runCLI, at place) (place, error) {
 	if !isFolder {
 		return at, nil
 	}
-	chats, complete := localBotChatsForWorkspace(ctx, run, func(candidate string) bool { return candidate == id }, at.Workspace)
-	if !complete {
-		return place{}, errors.Join(ErrUnavailable, errors.New("无法核对 Bot 话题标题"))
-	}
-	if !inLedger {
-		if _, ok := chats[id]; !ok {
-			return at, nil
+	chats, _ := localBotChatsForWorkspace(ctx, run, func(candidate string) bool { return candidate == id }, at.Workspace)
+	if match, found := chats[id]; found {
+		// 名册里找到会话即已确定归属；其它 Bot 读取失败不影响这条记录。
+		if match.name == "" {
+			return place{}, errors.Join(ErrUnavailable, errors.New("无法核对 Bot 话题标题"))
 		}
+		at.Title = match.title
+		if at.Title == nil {
+			empty := ""
+			at.Title = &empty
+		}
+		return at, nil
 	}
-	match := chats[id]
-	if match.name == "" {
+	// 编排账本记录为 Bot 会话，或 Orca 仍在显示 Bot 工作区名时，必须经名册核对，
+	// 不得把占位名当作真实标题放行；普通文件夹会话不受 Bot 名册读取失败影响。
+	placeholder := at.Workspace != "" && at.Title != nil && *at.Title == at.Workspace
+	if inLedger || placeholder {
 		return place{}, errors.Join(ErrUnavailable, errors.New("无法核对 Bot 话题标题"))
-	}
-	at.Title = match.title
-	if at.Title == nil {
-		empty := ""
-		at.Title = &empty
 	}
 	return at, nil
 }
