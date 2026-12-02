@@ -66,7 +66,9 @@ func (e *Engine) AttachBinding(ctx context.Context, p ConfirmedBinding) error {
 			status = "blocked"
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE events SET orca_id=?,orca_base=?,orca_origin=?,native_handle=?,sync_status=?,updated=?
-			WHERE id=? AND agent=? AND session_id=? AND revision=? AND title=? AND status='applied' AND sync_status='unbound'`,
+			WHERE id=? AND agent=? AND session_id=? AND revision=? AND title=? AND status='applied' AND sync_status='unbound'
+			AND NOT EXISTS (SELECT 1 FROM events newer WHERE newer.agent=events.agent AND newer.session_id=events.session_id
+				AND newer.rowid>events.rowid AND newer.status='applied')`,
 			p.OrcaID, p.OrcaTitle, p.Origin, p.NativeHandle, status, e.now().UnixMilli(),
 			p.ID, p.Agent, p.SessionID, p.Revision, p.NativeTitle)
 		if err != nil {

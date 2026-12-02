@@ -38,6 +38,7 @@ type place struct {
 	Kind      string  `json:"kind"`
 	HostID    string  `json:"hostId"`
 	Repo      string  `json:"repo"`
+	Workspace string  `json:"workspace"`
 	Title     *string `json:"title"`
 	PaneKey   string  `json:"paneKey"`
 	Handle    string  `json:"handle"`
@@ -112,7 +113,7 @@ func syncTitle(ctx context.Context, run runCLI, id, expected, title string, veri
 	if !validTitle(title) {
 		return fmt.Errorf("%w：新标题无效", ErrSkipped)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 11*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
 	before, err := observeForAgent(ctx, run, rawID, "")
 	if err != nil {

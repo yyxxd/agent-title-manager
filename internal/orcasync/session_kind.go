@@ -19,54 +19,52 @@ func botTitlePlace(ctx context.Context, run runCLI, at place) (place, error) {
 	}
 	// The orchestration ledger intentionally does not contain every handoff or
 	// newly-created Bot chat. The local Bot roster is the authoritative fallback.
-	inFolder := botFolder(ctx, id, at.Agent)
-	if !inFolder && !folderSession(ctx, id, at.Agent) {
+	isFolder, inLedger := folderBotState(ctx, id, at.Agent)
+	if !isFolder {
 		return at, nil
 	}
-	chats, complete := localBotChats(ctx, run, func(candidate string) bool { return candidate == id })
-	if !inFolder {
-		if !complete {
-			return at, nil
+	chats, _ := localBotChatsForWorkspace(ctx, run, func(candidate string) bool { return candidate == id }, at.Workspace)
+	if match, found := chats[id]; found {
+		// 名册里找到会话即已确定归属；其它 Bot 读取失败不影响这条记录。
+		if match.name == "" {
+			return place{}, errors.Join(ErrUnavailable, errors.New("无法核对 Bot 话题标题"))
 		}
-		if _, ok := chats[id]; !ok {
-			return at, nil
+		at.Title = match.title
+		if at.Title == nil {
+			empty := ""
+			at.Title = &empty
 		}
+		return at, nil
 	}
-	match := chats[id]
-	if !complete || match.name == "" {
+	// 编排账本记录为 Bot 会话，或 Orca 仍在显示 Bot 工作区名时，必须经名册核对，
+	// 不得把占位名当作真实标题放行；普通文件夹会话不受 Bot 名册读取失败影响。
+	placeholder := at.Workspace != "" && at.Title != nil && *at.Title == at.Workspace
+	if inLedger || placeholder {
 		return place{}, errors.Join(ErrUnavailable, errors.New("无法核对 Bot 话题标题"))
-	}
-	at.Title = match.title
-	if at.Title == nil {
-		empty := ""
-		at.Title = &empty
 	}
 	return at, nil
 }
 
-func botFolder(ctx context.Context, id, agent string) bool {
+func folderBotState(ctx context.Context, id, agent string) (isFolder, inLedger bool) {
 	ctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
 	defer cancel()
 	domain := orcaDatabase()
 	records, err := openOrcaDatabase(domain)
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer records.Close()
 	if !folderSessionWithDB(ctx, records, id, agent) {
-		return false
+		return false, false
 	}
-	return botOwnsConversation(ctx, domain, id)
-}
-
-func folderSession(ctx context.Context, id, agent string) bool {
-	domain := orcaDatabase()
-	records, err := openOrcaDatabase(domain)
+	bots, err := openOrcaDatabase(filepath.Join(filepath.Dir(domain), "orchestration.db"))
 	if err != nil {
-		return false
+		return true, false
 	}
-	defer records.Close()
-	return folderSessionWithDB(ctx, records, id, agent)
+	defer bots.Close()
+	var owned bool
+	err = bots.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bot_conversation_acts_for WHERE session_id=? OR session_id=?)`, id, idPrefix+id).Scan(&owned)
+	return true, err == nil && owned
 }
 
 func folderSessionWithDB(ctx context.Context, records *sql.DB, id, agent string) bool {

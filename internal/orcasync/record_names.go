@@ -62,6 +62,10 @@ type botChat struct {
 }
 
 func localBotChats(ctx context.Context, run runCLI, allowed func(string) bool) (map[string]botChat, bool) {
+	return localBotChatsForWorkspace(ctx, run, allowed, "")
+}
+
+func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(string) bool, workspace string) (map[string]botChat, bool) {
 	var roster struct {
 		Bots []struct {
 			ID, Name string
@@ -74,7 +78,19 @@ func localBotChats(ctx context.Context, run runCLI, allowed func(string) bool) (
 	var workers sync.WaitGroup
 	chats := make(map[string]botChat)
 	complete := true
-	for _, bot := range roster.Bots {
+	selected := roster.Bots
+	if workspace != "" {
+		var matches []struct{ ID, Name string }
+		for _, bot := range roster.Bots {
+			if bot.Name == workspace {
+				matches = append(matches, bot)
+			}
+		}
+		if len(matches) == 1 && sessionID.MatchString(matches[0].ID) && validRecordName(matches[0].Name) {
+			selected = matches
+		}
+	}
+	for _, bot := range selected {
 		if !sessionID.MatchString(bot.ID) || !validRecordName(bot.Name) {
 			namesMu.Lock()
 			complete = false
@@ -110,6 +126,29 @@ func localBotChats(ctx context.Context, run runCLI, allowed func(string) bool) (
 		})
 	}
 	workers.Wait()
+	if workspace != "" && len(chats) == 0 && len(selected) == 1 && len(roster.Bots) > 1 {
+		for _, bot := range roster.Bots {
+			if bot.ID == selected[0].ID || !sessionID.MatchString(bot.ID) || !validRecordName(bot.Name) {
+				continue
+			}
+			var history struct {
+				Chats []struct {
+					ID    string
+					Title *string
+				}
+			}
+			if call(ctx, run, &history, "bot", "chats", "--bot", bot.ID, "--all") != nil {
+				complete = false
+				continue
+			}
+			for _, chat := range history.Chats {
+				id := strings.TrimPrefix(chat.ID, idPrefix)
+				if allowed(id) {
+					chats[id] = botChat{name: bot.Name, title: chat.Title}
+				}
+			}
+		}
+	}
 	return chats, complete
 }
 

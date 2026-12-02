@@ -142,7 +142,21 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 		if err != nil {
 			return accepted{}, err
 		}
-		return accepted{Accepted: true}, e.insertSubmission(ctx, tx, p, observed, payload)
+		if err := e.insertSubmission(ctx, tx, p, observed, payload); err != nil {
+			return accepted{}, err
+		}
+		if !p.NativeOnly && !observed.manual && p.OrcaID != "" && p.OrcaTitle != nil && validOrigin(p.OrcaOrigin) && p.OrcaNativeHandle != "" && observed.title != "" && observed.title == p.CurrentTitle {
+			status := syncPolicy(p.OrcaID, p.OrcaTitle, p.OrcaOrigin, observed.orcaManaged, observed.title)
+			_, err = tx.ExecContext(ctx, `UPDATE events SET orca_id=?,orca_base=?,orca_origin=?,native_handle=?,sync_status=?,updated=?
+				WHERE agent=? AND session_id=? AND title=? AND status='applied' AND sync_status='unbound' AND review_only=0
+				AND NOT EXISTS (SELECT 1 FROM events newer WHERE newer.agent=events.agent AND newer.session_id=events.session_id AND newer.rowid>events.rowid AND (newer.status='applied' OR newer.sync_status IN ('pending','writing','synced','unchanged','protected','blocked')))
+				AND rowid=(SELECT rowid FROM events latest WHERE latest.agent=? AND latest.session_id=? AND latest.title=? AND latest.status='applied' AND latest.sync_status='unbound' AND latest.review_only=0 ORDER BY latest.rowid DESC LIMIT 1)`,
+				p.OrcaID, *p.OrcaTitle, p.OrcaOrigin, p.OrcaNativeHandle, status, e.now().UnixMilli(), p.Agent, p.SessionID, observed.title, p.Agent, p.SessionID, observed.title)
+			if err != nil {
+				return accepted{}, err
+			}
+		}
+		return accepted{Accepted: true}, nil
 	})
 	if err == nil {
 		status := InboxApplied

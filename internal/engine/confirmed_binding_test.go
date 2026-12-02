@@ -62,3 +62,52 @@ func TestConfirmedBindingAttachesToExistingNativeRenameOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestSubmissionAttachesPriorUnboundTitle(t *testing.T) {
+	for _, tc := range []struct {
+		name, origin, orcaTitle, wantStatus string
+		manual                              bool
+		wantWrite                           int64
+	}{
+		{"kept_backfill", "auto", "", "synced", false, 1},
+		{"unknown_origin_protected", "unknown", "Orca 上的现有标题", "protected", false, 0},
+		{"manual_session_blocked", "auto", "", "unbound", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes atomic.Int64
+			e := engineAt(t, t.TempDir(), func(ctx context.Context, id, expected, next string) error { writes.Add(1); return nil })
+			httpProvider(t, e, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(usageReply)) })
+			p := event("first", "")
+			call[accepted](t, e, "event.submit", p)
+			eventually(t, func() bool { return latest(t, e).Status == "candidate" })
+			c := call[claimResponse](t, e, "title.claim", claimRequest{p.Agent, p.SessionID, "", p.Revision}).Candidate
+			if c == nil {
+				t.Fatal("candidate missing")
+			}
+			if _, _, ok := UnboundAckRevisions(call[accepted](t, e, "title.ack", ackRequest{p.Agent, p.SessionID, c.ID, c.Title})); !ok {
+				t.Fatal("expected unbound")
+			}
+			if tc.manual {
+				if _, err := e.db.Exec("UPDATE sessions SET manual=1 WHERE agent=? AND session_id=?", p.Agent, p.SessionID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			next := p
+			next.Revision, next.CurrentTitle = "newer", c.Title
+			next.OrcaID, next.OrcaTitle, next.OrcaOrigin, next.OrcaNativeHandle = "chat", ptrString(tc.orcaTitle), tc.origin, "native"
+			call[accepted](t, e, "event.submit", next)
+			eventually(t, func() bool {
+				var status string
+				if err := e.db.QueryRow("SELECT sync_status FROM events WHERE id=?", c.ID).Scan(&status); err != nil {
+					return false
+				}
+				return status == tc.wantStatus
+			})
+			if writes.Load() != tc.wantWrite {
+				t.Fatalf("writes=%d want %d", writes.Load(), tc.wantWrite)
+			}
+		})
+	}
+}
+
+func ptrString(s string) *string { return &s }
