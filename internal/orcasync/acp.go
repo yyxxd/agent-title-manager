@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"os/exec"
@@ -21,6 +22,8 @@ var acpObserver string
 
 //go:embed acp-rpc.mjs
 var acpRPC string
+
+const acpBindingTimeout = 15 * time.Second
 
 type NodeCommand func(context.Context, ...string) (*exec.Cmd, error)
 type Handler func(context.Context, string, json.RawMessage) (any, error)
@@ -101,12 +104,17 @@ func (i *Integration) handleACP(ctx context.Context, id, method string, fields m
 		json.Unmarshal(fields["sessionId"], &session) != nil || !nativeID.MatchString(session) || !i.Active(ctx, agent) {
 		return nil, ErrSkipped
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, acpBindingTimeout)
 	defer cancel()
 	switch method {
 	case "event.submit":
 		bound, ok := i.resolve(ctx, agent, session, session, id, "chat", []time.Duration{0})
 		if !ok {
+			reason := "orca_binding_unavailable"
+			if ctx.Err() != nil {
+				reason = "orca_binding_timeout"
+			}
+			log.Printf("ACP 绑定解析失败: %s", reason)
 			return map[string]bool{"accepted": false}, nil
 		}
 		if bound.Origin == titleManual {

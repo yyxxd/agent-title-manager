@@ -31,14 +31,15 @@ export function Records({
   const counts = records.data?.counts ?? recordCounts(items);
   const hasFilters = records.filter !== 'all' || records.agent !== '' || records.query.trim() !== '';
 
-  function sync(id: string, verb: 'adopt' | 'retry') {
+  function sync(id: string, verb: 'adopt' | 'retry' | 'bind') {
     void action.run(async () => {
       const result = await rpc<{ accepted: boolean }>(`sync.${verb}`, { id });
       if (!result.accepted) throw new Error('记录状态已更新，请刷新后查看。');
       setConfirmItem(null);
       records.refresh();
       onChanged();
-      return verb === 'adopt' ? '已采用新标题并同步至 Orca' : '已重新同步至 Orca';
+      if (verb === 'adopt') return '已采用新标题并同步至 Orca';
+      return verb === 'bind' ? '已重新解析绑定并同步至 Orca' : '已重新同步至 Orca';
     }, { success: 'toast', failure: confirmItem ? 'inline' : 'toast' });
   }
 
@@ -119,6 +120,7 @@ export function Records({
                   busy={action.busy}
                   onToggleExpand={() => setExpandedId((cur) => (cur === rowKey ? null : rowKey))}
                   onRetrySync={(retryId) => sync(retryId, 'retry')}
+                  onRebind={(id) => sync(id, 'bind')}
                   onRequestAdopt={(target) => {
                     action.reset();
                     setConfirmItem(target);

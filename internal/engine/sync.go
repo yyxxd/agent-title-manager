@@ -40,6 +40,18 @@ const recordRetryable = `(e.sync_status='failed' AND ` + currentSyncSession + ` 
 	AND later.orca_id=e.orca_id AND later.title=e.title AND (later.created,later.rowid)>(e.created,e.rowid)
 	AND later.sync_status IN ('pending','writing','failed','synced','unchanged','protected','blocked')))`
 
+// An applied record without a binding stays eligible until a newer sync or
+// applied event supersedes it; the session must still carry the same title.
+const recordRebindable = `(e.status='applied' AND e.sync_status='unbound' AND e.review_only=0 AND e.title<>''
+	AND EXISTS(SELECT 1 FROM sessions current_session WHERE current_session.agent=e.agent
+		AND current_session.session_id=e.session_id AND current_session.manual=0 AND current_session.title=e.title)
+	AND NOT EXISTS(SELECT 1 FROM events later WHERE later.agent=e.agent AND later.session_id=e.session_id
+		AND (later.created,later.rowid)>(e.created,e.rowid)
+		AND (later.sync_status IN ('pending','writing','failed','synced','unchanged','protected','blocked')
+			OR later.status='applied')))`
+
+const syncCallTimeout = 20 * time.Second
+
 func syncPolicy(id string, expected *string, origin, managed, title string) string {
 	switch {
 	case id == "" || expected == nil:
@@ -90,7 +102,7 @@ func (e *Engine) processSync() (bool, error) {
 		return false, err
 	}
 	runSync := func(parent context.Context) error {
-		ctx, cancel := context.WithTimeout(parent, 12*time.Second)
+		ctx, cancel := context.WithTimeout(parent, syncCallTimeout)
 		defer cancel()
 		ctx = context.WithValue(ctx, syncTargetKey{}, SyncTarget{job.agent, job.sessionID, job.nativeHandle, job.title})
 		return e.syncer(ctx, job.orcaID, job.expected, job.title)

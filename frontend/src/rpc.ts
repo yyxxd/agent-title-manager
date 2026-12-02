@@ -132,6 +132,7 @@ export type RecordItem = {
   reason?: string;
   orcaTitleOrigin?: string;
   canAdopt?: boolean;
+  canRebind?: boolean;
   id: string;
   agent: string;
   sessionId: string;

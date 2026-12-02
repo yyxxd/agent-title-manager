@@ -62,6 +62,7 @@ type record struct {
 	SyncError      string          `json:"syncError,omitempty"`
 	OrcaOrigin     string          `json:"orcaTitleOrigin,omitempty"`
 	CanAdopt       bool            `json:"canAdopt"`
+	CanRebind      bool            `json:"canRebind,omitempty"`
 	UpdatedAt      string          `json:"updatedAt"`
 	Attempts       []attemptRecord `json:"attempts"`
 	Failure        *failureReason  `json:"failure,omitempty"`
@@ -194,7 +195,7 @@ func (e *Engine) records(ctx context.Context, p listRequest, markRead bool) (rec
 
 func listRecords(ctx context.Context, tx *sql.Tx, local *time.Location, where string, args []any) ([]record, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id,agent,session_id,revision,title,base,status,sync_status,sync_error,updated,
-		failure_code,failure_length,failure_limit,decision_reason,rowid,orca_origin,`+recordAdoptable+`
+		failure_code,failure_length,failure_limit,decision_reason,rowid,orca_origin,`+recordAdoptable+`,`+recordRebindable+`
 		FROM events e`+where+` ORDER BY updated DESC,rowid DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -203,7 +204,7 @@ func listRecords(ctx context.Context, tx *sql.Tx, local *time.Location, where st
 	items := []record{}
 	for rows.Next() {
 		var item record
-		if err := scanRecord(rows, &item, local); err != nil {
+		if err := scanRecord(rows, &item, local, &item.CanRebind); err != nil {
 			return nil, err
 		}
 		items = append(items, item)

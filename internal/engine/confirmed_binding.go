@@ -38,15 +38,55 @@ func UnboundAckRevisions(result any) (event, session string, ok bool) {
 	return ack.EventRevision, ack.SessionRevision, true
 }
 
+const attachBindingGuard = `e.revision=? AND e.title=? AND e.status='applied' AND e.sync_status='unbound'
+	AND NOT EXISTS (SELECT 1 FROM events newer WHERE newer.agent=e.agent AND newer.session_id=e.session_id
+		AND newer.rowid>e.rowid AND newer.status='applied')`
+
+const unboundRetryGuard = `e.revision=? AND e.title=? AND ` + recordRebindable
+
+// UnboundRetryTarget 返回仍可安全补绑的已应用记录及其会话状态。
+type UnboundRetryTarget struct {
+	ID, Agent, SessionID, Revision, Title, NativeHandle, SessionRevision, OrcaID string
+	ProtectionEpoch                                                              int64
+}
+
+func (e *Engine) UnboundRetryTarget(ctx context.Context, id string) (UnboundRetryTarget, error) {
+	if id == "" || !validString(id, 128) {
+		return UnboundRetryTarget{}, errors.New("记录 ID 无效")
+	}
+	var target UnboundRetryTarget
+	err := e.db.QueryRowContext(ctx, `SELECT e.id,e.agent,e.session_id,e.revision,e.title,e.native_handle,
+		s.revision,s.orca_id,s.protection_epoch FROM events e JOIN sessions s USING(agent,session_id)
+		WHERE e.id=? AND `+recordRebindable, id).
+		Scan(&target.ID, &target.Agent, &target.SessionID, &target.Revision, &target.Title, &target.NativeHandle,
+			&target.SessionRevision, &target.OrcaID, &target.ProtectionEpoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return UnboundRetryTarget{}, errors.New("记录状态已更新，请刷新后查看")
+	}
+	return target, err
+}
+
 // AttachBinding 补充已确认的同一条记录，不重新提交原生事件或创建命名任务。
 func (e *Engine) AttachBinding(ctx context.Context, p ConfirmedBinding) error {
+	_, _, err := e.attachBinding(ctx, p, attachBindingGuard)
+	return err
+}
+
+// RetryUnbound 在手动补同步时写入重新解析的绑定，返回最终同步状态。
+func (e *Engine) RetryUnbound(ctx context.Context, p ConfirmedBinding) (string, error) {
+	status, _, err := e.attachBinding(ctx, p, unboundRetryGuard)
+	return status, err
+}
+
+func (e *Engine) attachBinding(ctx context.Context, p ConfirmedBinding, guard string) (string, bool, error) {
 	if !validKey(p.Agent, p.SessionID) || p.OrcaID == "" || !validString(p.OrcaID, 256) ||
 		!validString(p.OrcaTitle, 2048) || !validString(p.NativeHandle, 4096) || !validOrigin(p.Origin) {
-		return errors.New("Orca 绑定无效")
+		return "", false, errors.New("Orca 绑定无效")
 	}
 	if p.SessionRevision == "" {
 		p.SessionRevision = p.Revision
 	}
+	status := ""
 	changed, err := transact(ctx, e.db, func(tx *sql.Tx) (bool, error) {
 		s, err := loadSession(ctx, tx, p.Agent, p.SessionID)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && (s.revision != p.SessionRevision || s.title != p.NativeTitle || s.manual) {
@@ -61,14 +101,12 @@ func (e *Engine) AttachBinding(ctx context.Context, p ConfirmedBinding) error {
 		if s.orcaID != p.OrcaID {
 			s.orcaManaged = ""
 		}
-		status := syncPolicy(p.OrcaID, &p.OrcaTitle, p.Origin, s.orcaManaged, p.NativeTitle)
+		status = syncPolicy(p.OrcaID, &p.OrcaTitle, p.Origin, s.orcaManaged, p.NativeTitle)
 		if p.ReadbackOnly && p.OrcaTitle != p.NativeTitle {
 			status = "blocked"
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE events SET orca_id=?,orca_base=?,orca_origin=?,native_handle=?,sync_status=?,updated=?
-			WHERE id=? AND agent=? AND session_id=? AND revision=? AND title=? AND status='applied' AND sync_status='unbound'
-			AND NOT EXISTS (SELECT 1 FROM events newer WHERE newer.agent=events.agent AND newer.session_id=events.session_id
-				AND newer.rowid>events.rowid AND newer.status='applied')`,
+		result, err := tx.ExecContext(ctx, `UPDATE events AS e SET orca_id=?,orca_base=?,orca_origin=?,native_handle=?,sync_status=?,updated=?
+			WHERE e.id=? AND e.agent=? AND e.session_id=? AND `+guard,
 			p.OrcaID, p.OrcaTitle, p.Origin, p.NativeHandle, status, e.now().UnixMilli(),
 			p.ID, p.Agent, p.SessionID, p.Revision, p.NativeTitle)
 		if err != nil {
@@ -87,5 +125,5 @@ func (e *Engine) AttachBinding(ctx context.Context, p ConfirmedBinding) error {
 		signal(e.syncWake)
 		e.notifyChange("binding.attached")
 	}
-	return err
+	return status, changed, err
 }

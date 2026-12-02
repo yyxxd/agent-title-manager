@@ -114,7 +114,7 @@ func groupedPage(ctx context.Context, tx *sql.Tx, local *time.Location, cte stri
 	SELECT e.id,g.agent,g.session_id,e.revision,s.title,e.base,e.status,
 			coalesce(f.sync_status,CASE WHEN e.sync_status='failed' THEN '' ELSE e.sync_status END),
 			coalesce(f.sync_error,CASE WHEN e.sync_status='failed' THEN '' ELSE e.sync_error END),e.updated,
-			e.failure_code,e.failure_length,e.failure_limit,e.decision_reason,g.first_row,e.orca_origin,`+recordAdoptable+`,
+			e.failure_code,e.failure_length,e.failure_limit,e.decision_reason,g.first_row,e.orca_origin,`+recordAdoptable+`,`+recordRebindable+`,
 			s.orca_id,s.protection_reason,s.session_kind,g.checked,`+order+`,g.sync_failed,
 			CASE WHEN e.status='needs_review' THEN e.title ELSE '' END,coalesce(f.id,''),
 			totals.total,totals.unread,totals.attention,totals.failed,totals.sync_failed,totals.protected
@@ -133,7 +133,7 @@ func groupedPage(ctx context.Context, tx *sql.Tx, local *time.Location, cte stri
 		var protection string
 		var canRetry bool
 		var checked, sortTime int64
-		if err := scanRecord(rows, &item, local, &item.orcaID, &protection, &item.Kind, &checked, &sortTime, &canRetry, &item.SuggestedTitle, &item.SyncRetryID, &counts.Total, &counts.Unread, &counts.Attention, &counts.Failed, &counts.SyncFailed, &counts.Protected); err != nil {
+		if err := scanRecord(rows, &item, local, &item.CanRebind, &item.orcaID, &protection, &item.Kind, &checked, &sortTime, &canRetry, &item.SuggestedTitle, &item.SyncRetryID, &counts.Total, &counts.Unread, &counts.Attention, &counts.Failed, &counts.SyncFailed, &counts.Protected); err != nil {
 			return nil, recordCounts{}, err
 		}
 		first = false
