@@ -23,6 +23,7 @@ type Progress = { done: boolean; downloaded: number; total: number };
 const listeners = new Set<() => void>();
 let state: UpdateState | undefined;
 let progress: Progress | undefined;
+let updateFetchSeq = 0;
 
 function emit() {
   for (const listener of listeners) listener();
@@ -34,6 +35,7 @@ function subscribe(listener: () => void) {
   };
 }
 function setState(next: UpdateState) {
+  ++updateFetchSeq;
   state = next;
   pageCache.set(CACHE_KEYS.update, next);
   emit();
@@ -69,6 +71,7 @@ function rememberDismissedVersion(version: string) {
 }
 
 function fetchUpdateState(options: { signal?: AbortSignal; force?: boolean } = {}) {
+  const seq = ++updateFetchSeq;
   return pageCache
     .fetch(
       CACHE_KEYS.update,
@@ -76,7 +79,7 @@ function fetchUpdateState(options: { signal?: AbortSignal; force?: boolean } = {
       { signal: options.signal, staleTimeMs: STALE_TIME.update, force: options.force },
     )
     .then((next) => {
-      if (options.signal?.aborted) return;
+      if (options.signal?.aborted || seq !== updateFetchSeq) return;
       setState(next);
       if (next.notice) {
         if (next.notice.ok) toast.success(next.notice.message);
