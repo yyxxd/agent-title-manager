@@ -1,3 +1,4 @@
+import { formatReasoningValue } from '../apiReasoning';
 import { canAdoptTitle, formatTime, num, type Attempt, type RecordItem } from '../rpc';
 
 export type RecordFilter = 'all' | 'changes' | 'attention' | 'locked';
@@ -175,6 +176,59 @@ export function attemptTierNote(attempt: Attempt): string | undefined {
   if (hasActual) {
     return `档位 ${act}`;
   }
+  return undefined;
+}
+
+export type AttemptEffortInfo = {
+  label: string;
+  fallbackReason?: string;
+  isFallback: boolean;
+};
+
+export function attemptEffortInfo(attempt: Attempt): AttemptEffortInfo | undefined {
+  const req = attempt.requestedEffort?.trim() ?? '';
+  const act = attempt.actualEffort?.trim() ?? '';
+  const source = attempt.effortSource ?? null;
+
+  if (attempt.requestedEffort == null && attempt.actualEffort == null && source == null) {
+    return undefined;
+  }
+
+  if (source === 'fallback') {
+    return {
+      label: req ? `思考强度 ${formatReasoningValue(req)} → 默认` : '思考强度 已降级为默认',
+      fallbackReason: attempt.effortFallbackReason?.trim() || '服务不支持所选思考强度，已改用默认值重试',
+      isFallback: true,
+    };
+  }
+
+  if (act) {
+    const actualLabel = formatReasoningValue(act);
+    if (req && req !== act) {
+      return {
+        label: `思考强度 ${formatReasoningValue(req)} → ${actualLabel}`,
+        isFallback: false,
+      };
+    }
+    return {
+      label: `思考强度 ${actualLabel}`,
+      isFallback: false,
+    };
+  }
+
+  if (req) {
+    if (source === 'default') {
+      return {
+        label: `思考强度 ${formatReasoningValue(req)} → 默认`,
+        isFallback: false,
+      };
+    }
+    return {
+      label: `思考强度 ${formatReasoningValue(req)}`,
+      isFallback: false,
+    };
+  }
+
   return undefined;
 }
 

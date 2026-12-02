@@ -4,6 +4,7 @@ import { providerName, type RecordItem } from '../rpc';
 import { toast } from '../toast';
 import { copyTextToClipboard } from '../ui';
 import {
+  attemptEffortInfo,
   attemptStatusLabel,
   attemptTierNote,
   decisionText,
@@ -126,6 +127,7 @@ export function RecordDetail({ id, item }: { id: string; item: RecordItem }) {
             {attempts.map((attempt, index) => {
               const modelLabel = attempt.actualModel || attempt.model || '未知模型';
               const tierNote = attemptTierNote(attempt);
+              const effortInfo = attemptEffortInfo(attempt);
               const reqDiff =
                 attempt.provider === 'claude' &&
                 attempt.actualModel &&
@@ -139,6 +141,14 @@ export function RecordDetail({ id, item }: { id: string; item: RecordItem }) {
                     <code className="mono record-attempt-model-id">{modelLabel}</code>
                     {reqDiff && <span className="record-attempt-note">请求 {attempt.model}</span>}
                     {tierNote && <span className="record-attempt-note">{tierNote}</span>}
+                    {effortInfo && (
+                      <span className={`record-attempt-note ${effortInfo.isFallback ? 'is-warn' : ''}`}>
+                        {effortInfo.label}
+                      </span>
+                    )}
+                    {effortInfo?.fallbackReason && (
+                      <span className="record-attempt-fallback">{effortInfo.fallbackReason}</span>
+                    )}
                   </div>
                   <span
                     className={`record-attempt-status ${
