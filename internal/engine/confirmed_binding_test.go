@@ -65,13 +65,13 @@ func TestConfirmedBindingAttachesToExistingNativeRenameOnce(t *testing.T) {
 
 func TestSubmissionAttachesPriorUnboundTitle(t *testing.T) {
 	for _, tc := range []struct {
-		name, origin string
-		manual       bool
-		wantWrite    int64
+		name, origin, orcaTitle, wantStatus string
+		manual                              bool
+		wantWrite                           int64
 	}{
-		{"kept_backfill", "auto", false, 1},
-		{"unknown_origin_protected", "unknown", false, 0},
-		{"manual_session_blocked", "auto", true, 0},
+		{"kept_backfill", "auto", "", "synced", false, 1},
+		{"unknown_origin_protected", "unknown", "Orca 上的现有标题", "protected", false, 0},
+		{"manual_session_blocked", "auto", "", "unbound", true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var writes atomic.Int64
@@ -94,9 +94,15 @@ func TestSubmissionAttachesPriorUnboundTitle(t *testing.T) {
 			}
 			next := p
 			next.Revision, next.CurrentTitle = "newer", c.Title
-			next.OrcaID, next.OrcaTitle, next.OrcaOrigin, next.OrcaNativeHandle = "chat", ptrString(""), tc.origin, "native"
+			next.OrcaID, next.OrcaTitle, next.OrcaOrigin, next.OrcaNativeHandle = "chat", ptrString(tc.orcaTitle), tc.origin, "native"
 			call[accepted](t, e, "event.submit", next)
-			eventually(t, func() bool { return writes.Load() >= tc.wantWrite })
+			eventually(t, func() bool {
+				var status string
+				if err := e.db.QueryRow("SELECT sync_status FROM events WHERE id=?", c.ID).Scan(&status); err != nil {
+					return false
+				}
+				return status == tc.wantStatus
+			})
 			if writes.Load() != tc.wantWrite {
 				t.Fatalf("writes=%d want %d", writes.Load(), tc.wantWrite)
 			}
