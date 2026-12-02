@@ -132,13 +132,14 @@ export async function handleAntigravity(mode, input, rpc, runBackground = backgr
     const ready = await waitSnapshot(identify(input), input);
     if (!ready) diagnostic("snapshot.stop.unavailable");
     else {
-      const leased = Boolean(process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) &&
-        acquireLease(ready.identified.appDataDir, ready.identified.sessionId, ready.state.revision);
+      const leaseRequired = Boolean(process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN);
+      const lease = leaseRequired && acquireLease(ready.identified.appDataDir, ready.identified.sessionId, ready.state.revision);
+      if (leaseRequired && !lease) return { decision: "" };
       try {
         await processTurn(input, ready.identified, hookSnapshot(ready.identified, ready.state), rpc,
           mode === "--apply-worker" ? { waitCandidate: waitWorkerCandidate } : {});
       } finally {
-        if (leased) releaseLease(ready.identified.appDataDir, ready.identified.sessionId);
+        if (lease) releaseLease(ready.identified.appDataDir, ready.identified.sessionId, lease);
       }
     }
     return { decision: "" };
