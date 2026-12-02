@@ -32,6 +32,8 @@ type Backend struct {
 	RecordNameCache      *orcasync.RecordNameCache
 	OnChange             func(func(engine.ChangeEvent)) func()
 	AttachBinding        func(context.Context, engine.ConfirmedBinding) error
+	UnboundRetryTarget   func(context.Context, string) (engine.UnboundRetryTarget, error)
+	RetryUnbound         func(context.Context, engine.ConfirmedBinding) (string, error)
 	Observe              func(context.Context)
 	Close                func() error
 	InboxEnqueue         func(context.Context, string, string, string, any) (engine.InboxEntry, bool, error)
@@ -247,6 +249,8 @@ func (s *Service) Call(ctx context.Context, method string, body string) (any, er
 		return s.publicSettings(ctx, method, json.RawMessage(body))
 	case method == "records.unlock":
 		return s.unlockRecord(ctx, json.RawMessage(body))
+	case method == "sync.bind":
+		return s.rebindSync(ctx, json.RawMessage(body))
 	case method == "records.list" || method == "records.open" || method == "records.counts" || method == "records.markRead":
 		value, err := s.backend.Engine(ctx, method, json.RawMessage(body))
 		if err == nil && s.backend.RecordNameCache != nil && (method == "records.list" || method == "records.open") {

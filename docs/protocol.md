@@ -215,6 +215,8 @@ Anthropic 输入计入已报告的缓存创建和读取 Token，缓存列记录�
 
 `sync.retry {"id":"candidate-id"}` 仅将仍匹配当前原生标题和绑定的失败记录重新排队。`sync.adopt {"id":"candidate-id"}` 是用户明确选择“采用 Agent 标题”，只处理仍匹配当前原生标题和绑定的 `protected` 记录。两者均返回 `{"accepted":true}` 表示已排队，`false` 表示当前状态不可排队。两个动作均无模型调用。
 
+`sync.bind {"id":"record-id"}` 为 `canRebind` 的已应用未绑定记录现场重新解析 Orca 绑定，解析失败返回明确错误且记录不变；解析成功后仍按 `syncPolicy` 校验，受保护标题不会被覆盖。该动作无模型调用。
+
 宿主的 `syncer(ctx, rawOrcaSessionId, expectedTitle, newTitle)` 使用 `engine.SyncTargetFromContext(ctx)` 获取原生 Agent、会话 ID、可信原生 handle 和应读到的原生标题。在实际写入前重新核对原生会话与标题，再比较现场 Orca 原标题、写入和读回。原生或 Orca 证据不足时不写。重启和重试都复用同一检查。Orca 已等于目标且原生标题仍符合预期时可视作成功。
 
 实时原生标题变化返回 `engine.ErrSyncStale`，现场安全跳过返回 `engine.ErrSyncSkipped`。这两类为终态。暂未拿到原生读回证据、写入失败或写后未获确认返回普通错误，记录为 `failed` 并允许重试。

@@ -19,6 +19,7 @@ export function RecordRow({
   busy,
   onToggleExpand,
   onRetrySync,
+  onRebind,
   onRequestAdopt,
   onUnlock,
 }: {
@@ -29,6 +30,7 @@ export function RecordRow({
   busy: boolean;
   onToggleExpand: () => void;
   onRetrySync: (retryId: string) => void;
+  onRebind: (id: string) => void;
   onRequestAdopt: (item: RecordItem) => void;
   onUnlock: (id: string) => void;
 }) {
@@ -41,8 +43,9 @@ export function RecordRow({
   const detailsId = `record-detail-${rowKey}`;
 
   const showRetry = item.syncStatus === 'failed' && (item.canRetry ?? true);
-  const showAdopt = !showRetry && canAdoptTitle(item);
-  const showUnlock = !showRetry && !showAdopt && (item.locked || item.protected);
+  const showRebind = !showRetry && item.canRebind === true;
+  const showAdopt = !showRetry && !showRebind && canAdoptTitle(item);
+  const showUnlock = !showRetry && !showRebind && !showAdopt && (item.locked || item.protected);
 
   function handleMainClick(event: React.MouseEvent<HTMLDivElement>) {
     const target = event.target as HTMLElement | null;
@@ -111,6 +114,17 @@ export function RecordRow({
               onClick={() => onRetrySync(item.syncRetryId || item.id)}
             >
               重试同步
+            </button>
+          )}
+
+          {showRebind && (
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={busy}
+              onClick={() => onRebind(item.syncRebindId || item.id)}
+            >
+              补同步
             </button>
           )}
 
