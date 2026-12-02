@@ -5,6 +5,8 @@ import {
   resolveApiEffort,
   useApiReasoning,
 } from './apiReasoning';
+import { endpointsKey, STALE_TIME } from './lib/cacheKeys';
+import { useCachedQuery } from './lib/useCachedQuery';
 import { ModelCombobox } from './ModelCombobox';
 import { ReasoningSelect } from './ReasoningSelect';
 import {
@@ -16,7 +18,7 @@ import {
   type Settings,
 } from './rpc';
 import { toast } from './toast';
-import { StatusNotice, useAction, useLoad } from './ui';
+import { StatusNotice, useAction } from './ui';
 
 const protocols: { value: ApiProtocol; label: string }[] = [
   { value: 'responses', label: 'OpenAI Responses' },
@@ -67,16 +69,15 @@ export function ModelApiFields({
   const hasAddress = !!apiBaseUrl.trim();
   const targetKey = JSON.stringify([apiProtocol, apiBaseUrl]);
 
-  const listing = useLoad(
-    () => (hasAddress ? rpc<ApiEndpoints>('providers.endpoints', target) : Promise.resolve(undefined)),
-    targetKey,
+  const listing = useCachedQuery(
+    hasAddress ? endpointsKey(apiProtocol, apiBaseUrl) : null,
+    (signal) => rpc<ApiEndpoints>('providers.endpoints', target, { signal }),
+    { staleTimeMs: STALE_TIME.endpoints },
   );
-  const generation = useLoad(
-    () =>
-      hasAddress && apiModel
-        ? rpc<ApiEndpoints>('providers.endpoints', { ...target, apiModel })
-        : Promise.resolve(undefined),
-    JSON.stringify([targetKey, apiModel]),
+  const generation = useCachedQuery(
+    hasAddress && apiModel ? endpointsKey(apiProtocol, apiBaseUrl, apiModel) : null,
+    (signal) => rpc<ApiEndpoints>('providers.endpoints', { ...target, apiModel }, { signal }),
+    { staleTimeMs: STALE_TIME.endpoints },
   );
 
   const [models, setModels] = useState<ApiModel[]>();

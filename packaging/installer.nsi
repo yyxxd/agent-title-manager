@@ -79,8 +79,21 @@ runtimeFound:
   ; SHCNE_UPDATEITEM / SHCNF_PATHW: refresh only the replaced EXE and Start menu shortcut.
   System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x5, w "$INSTDIR\AgentTitleManager.exe", p 0)'
   System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x5, w "$SMPROGRAMS\Agent Title Manager.lnk", p 0)'
+  ; 覆盖升级不会重建 Shell 图标缓存，先让 Explorer 重算当前用户的图标缓存，
+  ; 再广播 SHCNE_ASSOCCHANGED / SHCNF_IDLIST 强制所有 Shell 视图重新读取图标。
+  Call RefreshShellIconCache
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 done:
 SectionEnd
+
+; ie4uinit.exe -show 重建当前用户的图标缓存；文件缺失或调用失败都不影响安装结果。
+Function RefreshShellIconCache
+  ClearErrors
+  IfFileExists "$SYSDIR\ie4uinit.exe" 0 done
+  ExecWait '"$SYSDIR\ie4uinit.exe" -show'
+done:
+  ClearErrors
+FunctionEnd
 
 Function RequireClosedForUpgrade
   IfFileExists "$INSTDIR\AgentTitleManager.exe" 0 ready

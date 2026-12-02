@@ -1,9 +1,12 @@
 import { Check } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { CACHE_KEYS, STALE_TIME } from './lib/cacheKeys';
+import { pageCache } from './lib/pageCache';
+import { useCachedQuery } from './lib/useCachedQuery';
 import { ModelApiFields, type ApiTestFallbackNotice } from './ModelApiFields';
 import { NativeModelFields, SourceCard } from './NativeModelFields';
 import { rpc, type ProviderTestResult, type Settings } from './rpc';
-import { InlineActionError, StatusNotice, useAction, useLoad } from './ui';
+import { InlineActionError, StatusNotice, useAction } from './ui';
 import { nativeChoice, useSubscriptionDraft } from './useSubscription';
 
 const titleLengthOptions = [
@@ -15,10 +18,14 @@ export function Models({
   onSaved,
   onDirtyChange,
 }: {
-  onSaved: () => void;
+  onSaved: (persisted: Settings) => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
-  const { value, error, loading } = useLoad(() => rpc<Settings>('settings.get'), 'settings');
+  const { value, error, loading } = useCachedQuery(
+    CACHE_KEYS.settings,
+    (signal) => rpc<Settings>('settings.get', {}, { signal }),
+    { staleTimeMs: STALE_TIME.settings },
+  );
 
   useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
 
@@ -58,7 +65,7 @@ function ModelForm({
   onDirtyChange,
 }: {
   initial: Settings;
-  onSaved: () => void;
+  onSaved: (persisted: Settings) => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
   const [settings, setSettings] = useState<Settings>(() => normalizeSettings(initial));
@@ -138,7 +145,7 @@ function ModelForm({
         setSaved(persisted);
         setDraftKey({ address: persisted.apiBaseUrl, value: '' });
         if (removeKey) setRemoveKey(false);
-        onSaved();
+        onSaved(persisted);
         return '模型配置已保存并生效';
       } catch (error) {
         setSettings((draft) => ({
@@ -175,11 +182,16 @@ function ModelForm({
         provider === 'api'
           ? { apiProtocol, apiBaseUrl, apiModel, apiEffort, apiKey }
           : { codexModel, codexEffort, claudeModel, claudeEffort, fast };
-      const result = await rpc<ProviderTestResult>('providers.test', {
-        provider,
-        maxTitleLength,
-        ...target,
-      });
+      let result: ProviderTestResult;
+      try {
+        result = await rpc<ProviderTestResult>('providers.test', {
+          provider,
+          maxTitleLength,
+          ...target,
+        });
+      } finally {
+        pageCache.invalidatePrefix('stats.');
+      }
       if (!result.ok) throw new Error('连接测试未通过。');
       if (result.effortSource === 'fallback') {
         const reason = result.effortFallbackReason || '服务不支持所选思考强度，已改用默认值重试';

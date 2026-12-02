@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   errorText,
+  isAbortError,
   rpc,
   type ApiModel,
   type ApiProtocol,
@@ -104,23 +105,27 @@ export function useApiReasoning({
 
   useEffect(() => {
     if (!needsRemote) return;
-    let cancelled = false;
+    const controller = new AbortController();
     const delay = hasQueriedRef.current ? 220 : 0;
     hasQueriedRef.current = true;
 
     const timer = window.setTimeout(() => {
-      rpc<ApiReasoningResponse>('providers.reasoning', {
-        apiProtocol,
-        apiBaseUrl: trimmedBase,
-        apiModel: trimmedModel,
-      }).then(
+      rpc<ApiReasoningResponse>(
+        'providers.reasoning',
+        {
+          apiProtocol,
+          apiBaseUrl: trimmedBase,
+          apiModel: trimmedModel,
+        },
+        { signal: controller.signal },
+      ).then(
         (res) => {
-          if (!cancelled) {
+          if (!controller.signal.aborted) {
             setRemote({ key: queryKey, reasoning: res.reasoning ?? NONE_REASONING });
           }
         },
         (err) => {
-          if (!cancelled) {
+          if (!controller.signal.aborted && !isAbortError(err)) {
             setRemote({ key: queryKey, error: errorText(err) });
           }
         },
@@ -128,8 +133,8 @@ export function useApiReasoning({
     }, delay);
 
     return () => {
-      cancelled = true;
       window.clearTimeout(timer);
+      controller.abort();
     };
   }, [apiProtocol, needsRemote, queryKey, trimmedBase, trimmedModel]);
 

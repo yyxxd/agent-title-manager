@@ -86,6 +86,7 @@ func Run(dir string, assets fs.FS, service *Service) error {
 		event.Cancel()
 		window.Hide()
 	})
+	applyWindowSmallIcon(window)
 	service.quit = app.Quit
 	service.bindEmitter(func(name string, data any) { app.Event.Emit(name, data) })
 	service.updater.bind(service.emit)

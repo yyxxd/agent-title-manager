@@ -1,4 +1,4 @@
-import { errorText, type RecordCursor, type RecordList } from '../rpc';
+import { errorText, isAbortError, type RecordCursor, type RecordList } from '../rpc';
 import type { AgentFilter, RecordFilter } from './messages';
 
 export type RecordsQueryParams = {
@@ -40,9 +40,16 @@ export type RecordsSnapshot = {
   hasUpdates: boolean;
 };
 
+export type RecordsFetchOptions = {
+  signal?: AbortSignal;
+  force?: boolean;
+};
+
 export type RecordsControllerDeps = {
   initialFilter?: RecordFilter;
-  fetchRecords: (params: RecordsQueryParams) => Promise<RecordList>;
+  fetchRecords: (params: RecordsQueryParams, options?: RecordsFetchOptions) => Promise<RecordList>;
+  getCached?: (params: RecordsQueryParams) => { data?: RecordList; fresh: boolean } | undefined;
+  shouldMarkRead?: () => boolean;
   markRead: () => Promise<{ accepted: boolean }>;
   onOpened: (unread: number) => void;
   debounceMs?: number;
@@ -55,17 +62,24 @@ export function createRecordsController(deps: RecordsControllerDeps) {
   const focusThrottleMs = deps.focusThrottleMs ?? 300;
   const now = deps.now ?? (() => Date.now());
 
+  const initialFilter = deps.initialFilter ?? 'all';
+  const initialCached = deps.getCached?.(
+    buildRecordsParams({ filter: initialFilter, agent: '', query: '' }),
+  );
+
   let state: RecordsSnapshot = {
-    filter: deps.initialFilter ?? 'all',
+    filter: initialFilter,
     agent: '',
     query: '',
     debouncedQuery: '',
     cursors: [],
-    loading: true,
+    data: initialCached?.data,
+    loading: !(initialCached?.data && initialCached.fresh),
     hasUpdates: false,
   };
 
   let requestSeq = 0;
+  let activeAbort: AbortController | null = null;
   let paused = false;
   let disposed = false;
   let lastFocusRefresh = 0;
@@ -88,24 +102,51 @@ export function createRecordsController(deps: RecordsControllerDeps) {
     }
   }
 
+  function abortActive() {
+    if (activeAbort) {
+      activeAbort.abort();
+      activeAbort = null;
+    }
+  }
+
   function markAllReadAsync() {
     deps.onOpened(0);
     void deps.markRead().catch(() => undefined);
   }
 
-  function loadCurrent() {
+  function loadCurrent(force = false) {
     if (disposed) return;
-    const seq = ++requestSeq;
+    abortActive();
     const params = buildRecordsParams({
       filter: state.filter,
       agent: state.agent,
       query: state.debouncedQuery,
       before: state.cursors.at(-1),
     });
-    setState({ loading: true, error: undefined });
-    void deps.fetchRecords(params).then(
+    const cached = !force ? deps.getCached?.(params) : undefined;
+    if (cached?.data !== undefined && cached.fresh) {
+      ++requestSeq;
+      setState({
+        data: cached.data,
+        error: undefined,
+        loading: false,
+        hasUpdates: state.cursors.length === 0 ? false : state.hasUpdates,
+      });
+      return;
+    }
+
+    const seq = ++requestSeq;
+    const controller = new AbortController();
+    activeAbort = controller;
+    setState({
+      data: cached?.data ?? state.data,
+      loading: true,
+      error: undefined,
+    });
+    void deps.fetchRecords(params, { signal: controller.signal, force }).then(
       (result) => {
-        if (disposed || seq !== requestSeq) return;
+        if (disposed || seq !== requestSeq || controller.signal.aborted) return;
+        if (activeAbort === controller) activeAbort = null;
         setState({
           data: result,
           error: undefined,
@@ -114,7 +155,8 @@ export function createRecordsController(deps: RecordsControllerDeps) {
         });
       },
       (err: unknown) => {
-        if (disposed || seq !== requestSeq) return;
+        if (disposed || seq !== requestSeq || controller.signal.aborted || isAbortError(err)) return;
+        if (activeAbort === controller) activeAbort = null;
         setState({
           error: errorText(err),
           loading: false,
@@ -132,11 +174,14 @@ export function createRecordsController(deps: RecordsControllerDeps) {
       };
     },
     start: () => {
-      markAllReadAsync();
-      loadCurrent();
+      if (deps.shouldMarkRead?.() ?? true) {
+        markAllReadAsync();
+      }
+      loadCurrent(false);
     },
     dispose: () => {
       disposed = true;
+      abortActive();
       clearDebounce();
       listeners.clear();
     },
@@ -187,7 +232,7 @@ export function createRecordsController(deps: RecordsControllerDeps) {
       clearDebounce();
       const trimmed = state.query.trim();
       setState({ debouncedQuery: trimmed, cursors: [], hasUpdates: false });
-      loadCurrent();
+      loadCurrent(true);
     },
     nextPage: () => {
       const next = state.data?.next;
@@ -206,14 +251,14 @@ export function createRecordsController(deps: RecordsControllerDeps) {
         if (!state.hasUpdates) setState({ hasUpdates: true });
         return;
       }
-      loadCurrent();
+      loadCurrent(true);
       if (typeof payload?.unread === 'number' && payload.unread > 0) {
         markAllReadAsync();
       }
     },
     onNamesUpdated: () => {
       if (disposed) return;
-      loadCurrent();
+      loadCurrent(true);
     },
     onFocusVisible: (visible: boolean) => {
       if (disposed || !visible) return;
@@ -221,7 +266,7 @@ export function createRecordsController(deps: RecordsControllerDeps) {
       if (current - lastFocusRefresh < focusThrottleMs) return;
       lastFocusRefresh = current;
       if (state.cursors.length === 0 && !paused) {
-        loadCurrent();
+        loadCurrent(false);
       }
     },
   };

@@ -1,21 +1,14 @@
 import { Moon, Settings as SettingsIcon, Sun } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Agents } from './Agents';
 import { useAppearance } from './Appearance';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ZheerLogo } from './icons';
+import { useShellData } from './lib/useShellData';
 import { Models } from './Models';
 import { Overview } from './Overview';
-import { syncPluginAutoUpdate, usePluginAutoUpdateEvents } from './pluginAutoUpdate';
 import { Records, type RecordFilter } from './Records';
-import {
-  rpc,
-  type Plugin,
-  type PluginListResponse,
-  type RecordCounts,
-  type Settings as SettingsData,
-} from './rpc';
 import { Settings } from './Settings';
 import { Segmented } from './Segmented';
 import { Toaster } from './toast';
@@ -36,8 +29,8 @@ type Page = 'overview' | 'agents' | 'models' | 'records' | 'settings';
 function App({ desktopWindow }: { desktopWindow?: DesktopWindow }) {
   useUpdateEvents();
   const appearance = useAppearance();
+  const shell = useShellData();
   const [page, setPage] = useState<Page>('overview');
-  const [revision, setRevision] = useState(0);
   const [modelsDirty, setModelsDirty] = useState(false);
   const [pendingNav, setPendingNav] = useState<{ page: Page; recordFilter?: RecordFilter } | null>(null);
   const [recordFilter, setRecordFilter] = useState<{ filter: RecordFilter; key: number }>({
@@ -45,75 +38,39 @@ function App({ desktopWindow }: { desktopWindow?: DesktopWindow }) {
     key: 0,
   });
 
-  const [unread, setUnread] = useState(0);
-  const countsRequest = useRef(0);
-  const [shell, setShell] = useState<{
-    plugins: Plugin[];
-    settings?: SettingsData;
-  }>({
-    plugins: [],
-  });
+  const { refreshShell, unread } = shell;
 
-  const refreshShell = useCallback(() => {
-    const request = ++countsRequest.current;
-    void Promise.allSettled([
-      rpc<PluginListResponse>('plugins.list'),
-      rpc<SettingsData>('settings.get'),
-      rpc<RecordCounts>('records.counts', { grouped: true }),
-    ]).then(([pluginsRes, settingsRes, countsRes]) => {
-      if (countsRes.status === 'fulfilled' && request === countsRequest.current) {
-        setUnread(countsRes.value.unread ?? 0);
+  const commitNav = useCallback(
+    (next: Page, filter?: RecordFilter) => {
+      if (next === 'records') {
+        setRecordFilter((prev) => ({ filter: filter ?? 'all', key: prev.key + 1 }));
       }
-      if (pluginsRes.status === 'fulfilled') {
-        syncPluginAutoUpdate(pluginsRes.value.autoUpdate);
+      setPage(next);
+      refreshShell(false);
+    },
+    [refreshShell],
+  );
+
+  const navigateTo = useCallback(
+    (next: Page, filter?: RecordFilter) => {
+      if (next === page) {
+        if (next === 'records' && (filter || unread > 0)) {
+          commitNav(next, filter);
+        }
+        return;
       }
-      setShell((prev) => {
-        const plugins = pluginsRes.status === 'fulfilled' ? pluginsRes.value.items ?? [] : prev.plugins;
-        const settings = settingsRes.status === 'fulfilled' ? settingsRes.value : prev.settings;
-        return { plugins, settings };
-      });
-    });
-  }, []);
-
-  usePluginAutoUpdateEvents(refreshShell);
-
-  useEffect(() => {
-    const events = window.wails?.Events;
-    if (!events) return;
-    return events.On('records:changed', ({ data }) => {
-      const payload = data as { unread?: number } | undefined;
-      if (typeof payload?.unread === 'number') {
-        ++countsRequest.current;
-        setUnread(payload.unread);
+      if (page === 'models' && modelsDirty) {
+        setPendingNav({ page: next, recordFilter: filter });
+        return;
       }
-    });
-  }, []);
+      commitNav(next, filter);
+    },
+    [commitNav, modelsDirty, page, unread],
+  );
 
-  useEffect(() => {
-    refreshShell();
-  }, [refreshShell, revision]);
-
-  function commitNav(next: Page, filter?: RecordFilter) {
-    if (next === 'records') {
-      setRecordFilter((prev) => ({ filter: filter ?? 'all', key: prev.key + 1 }));
-    }
-    setPage(next);
-    setRevision((n) => n + 1);
-  }
-
-  function navigateTo(next: Page, filter?: RecordFilter) {
-    if (next === page) {
-      if (next === 'records' && (filter || unread > 0)) {
-        commitNav(next, filter);
-      }
-      return;
-    }
-    if (page === 'models' && modelsDirty) {
-      setPendingNav({ page: next, recordFilter: filter });
-      return;
-    }
-    commitNav(next, filter);
-  }
+  const forceRefreshShell = useCallback(() => {
+    refreshShell(true);
+  }, [refreshShell]);
 
   const agents = shell.plugins.filter((p) => p.kind !== 'integration' && p.id !== 'orca');
   const enabledCount = agents.filter((p) => p.enabled).length;
@@ -230,25 +187,22 @@ function App({ desktopWindow }: { desktopWindow?: DesktopWindow }) {
       <div className="app-content">
         {page === 'overview' && (
           <Overview
-            revision={revision}
             plugins={shell.plugins}
             settings={shell.settings}
             unread={unread}
             onNavigate={navigateTo}
-            onRefreshShell={refreshShell}
+            onRefreshShell={forceRefreshShell}
           />
         )}
-        {page === 'agents' && <Agents onChanged={refreshShell} />}
-        {page === 'models' && <Models onSaved={refreshShell} onDirtyChange={setModelsDirty} />}
+        {page === 'agents' && <Agents onChanged={shell.refreshPlugins} />}
+        {page === 'models' && <Models onSaved={shell.onSettingsSaved} onDirtyChange={setModelsDirty} />}
         {page === 'records' && (
           <Records
             key={recordFilter.key}
             initialFilter={recordFilter.filter}
-            onOpened={(count) => {
-              ++countsRequest.current;
-              setUnread(count);
-            }}
-            onChanged={refreshShell}
+            unread={unread}
+            onOpened={shell.setUnread}
+            onChanged={shell.onRecordsMutated}
           />
         )}
         {page === 'settings' && <Settings appearance={appearance} />}
