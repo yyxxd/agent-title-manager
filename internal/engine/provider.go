@@ -30,9 +30,13 @@ type providerTest struct {
 	MaxTitleLength *int    `json:"maxTitleLength"`
 }
 type testResult struct {
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
-	OK       bool   `json:"ok"`
+	Provider             string        `json:"provider"`
+	Model                string        `json:"model"`
+	OK                   bool          `json:"ok"`
+	RequestedEffort      *string       `json:"requestedEffort,omitempty"`
+	ActualEffort         *string       `json:"actualEffort,omitempty"`
+	EffortSource         *EffortSource `json:"effortSource,omitempty"`
+	EffortFallbackReason string        `json:"effortFallbackReason,omitempty"`
 }
 
 func (e *Engine) testProvider(ctx context.Context, p providerTest) (testResult, error) {
@@ -80,7 +84,23 @@ func (e *Engine) testProvider(ctx context.Context, p providerTest) (testResult, 
 	if r.actualModel != "" {
 		model = r.actualModel
 	}
-	return testResult{s.Provider, model, true}, nil
+	reqEffort := requestedEffort(s.Provider, s)
+	effort := initialEffort(s.Provider, s)
+	if r.ActualEffort != nil {
+		effort.ActualEffort = r.ActualEffort
+	}
+	if r.EffortSource != nil {
+		effort.EffortSource = r.EffortSource
+	}
+	return testResult{
+		Provider:             s.Provider,
+		Model:                model,
+		OK:                   true,
+		RequestedEffort:      &reqEffort,
+		ActualEffort:         effort.ActualEffort,
+		EffortSource:         effort.EffortSource,
+		EffortFallbackReason: fallbackReason(effort.EffortSource),
+	}, nil
 }
 
 func draftAPIKey(saved Settings, base string, secret []byte, key *string) ([]byte, error) {

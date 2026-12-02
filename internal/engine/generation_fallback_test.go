@@ -111,3 +111,37 @@ func TestReasoningRejectionPatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderTestReportsEffortAndFallback(t *testing.T) {
+	var reject atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if reject.Load() && body["reasoning_effort"] != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":"unsupported_parameter","param":"reasoning_effort"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(chatTestSuccess))
+	}))
+	defer server.Close()
+
+	e := engineAt(t, t.TempDir(), nil)
+	protocol, base, model, effort := protocolChat, server.URL, "gpt-5", "high"
+	draft := providerTest{Provider: "api", APIProtocol: &protocol, APIBaseURL: &base, APIModel: &model, APIEffort: &effort}
+
+	ok := call[testResult](t, e, "providers.test", draft)
+	if !ok.OK || ok.RequestedEffort == nil || *ok.RequestedEffort != "high" || ok.ActualEffort == nil || *ok.ActualEffort != "high" ||
+		ok.EffortSource == nil || *ok.EffortSource != effortCatalog || ok.EffortFallbackReason != "" {
+		t.Fatalf("catalog test result: %+v", ok)
+	}
+
+	reject.Store(true)
+	fb := call[testResult](t, e, "providers.test", draft)
+	if !fb.OK || fb.RequestedEffort == nil || *fb.RequestedEffort != "high" || fb.ActualEffort == nil || *fb.ActualEffort != "" ||
+		fb.EffortSource == nil || *fb.EffortSource != effortFallback || fb.EffortFallbackReason != reasoningFallbackReason {
+		t.Fatalf("fallback test result: %+v", fb)
+	}
+}
