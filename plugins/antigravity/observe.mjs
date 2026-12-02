@@ -6,6 +6,7 @@ import { observeSettlements } from "./settlements.mjs";
 import { processTurn } from "./index.mjs";
 import { roots, transcriptPath, uuid } from "./paths.mjs";
 import { openDatabase } from "./summaries.mjs";
+import { hasLease } from "./leases.mjs";
 import { completedTurn, identify, snapshot } from "./transcript.mjs";
 
 const MAX_SESSIONS = 64;
@@ -44,7 +45,13 @@ export function createObserver(rpc, { started = Date.now(), process = processTur
     read: since => observedRoots.flatMap(root => readDesktopSettlements(root, since).map(row => ({ ...row, rootId: root.rootId, key: `${root.rootId}:${row.native}`, root }))),
     match: (row, since) => matchDesktopSettlement(row.root, row, since),
     change: row => `${row.rootId}:${row.steps}`,
-    process: (_row, identified, state, options) => process({}, identified, state, rpc, options),
+    process: (_row, identified, state, options) => {
+      if (hasLease(identified.appDataDir, identified.sessionId)) {
+        diagnostic("observer.lease.deferred");
+        return false;
+      }
+      return process({}, identified, state, rpc, options);
+    },
   });
 }
 

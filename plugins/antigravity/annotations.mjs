@@ -117,18 +117,49 @@ export function writeTitle(dir, id, title, expected) {
   return true;
 }
 
-export async function writeTitleOfficial(id, title, expected) {
+export class OfficialConflict extends Error {
+  constructor() { super("Antigravity 标题已被外部修改"); this.code = "official_conflict"; }
+}
+
+function officialURL(address, method) {
+  const value = address.includes("://") ? address : `http://${address}`;
+  const url = new URL(value);
+  if (![`http:`, `https:`].includes(url.protocol) || !["127.0.0.1", "localhost", "::1"].includes(url.hostname)) {
+    throw new Error("Antigravity ConversationService 地址无效");
+  }
+  url.pathname = `/product.v1.ConversationService/${method}`;
+  return url;
+}
+
+async function officialRequest(id, method, title) {
   const address = (process.env.ANTIGRAVITY_LS_ADDRESS || "").trim();
   const csrf = (process.env.ANTIGRAVITY_CSRF_TOKEN || "").trim();
-  if (!address || !csrf) return false;
-  const response = await fetch(`http://${address}/product.v1.ConversationService/UpdateConversation`, {
+  if (!address || !csrf) return;
+  const response = await fetch(officialURL(address, method), {
     method: "POST",
     headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1", "x-antigravity-csrf-token": csrf },
-    body: JSON.stringify({ conversationId: id, annotations: { title } }),
+    body: JSON.stringify(method === "GetConversation" ? { conversationId: id } : { conversationId: id, annotations: { title } }),
     signal: AbortSignal.timeout(5000),
   });
   if (!response.ok) throw new Error(`Antigravity ConversationService HTTP ${response.status}`);
-  const payload = await response.json();
-  const observed = payload?.annotations?.title;
-  return observed === title;
+  return response.json();
+}
+
+export async function readTitleOfficial(id) {
+  const payload = await officialRequest(id, "GetConversation");
+  return payload?.annotations?.title;
+}
+
+export async function writeTitleOfficial(id, title, expected) {
+  if (!(process.env.ANTIGRAVITY_LS_ADDRESS || "").trim() || !(process.env.ANTIGRAVITY_CSRF_TOKEN || "").trim()) return false;
+  const before = await readTitleOfficial(id);
+  if (before !== expected) {
+    diagnostic("write.official.conflict");
+    throw new OfficialConflict();
+  }
+  const payload = await officialRequest(id, "UpdateConversation", title);
+  if (payload?.annotations?.title !== title) throw new Error("Antigravity ConversationService 写回未确认");
+  if (await readTitleOfficial(id) !== title) throw new Error("Antigravity ConversationService 回读不一致");
+  diagnostic("write.official.confirmed");
+  return true;
 }

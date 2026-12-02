@@ -43,6 +43,51 @@ test("transcript cleans system XML and preserves turn boundaries", async t => {
   assert.equal(state.turns.at(-1).text, "最新回复");
 });
 
+test("writeTitleOfficial performs read CAS, update, and independent readback", async t => {
+  const requests = [];
+  let title = "old";
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    requests.push([req.url, body]);
+    assert.equal(req.headers["connect-protocol-version"], "1");
+    assert.equal(req.headers["x-antigravity-csrf-token"], "csrf");
+    if (req.url.endsWith("GetConversation")) {
+      res.end(JSON.stringify({ annotations: { title } }));
+    } else {
+      title = body.annotations.title;
+      res.end(JSON.stringify({ annotations: { title } }));
+    }
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  process.env.ANTIGRAVITY_LS_ADDRESS = `http://127.0.0.1:${port}`;
+  process.env.ANTIGRAVITY_CSRF_TOKEN = "csrf";
+  t.after(() => { server.close(); delete process.env.ANTIGRAVITY_LS_ADDRESS; delete process.env.ANTIGRAVITY_CSRF_TOKEN; });
+  assert.equal(await writeTitleOfficial("id", "new", "old"), true);
+  assert.deepEqual(requests.map(([url]) => url), [
+    "/product.v1.ConversationService/GetConversation",
+    "/product.v1.ConversationService/UpdateConversation",
+    "/product.v1.ConversationService/GetConversation",
+  ]);
+});
+
+test("writeTitleOfficial refuses CAS conflicts without update", async t => {
+  let updates = 0;
+  const server = createServer((req, res) => {
+    if (req.url.endsWith("UpdateConversation")) updates++;
+    res.end(JSON.stringify({ annotations: { title: "user title" } }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  process.env.ANTIGRAVITY_LS_ADDRESS = `127.0.0.1:${port}`;
+  process.env.ANTIGRAVITY_CSRF_TOKEN = "csrf";
+  t.after(() => { server.close(); delete process.env.ANTIGRAVITY_LS_ADDRESS; delete process.env.ANTIGRAVITY_CSRF_TOKEN; });
+  await assert.rejects(() => writeTitleOfficial("id", "new", "old"), error => error.code === "official_conflict");
+  assert.equal(updates, 0);
+});
+
 test("writeTitleOfficial sends protocol and csrf headers", async t => {
   const server = createServer((req, res) => {
     assert.equal(req.headers["connect-protocol-version"], "1");

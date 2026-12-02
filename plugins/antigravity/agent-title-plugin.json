@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "antigravity",
   "name": "Antigravity",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "kind": "agent",
   "host": "antigravity",
   "entry": "index.mjs"
