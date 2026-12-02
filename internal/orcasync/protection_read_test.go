@@ -73,7 +73,7 @@ func TestProtectionReadsBoundAntigravityChat(t *testing.T) {
 			native, orca, err := i.ReadProtectionTitles(t.Context(), "antigravity", acpNative, acpNative, acpChat)
 			switch {
 			case tc.wrongAccount:
-				if !errors.Is(err, errProtectionNative) || reads != 0 || orca != nil {
+				if !errors.Is(err, errProtectionBinding) || reads != 0 || orca != nil {
 					t.Fatalf("unexpected result %q %v %v, reads=%d", native, orca, err, reads)
 				}
 			case tc.readFailed:

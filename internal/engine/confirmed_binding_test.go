@@ -110,4 +110,50 @@ func TestSubmissionAttachesPriorUnboundTitle(t *testing.T) {
 	}
 }
 
+func TestDuplicateAntigravityRevisionAttachesLateBinding(t *testing.T) {
+	for _, ackFirst := range []bool{false, true} {
+		name := "before ack"
+		if ackFirst {
+			name = "after ack"
+		}
+		t.Run(name, func(t *testing.T) {
+			var writes atomic.Int64
+			e := engineAt(t, t.TempDir(), func(context.Context, string, string, string) error {
+				writes.Add(1)
+				return nil
+			})
+			httpProvider(t, e, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(usageReply)) })
+			p := event("same-revision", "")
+			p.Agent, p.TurnCount = "antigravity", 1
+			call[accepted](t, e, "event.submit", p)
+			eventually(t, func() bool { return latest(t, e).Status == "candidate" })
+			c := call[claimResponse](t, e, "title.claim", claimRequest{p.Agent, p.SessionID, "", p.Revision}).Candidate
+			if c == nil {
+				t.Fatal("candidate missing")
+			}
+			if ackFirst {
+				call[accepted](t, e, "title.ack", ackRequest{p.Agent, p.SessionID, c.ID, c.Title})
+				eventually(t, func() bool { return latest(t, e).Status == "applied" })
+			}
+			p.CurrentTitle = c.Title
+			p.OrcaID, p.OrcaTitle, p.OrcaOrigin, p.OrcaNativeHandle = "chat", ptrString(c.Title), "auto", "native"
+			call[accepted](t, e, "event.submit", p)
+			if !ackFirst {
+				call[accepted](t, e, "title.ack", ackRequest{p.Agent, p.SessionID, c.ID, c.Title})
+			}
+			eventually(t, func() bool {
+				status := latest(t, e).SyncStatus
+				return status == "synced" || status == "unchanged"
+			})
+			if writes.Load() != 0 {
+				t.Fatalf("duplicate revision repeated title write: %d", writes.Load())
+			}
+			var operations int
+			if err := e.db.QueryRow(`SELECT count(*) FROM title_operations WHERE agent=? AND session_id=?`, p.Agent, p.SessionID).Scan(&operations); err != nil || operations != 1 {
+				t.Fatalf("native ledger claim count=%d, err=%v", operations, err)
+			}
+		})
+	}
+}
+
 func ptrString(s string) *string { return &s }

@@ -135,8 +135,15 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 		var exists bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events
 			WHERE agent=? AND session_id=? AND revision=? AND native_only=?)`, p.Agent, p.SessionID, p.Revision, p.NativeOnly).Scan(&exists)
-		if err != nil || exists {
-			return accepted{Accepted: exists}, err
+		if err != nil {
+			return accepted{}, err
+		}
+		if exists {
+			attached, err := e.attachDuplicateBinding(ctx, tx, p)
+			if err != nil {
+				return accepted{}, err
+			}
+			return accepted{Accepted: true, SyncStatus: attached}, nil
 		}
 		observed, err = observeSubmission(ctx, tx, p, e.now().UnixMilli())
 		if err != nil {

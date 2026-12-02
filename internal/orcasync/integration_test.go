@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +86,49 @@ func TestIntegrationDiscoversAllNativeAdapters(t *testing.T) {
 		})
 	}
 }
+
+func TestAntigravityChatBindingRequiresACPRoot(t *testing.T) {
+	home := t.TempDir()
+	account := filepath.Join(home, "gemini")
+	root := filepath.Join(account, "antigravity-cli")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ORCA_USER_DATA_PATH", home)
+	db := makeACPDatabase(t, home)
+	putACPFixture(t, db, root, account, acpChat, acpNative, "", time.Now())
+	title := "ordinary folder"
+	i := Integration{Enabled: alwaysEnabled, run: func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "agent" && args[1] == "show" && args[2] == acpNative {
+			return providerMapping(acpChat)
+		}
+		return replyPlace(place{ID: acpChat, Agent: "antigravity", Kind: "chat", HostID: "local", Title: &title})
+	}}
+	if got, ok := i.ResolveTitleOrigin(t.Context(), "antigravity", acpNative, acpNative, acpChat); !ok || got.Surface != "chat" {
+		t.Fatalf("verified ACP chat was rejected: %+v, %v", got, ok)
+	}
+	if _, ok := i.ResolveTitleOrigin(t.Context(), "antigravity", acpNative, acpNative, "different"); ok {
+		t.Fatal("conflicting hint accepted")
+	}
+}
+
+func TestAntigravityChatRejectsMissingACPRoot(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ORCA_USER_DATA_PATH", home)
+	db := makeACPDatabase(t, home)
+	putACPFixture(t, db, filepath.Join(home, "missing"), home, acpChat, acpNative, "", time.Now())
+	i := Integration{Enabled: alwaysEnabled, run: func(_ context.Context, args ...string) ([]byte, error) {
+		if args[2] == acpNative {
+			return providerMapping(acpChat)
+		}
+		return replyPlace(place{ID: acpChat, Agent: "antigravity", Kind: "chat", HostID: "local", Title: ptr("folder")})
+	}}
+	if _, ok := i.ResolveTitleOrigin(t.Context(), "antigravity", acpNative, acpNative, acpChat); ok {
+		t.Fatal("chat without a verified ACP root accepted")
+	}
+}
+
+func ptr(value string) *string { return &value }
 
 func TestTerminalDiscoveryRetriesAndRejectsSplitTabs(t *testing.T) {
 	probes := 0
