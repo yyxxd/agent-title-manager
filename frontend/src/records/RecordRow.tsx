@@ -122,7 +122,7 @@ export function RecordRow({
               type="button"
               className="btn btn-sm btn-primary"
               disabled={busy}
-              onClick={() => onRebind(item.id)}
+              onClick={() => onRebind(item.syncRebindId || item.id)}
             >
               补同步
             </button>

@@ -63,6 +63,7 @@ type record struct {
 	OrcaOrigin     string          `json:"orcaTitleOrigin,omitempty"`
 	CanAdopt       bool            `json:"canAdopt"`
 	CanRebind      bool            `json:"canRebind,omitempty"`
+	SyncRebindID   string          `json:"syncRebindId,omitempty"`
 	UpdatedAt      string          `json:"updatedAt"`
 	Attempts       []attemptRecord `json:"attempts"`
 	Failure        *failureReason  `json:"failure,omitempty"`
@@ -206,6 +207,9 @@ func listRecords(ctx context.Context, tx *sql.Tx, local *time.Location, where st
 		var item record
 		if err := scanRecord(rows, &item, local, &item.CanRebind); err != nil {
 			return nil, err
+		}
+		if item.CanRebind {
+			item.SyncRebindID = item.ID
 		}
 		items = append(items, item)
 	}

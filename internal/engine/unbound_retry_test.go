@@ -99,6 +99,49 @@ func TestUnboundRetryTargetGuards(t *testing.T) {
 	}
 }
 
+func TestGroupedRecordsExposeLatestUnboundRetry(t *testing.T) {
+	e := engineAt(t, t.TempDir(), func(context.Context, string, string, string) error { return nil })
+	e.cancel()
+	_, err := e.db.Exec(`
+		INSERT INTO sessions(agent,session_id,revision,title,manual,orca_id) VALUES
+		 ('codex','grouped-kept','r2','规范标题',0,''),
+		 ('codex','grouped-failed','r2','规范标题',0,'');
+		INSERT INTO events(id,agent,session_id,revision,base,title,status,orca_id,orca_origin,sync_status,decision_reason,created,updated) VALUES
+		 ('unbound-kept','codex','grouped-kept','r1','','规范标题','applied','','','unbound','',10,11),
+		 ('kept-latest','codex','grouped-kept','r2','规范标题','规范标题','kept','','','','throttled',20,21),
+		 ('unbound-failed','codex','grouped-failed','r1','','规范标题','applied','','','unbound','',10,11),
+		 ('failed-latest','codex','grouped-failed','r2','','规范标题','failed','','','','',20,21)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := call[recordList](t, e, "records.list", listRequest{Grouped: true, Filter: "all", Limit: 50})
+	bySession := map[string]record{}
+	for _, item := range page.Items {
+		bySession[item.SessionID] = item
+	}
+	for _, tc := range []struct{ session, unbound, latest string }{
+		{"grouped-kept", "unbound-kept", "kept-latest"},
+		{"grouped-failed", "unbound-failed", "failed-latest"},
+	} {
+		row, ok := bySession[tc.session]
+		if !ok || row.ID != tc.latest || !row.CanRebind || row.SyncRebindID != tc.unbound {
+			t.Fatalf("分组行未指向可补绑事件: %+v, found=%v", row, ok)
+		}
+		target, err := e.UnboundRetryTarget(t.Context(), row.SyncRebindID)
+		if err != nil || target.ID != tc.unbound {
+			t.Fatalf("补绑目标不可解析: %+v, %v", target, err)
+		}
+		status, err := e.RetryUnbound(t.Context(), ConfirmedBinding{
+			ID: target.ID, Agent: target.Agent, SessionID: target.SessionID, Revision: target.Revision,
+			NativeTitle: target.Title, SessionRevision: target.SessionRevision,
+			OrcaID: "orca-group", OrcaTitle: "旧标题", Origin: "auto", NativeHandle: "native",
+		})
+		if err != nil || status != "pending" {
+			t.Fatalf("补绑未入队: %q, %v", status, err)
+		}
+	}
+}
+
 func TestRetryUnboundQueuesOnlyAfterPolicyCheck(t *testing.T) {
 	e := engineAt(t, t.TempDir(), func(context.Context, string, string, string) error { return nil })
 	e.cancel()

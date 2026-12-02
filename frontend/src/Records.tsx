@@ -33,13 +33,16 @@ export function Records({
 
   function sync(id: string, verb: 'adopt' | 'retry' | 'bind') {
     void action.run(async () => {
-      const result = await rpc<{ accepted: boolean }>(`sync.${verb}`, { id });
-      if (!result.accepted) throw new Error('记录状态已更新，请刷新后查看。');
-      setConfirmItem(null);
-      records.refresh();
-      onChanged();
-      if (verb === 'adopt') return '已采用新标题并同步至 Orca';
-      return verb === 'bind' ? '已重新解析绑定并同步至 Orca' : '已重新同步至 Orca';
+      try {
+        const result = await rpc<{ accepted: boolean }>(`sync.${verb}`, { id });
+        if (!result.accepted) throw new Error('记录状态已更新，请刷新后查看。');
+        setConfirmItem(null);
+        onChanged();
+        if (verb === 'adopt') return '已采用新标题并同步至 Orca';
+        return verb === 'bind' ? '已提交补同步至 Orca' : '已重新同步至 Orca';
+      } finally {
+        records.refresh();
+      }
     }, { success: 'toast', failure: confirmItem ? 'inline' : 'toast' });
   }
 

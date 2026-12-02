@@ -38,7 +38,7 @@ func groupedRecords(ctx context.Context, tx *sql.Tx, local *time.Location, p lis
 			MAX(` + renameEvidence + `) AS has_change
 		FROM events e JOIN matches USING(agent,session_id) GROUP BY e.agent,e.session_id
 	), current AS (
-		SELECT g.*, e.rowid AS representative, f.rowid AS retry,
+		SELECT g.*, e.rowid AS representative, f.rowid AS retry, u.rowid AS rebind,
 			((e.reminder_read=0 AND ` + groupedAttention + `) OR coalesce(f.reminder_read=0,0)) AS unread,
 			(` + groupedAttention + ` OR f.rowid IS NOT NULL) AS attention,
 			e.status='failed' AS failed,f.rowid IS NOT NULL AS sync_failed,
@@ -49,6 +49,10 @@ func groupedRecords(ctx context.Context, tx *sql.Tx, local *time.Location, p lis
 		)
 		LEFT JOIN events f ON f.rowid=(
 			SELECT e.rowid FROM events e WHERE e.agent=g.agent AND e.session_id=g.session_id AND ` + recordRetryable + `
+			ORDER BY e.created DESC,e.rowid DESC LIMIT 1
+		)
+		LEFT JOIN events u ON u.rowid=(
+			SELECT e.rowid FROM events e WHERE e.agent=g.agent AND e.session_id=g.session_id AND ` + recordRebindable + `
 			ORDER BY e.created DESC,e.rowid DESC LIMIT 1
 		)
 	)`
@@ -114,12 +118,14 @@ func groupedPage(ctx context.Context, tx *sql.Tx, local *time.Location, cte stri
 	SELECT e.id,g.agent,g.session_id,e.revision,s.title,e.base,e.status,
 			coalesce(f.sync_status,CASE WHEN e.sync_status='failed' THEN '' ELSE e.sync_status END),
 			coalesce(f.sync_error,CASE WHEN e.sync_status='failed' THEN '' ELSE e.sync_error END),e.updated,
-			e.failure_code,e.failure_length,e.failure_limit,e.decision_reason,g.first_row,e.orca_origin,`+recordAdoptable+`,`+recordRebindable+`,
+			e.failure_code,e.failure_length,e.failure_limit,e.decision_reason,g.first_row,e.orca_origin,`+recordAdoptable+`,
+			coalesce(u.id,'')<>'' AS can_rebind,
 			s.orca_id,s.protection_reason,s.session_kind,g.checked,`+order+`,g.sync_failed,
-			CASE WHEN e.status='needs_review' THEN e.title ELSE '' END,coalesce(f.id,''),
+			CASE WHEN e.status='needs_review' THEN e.title ELSE '' END,coalesce(f.id,''),coalesce(u.id,''),
 			totals.total,totals.unread,totals.attention,totals.failed,totals.sync_failed,totals.protected
 		FROM current g JOIN sessions s USING(agent,session_id) CROSS JOIN totals
-		JOIN events e ON e.rowid=g.representative LEFT JOIN events f ON f.rowid=g.retry`+where+`
+		JOIN events e ON e.rowid=g.representative LEFT JOIN events f ON f.rowid=g.retry
+		LEFT JOIN events u ON u.rowid=g.rebind`+where+`
 		ORDER BY `+order+` DESC,g.first_row DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, recordCounts{}, err
@@ -133,7 +139,7 @@ func groupedPage(ctx context.Context, tx *sql.Tx, local *time.Location, cte stri
 		var protection string
 		var canRetry bool
 		var checked, sortTime int64
-		if err := scanRecord(rows, &item, local, &item.CanRebind, &item.orcaID, &protection, &item.Kind, &checked, &sortTime, &canRetry, &item.SuggestedTitle, &item.SyncRetryID, &counts.Total, &counts.Unread, &counts.Attention, &counts.Failed, &counts.SyncFailed, &counts.Protected); err != nil {
+		if err := scanRecord(rows, &item, local, &item.CanRebind, &item.orcaID, &protection, &item.Kind, &checked, &sortTime, &canRetry, &item.SuggestedTitle, &item.SyncRetryID, &item.SyncRebindID, &counts.Total, &counts.Unread, &counts.Attention, &counts.Failed, &counts.SyncFailed, &counts.Protected); err != nil {
 			return nil, recordCounts{}, err
 		}
 		first = false

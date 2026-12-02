@@ -31,7 +31,7 @@ func (s *Service) rebindSync(ctx context.Context, body json.RawMessage) (any, er
 	if handle == "" && target.Agent != "pi" {
 		handle = target.SessionID
 	}
-	bindingCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	bindingCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	binding, ok := s.backend.RetryBinding(bindingCtx, target.Agent, target.SessionID, handle, target.OrcaID)
 	if !ok || !s.backend.orcaEnabled(ctx, target.Agent) {
