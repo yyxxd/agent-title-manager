@@ -56,6 +56,13 @@ export function createPageCache(options: PageCacheOptions = {}) {
     };
   }
 
+  function dropInflight(key: string) {
+    const task = inflight.get(key);
+    if (!task) return;
+    inflight.delete(key);
+    task.controller.abort();
+  }
+
   function set<T>(key: string, data: T): void {
     const prev = entries.get(key);
     touchEntry(key, {
@@ -65,7 +72,7 @@ export function createPageCache(options: PageCacheOptions = {}) {
       version: (prev?.version ?? 0) + 1,
       invalidations: prev?.invalidations ?? 0,
     });
-    inflight.delete(key);
+    dropInflight(key);
     emit(key);
   }
 
@@ -81,22 +88,21 @@ export function createPageCache(options: PageCacheOptions = {}) {
 
   function invalidateEntry(key: string) {
     const prev = entries.get(key);
-    const wasFresh = Boolean(prev && !prev.stale);
     if (prev) {
       prev.stale = true;
       prev.version += 1;
       prev.invalidations += 1;
     }
-    inflight.delete(key);
-    if (wasFresh) emit(key);
+    dropInflight(key);
+    if (prev) emit(key);
   }
 
   function invalidatePrefix(prefix: string): void {
-    for (const key of entries.keys()) {
+    for (const key of [...entries.keys()]) {
       if (key.startsWith(prefix)) invalidateEntry(key);
     }
-    for (const key of inflight.keys()) {
-      if (key.startsWith(prefix)) inflight.delete(key);
+    for (const key of [...inflight.keys()]) {
+      if (key.startsWith(prefix)) dropInflight(key);
     }
   }
 
@@ -134,12 +140,15 @@ export function createPageCache(options: PageCacheOptions = {}) {
     const entry = getOrCreate(key);
     let task = !force ? inflight.get(key) : undefined;
     if (task && task.version !== entry.version) {
-      inflight.delete(key);
+      dropInflight(key);
       task = undefined;
     }
 
     if (!task) {
-      if (force) entry.version += 1;
+      if (force) {
+        dropInflight(key);
+        entry.version += 1;
+      }
       const reqVersion = entry.version;
       const controller = new AbortController();
       const consumers = new Set<symbol>();

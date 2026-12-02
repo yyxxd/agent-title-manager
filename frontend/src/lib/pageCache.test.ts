@@ -142,4 +142,81 @@ describe('createPageCache', () => {
     expect(cache.getData('k2')).toBe(2);
     stop();
   });
+
+  it('notifies subscribers on repeated invalidations while stale and aborts superseded inflight fetches', async () => {
+    const cache = createPageCache();
+    cache.set('stats.daily:2026-12-02', { renames: 1 });
+
+    const signals: AbortSignal[] = [];
+    const req1 = deferred<{ renames: number }>();
+    const req2 = deferred<{ renames: number }>();
+    let fetchCount = 0;
+
+    const listener = vi.fn();
+    const stop = cache.subscribe('stats.daily:2026-12-02', listener);
+
+    // 第 1 次 invalidate：条目进入 stale 并通知订阅者，随后发起第 1 次重拉。
+    cache.invalidate('stats.daily:2026-12-02');
+    expect(cache.getInvalidationCount('stats.daily:2026-12-02')).toBe(1);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    const firstFetch = cache.fetch('stats.daily:2026-12-02', (signal) => {
+      signals.push(signal);
+      fetchCount += 1;
+      return req1.promise;
+    });
+    expect(fetchCount).toBe(1);
+    expect(signals[0].aborted).toBe(false);
+
+    // 第 1 次重拉仍在途且条目仍为 stale 时，第 2 次 invalidate 必须继续通知订阅者并中止第 1 次请求。
+    cache.invalidate('stats.daily:2026-12-02');
+    expect(cache.getInvalidationCount('stats.daily:2026-12-02')).toBe(2);
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(signals[0].aborted).toBe(true);
+    expect(cache.hasInflight('stats.daily:2026-12-02')).toBe(false);
+
+    // 第 1 次请求即使稍后 reject AbortError 或 resolve 旧值，均不能产生异常或覆盖新数据。
+    req1.reject(createAbortError());
+    await expect(firstFetch).rejects.toSatisfy(isAbortError);
+
+    // 订阅者响应第 2 次通知发起最新拉取并拿到最新数据。
+    const secondFetch = cache.fetch('stats.daily:2026-12-02', (signal) => {
+      signals.push(signal);
+      fetchCount += 1;
+      return req2.promise;
+    });
+    expect(fetchCount).toBe(2);
+    expect(signals[1].aborted).toBe(false);
+
+    req2.resolve({ renames: 3 });
+    await expect(secondFetch).resolves.toEqual({ renames: 3 });
+    expect(cache.getData('stats.daily:2026-12-02')).toEqual({ renames: 3 });
+    expect(cache.isFresh('stats.daily:2026-12-02')).toBe(true);
+
+    // set / invalidatePrefix 移除无 signal 消费者的在途请求时，同样应同步 abort 其 controller。
+    let setSignal: AbortSignal | undefined;
+    const setPending = deferred<string>();
+    const setReq = cache.fetch('plugins.list', (signal) => {
+      setSignal = signal;
+      return setPending.promise;
+    });
+    cache.set('plugins.list', 'direct');
+    expect(setSignal?.aborted).toBe(true);
+    setPending.reject(createAbortError());
+    await expect(setReq).rejects.toSatisfy(isAbortError);
+    expect(cache.getData('plugins.list')).toBe('direct');
+
+    let prefixSignal: AbortSignal | undefined;
+    const prefixPending = deferred<string>();
+    const prefixReq = cache.fetch('records.list:p1', (signal) => {
+      prefixSignal = signal;
+      return prefixPending.promise;
+    });
+    cache.invalidatePrefix('records.list:');
+    expect(prefixSignal?.aborted).toBe(true);
+    prefixPending.reject(createAbortError());
+    await expect(prefixReq).rejects.toSatisfy(isAbortError);
+
+    stop();
+  });
 });
