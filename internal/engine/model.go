@@ -17,6 +17,7 @@ type usage struct {
 }
 
 type modelResult struct {
+	attemptEffort
 	decision    decision
 	usage       usage
 	actualTier  string
@@ -237,13 +238,10 @@ func (e *Engine) invoke(parent context.Context, req attemptRequest) (modelResult
 	}
 	finishCtx, finishCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer finishCancel()
-	_, err := e.db.ExecContext(finishCtx, `UPDATE attempts SET status=?,actual_tier=?,actual_model=?,input_tokens=?,output_tokens=?,cached_tokens=? WHERE id=?`,
-		r.status, r.actualTier, r.actualModel, r.usage.Input, r.usage.Output, r.usage.Cached, id)
+	_, err := e.db.ExecContext(finishCtx, `UPDATE attempts SET status=?,actual_tier=?,actual_model=?,input_tokens=?,output_tokens=?,cached_tokens=?,actual_effort=COALESCE(?,actual_effort),effort_source=COALESCE(?,effort_source) WHERE id=?`,
+		r.status, r.actualTier, r.actualModel, r.usage.Input, r.usage.Output, r.usage.Cached, r.ActualEffort, r.EffortSource, id)
 	return r, err
 }
-
-var errStale = errors.New("会话已发生变化")
-var errDisabled = errors.New("命名插件已停用")
 
 func (e *Engine) attemptEnabled(ctx context.Context, req attemptRequest) bool {
 	return req.eventID == nil || e.isEnabled == nil || e.isEnabled(ctx, req.agent)
@@ -265,8 +263,9 @@ func (e *Engine) startAttempt(ctx context.Context, req attemptRequest) (int64, e
 			}
 		}
 		model, source, tier := providerInfo(req.provider, req.settings)
-		result, err := tx.ExecContext(ctx, `INSERT INTO attempts(event_id,agent,provider,model,source,requested_tier,status,started)
-			VALUES(?,?,?,?,?,?,'running',?)`, req.eventID, req.agent, req.provider, model, source, tier, e.now().UnixMilli())
+		effort := initialEffort(req.provider, req.settings)
+		result, err := tx.ExecContext(ctx, `INSERT INTO attempts(event_id,agent,provider,model,source,requested_tier,status,started,requested_effort,actual_effort,effort_source)
+			VALUES(?,?,?,?,?,?,'running',?,?,?,?)`, req.eventID, req.agent, req.provider, model, source, tier, e.now().UnixMilli(), requestedEffort(req.provider, req.settings), effort.ActualEffort, effort.EffortSource)
 		if err != nil {
 			return 0, err
 		}

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strconv"
 	"time"
 )
 
@@ -34,7 +33,7 @@ type chatRequest struct {
 	MaxTokens int           `json:"max_tokens"`
 }
 
-func runAPI(ctx context.Context, s Settings, secret []byte, policy string, input []byte, start func() error) modelResult {
+func runAPI(ctx context.Context, s Settings, secret []byte, policy string, input []byte, start func() error, capabilities ...ReasoningCapability) modelResult {
 	if !apiReady(s) {
 		return modelResult{status: "failed", message: "请先填写 API 地址和模型"}
 	}
@@ -47,25 +46,17 @@ func runAPI(ctx context.Context, s Settings, secret []byte, policy string, input
 		return modelResult{status: "failed", message: "无法解密当前用户的 API 密钥，请重新保存"}
 	}
 	defer clear(key)
-	request, err := makeAPIRequest(ctx, endpoints.GenerationURL, s.APIProtocol, s.APIModel, policy, string(input), key)
-	if err != nil {
-		return modelResult{status: "failed", message: "无法构造 API 请求"}
+	var capability ReasoningCapability
+	if len(capabilities) > 0 {
+		capability = capabilities[0]
 	}
-	if err := start(); err != nil {
-		return modelResult{status: "interrupted"}
-	}
-	res, err := apiClient.Do(request)
-	if err != nil {
-		if ctx.Err() != nil {
-			return modelResult{status: "interrupted", message: "API 请求超时或已取消", failure: contextFailure(ctx.Err())}
+	payload, sent := reasoningPayload(s.APIProtocol, s.APIModel, s.APIBaseURL, policy, string(input), s.APIEffort, capability)
+	return generateAPI(ctx, func(withReasoning bool) (*http.Request, error) {
+		if withReasoning {
+			return encodeAPIRequest(ctx, endpoints.GenerationURL, s.APIProtocol, key, payload)
 		}
-		return modelResult{status: "failed", message: "自定义 API 请求失败，请检查地址与网络", failure: apiTransportFailure(err)}
-	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return modelResult{status: "failed", message: "自定义 API 返回 HTTP " + strconv.Itoa(res.StatusCode), failure: requestFailure(res.StatusCode)}
-	}
-	return parseAPI(s.APIProtocol, res.Body)
+		return makeAPIRequest(ctx, endpoints.GenerationURL, s.APIProtocol, s.APIModel, policy, string(input), key)
+	}, s.APIProtocol, s.APIEffort, sent, start)
 }
 
 func apiTransportFailure(err error) failureCode {
@@ -80,7 +71,11 @@ func apiTransportFailure(err error) failureCode {
 }
 
 func makeAPIRequest(ctx context.Context, endpoint, protocol, model, policy, input string, key []byte) (*http.Request, error) {
-	payload, err := json.Marshal(generationPayload(protocol, model, policy, input))
+	return encodeAPIRequest(ctx, endpoint, protocol, key, generationPayload(protocol, model, policy, input))
+}
+
+func encodeAPIRequest(ctx context.Context, endpoint, protocol string, key []byte, body any) (*http.Request, error) {
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}

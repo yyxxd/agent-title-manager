@@ -23,6 +23,7 @@ type Settings struct {
 	APIProtocol     string `json:"apiProtocol"`
 	APIBaseURL      string `json:"apiBaseUrl"`
 	APIModel        string `json:"apiModel"`
+	APIEffort       string `json:"apiEffort"`
 	HasAPIKey       bool   `json:"hasApiKey"`
 	FallbackEnabled bool   `json:"fallbackEnabled"`
 	MaxTitleLength  int    `json:"maxTitleLength"`
@@ -35,6 +36,7 @@ type settingsPatch struct {
 	APIProtocol     *string         `json:"apiProtocol"`
 	APIBaseURL      *string         `json:"apiBaseUrl"`
 	APIModel        *string         `json:"apiModel"`
+	APIEffort       *string         `json:"apiEffort"`
 	APIKey          *string         `json:"apiKey"`
 	FallbackEnabled *bool           `json:"fallbackEnabled"`
 	MaxTitleLength  json.RawMessage `json:"maxTitleLength"`
@@ -66,9 +68,9 @@ func (s Settings) nativeChoice(provider string) (model, effort string) {
 func loadSettings(ctx context.Context, q queryer) (Settings, []byte, error) {
 	var s Settings
 	var secret []byte
-	err := q.QueryRowContext(ctx, `SELECT provider,codex_model,codex_effort,claude_model,claude_effort,fast,api_protocol,api_url,api_model,api_key,fallback,max_length,api_legacy
+	err := q.QueryRowContext(ctx, `SELECT provider,codex_model,codex_effort,claude_model,claude_effort,fast,api_protocol,api_url,api_model,api_key,fallback,max_length,api_legacy,api_effort
 		FROM settings WHERE id=1`).Scan(&s.Provider, &s.CodexModel, &s.CodexEffort, &s.ClaudeModel, &s.ClaudeEffort,
-		&s.Fast, &s.APIProtocol, &s.APIBaseURL, &s.APIModel, &secret, &s.FallbackEnabled, &s.MaxTitleLength, &s.apiLegacy)
+		&s.Fast, &s.APIProtocol, &s.APIBaseURL, &s.APIModel, &secret, &s.FallbackEnabled, &s.MaxTitleLength, &s.apiLegacy, &s.APIEffort)
 	s.HasAPIKey = len(secret) > 0
 	return s, secret, err
 }
@@ -120,9 +122,9 @@ func (e *Engine) saveSettings(ctx context.Context, p settingsPatch) (Settings, e
 		}
 		s.HasAPIKey = len(key) > 0
 		_, err = tx.ExecContext(ctx, `UPDATE settings SET provider=?,codex_model=?,codex_effort=?,claude_model=?,claude_effort=?,
-			fast=?,api_protocol=?,api_url=?,api_model=?,api_key=?,fallback=?,max_length=?,api_legacy=? WHERE id=1`,
+			fast=?,api_protocol=?,api_url=?,api_model=?,api_key=?,fallback=?,max_length=?,api_legacy=?,api_effort=? WHERE id=1`,
 			s.Provider, s.CodexModel, s.CodexEffort, s.ClaudeModel, s.ClaudeEffort, s.Fast, s.APIProtocol,
-			s.APIBaseURL, s.APIModel, key, s.FallbackEnabled, s.MaxTitleLength, s.apiLegacy)
+			s.APIBaseURL, s.APIModel, key, s.FallbackEnabled, s.MaxTitleLength, s.apiLegacy, s.APIEffort)
 		return s, err
 	})
 }
@@ -134,6 +136,7 @@ func (p settingsPatch) draft(saved Settings) (Settings, error) {
 	patch(&s.APIProtocol, p.APIProtocol)
 	patch(&s.APIBaseURL, p.APIBaseURL)
 	patch(&s.APIModel, p.APIModel)
+	s.applyAPIEffort(saved, p.APIEffort)
 	patch(&s.FallbackEnabled, p.FallbackEnabled)
 	if len(p.MaxTitleLength) > 0 {
 		if err := json.Unmarshal(p.MaxTitleLength, &s.MaxTitleLength); err != nil || string(p.MaxTitleLength) == "null" {
@@ -173,6 +176,9 @@ func validateSettings(s *Settings) error {
 	}
 	if !validNativeValue(s.CodexEffort) || !validNativeValue(s.ClaudeEffort) {
 		return errors.New("思考强度格式无效")
+	}
+	if !validEffort(s.APIEffort) {
+		return errors.New("自定义 API 思考强度格式无效")
 	}
 	if s.MaxTitleLength != shortTitleLength && s.MaxTitleLength != detailedTitleLength {
 		return errors.New("标题长度只能选择简短或详细预设")

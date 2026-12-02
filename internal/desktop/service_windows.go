@@ -237,7 +237,7 @@ func (s *Service) startChangeEmitter() {
 	}()
 }
 
-var engineMethods = []string{"providers.test", "providers.models", "providers.subscriptionModels", "providers.endpoints", "stats.daily", "stats.range", "records.list", "records.open", "records.counts", "records.markRead", "sync.retry", "sync.adopt"}
+var engineMethods = []string{"providers.test", "providers.models", "providers.reasoning", "providers.subscriptionModels", "providers.endpoints", "stats.daily", "stats.range", "records.list", "records.open", "records.counts", "records.markRead", "sync.retry", "sync.adopt"}
 var pluginMethods = []string{"plugins.list", "plugins.install", "plugins.update", "plugins.enable", "plugins.disable"}
 
 func (s *Service) Call(ctx context.Context, method string, body string) (any, error) {
@@ -301,6 +301,6 @@ func (s *Service) publicSettings(ctx context.Context, method string, body json.R
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, err
 	}
-	return canonicalParams(fields, "provider", "codexModel", "codexEffort", "claudeModel", "claudeEffort", "fast", "apiProtocol", "apiBaseUrl", "apiModel",
+	return canonicalParams(fields, "provider", "codexModel", "codexEffort", "claudeModel", "claudeEffort", "fast", "apiProtocol", "apiBaseUrl", "apiModel", "apiEffort",
 		"hasApiKey", "fallbackEnabled", "maxTitleLength")
 }

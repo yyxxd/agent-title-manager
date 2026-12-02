@@ -25,6 +25,7 @@ type providerTest struct {
 	APIProtocol    *string `json:"apiProtocol"`
 	APIBaseURL     *string `json:"apiBaseUrl"`
 	APIModel       *string `json:"apiModel"`
+	APIEffort      *string `json:"apiEffort"`
 	APIKey         *string `json:"apiKey"`
 	MaxTitleLength *int    `json:"maxTitleLength"`
 }
@@ -48,6 +49,7 @@ func (e *Engine) testProvider(ctx context.Context, p providerTest) (testResult, 
 	patch(&s.APIProtocol, p.APIProtocol)
 	patch(&s.APIBaseURL, p.APIBaseURL)
 	patch(&s.APIModel, p.APIModel)
+	s.applyAPIEffort(saved, p.APIEffort)
 	s.apiLegacy = saved.useLegacy(s.APIProtocol, s.APIBaseURL)
 	if err := validateSettings(&s); err != nil {
 		return testResult{}, err
@@ -91,6 +93,9 @@ func draftAPIKey(saved Settings, base string, secret []byte, key *string) ([]byt
 	return secret, nil
 }
 
+var errStale = errors.New("会话已发生变化")
+var errDisabled = errors.New("命名插件已停用")
+
 func (e *Engine) runProvider(ctx context.Context, req attemptRequest, start func() error) modelResult {
 	policy, prompt, err := providerPrompt(req.payload, req.settings.MaxTitleLength, req.feedback)
 	if err != nil {
@@ -98,7 +103,13 @@ func (e *Engine) runProvider(ctx context.Context, req attemptRequest, start func
 	}
 	switch req.provider {
 	case "api":
-		return runAPI(ctx, req.settings, req.secret, policy, prompt, start)
+		s := req.settings
+		var capability ReasoningCapability
+		if s.APIEffort != "" {
+			index, _ := e.reasoningSnapshot()
+			capability = index.resolve(s.APIProtocol, s.APIBaseURL, s.APIModel)
+		}
+		return runAPI(ctx, s, req.secret, policy, prompt, start, capability)
 	case "claude":
 		return e.runClaude(ctx, req.settings, policy, prompt, start)
 	default:
