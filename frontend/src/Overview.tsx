@@ -19,8 +19,10 @@ import {
   type Plugin,
   type Settings,
 } from './rpc';
+import { STALE_TIME, statsDailyKey, statsRangeKey } from './lib/cacheKeys';
+import { useCachedQuery } from './lib/useCachedQuery';
 import { Segmented } from './Segmented';
-import { StatusNotice, useLoad } from './ui';
+import { StatusNotice } from './ui';
 
 type DatePreset = 'today' | '7d' | 'all' | 'custom';
 
@@ -40,14 +42,12 @@ const agentDescriptions: Record<string, string> = {
 };
 
 export function Overview({
-  revision,
   plugins,
   settings,
   unread,
   onNavigate,
   onRefreshShell,
 }: {
-  revision: number;
   plugins: Plugin[];
   settings?: Settings;
   unread: number;
@@ -58,7 +58,6 @@ export function Overview({
   const [preset, setPreset] = useState<DatePreset>('today');
   const [customRange, setCustomRange] = useState<DateRange>({ start: today, end: today });
   const [popoverOpen, setPopoverOpen] = useState(false);
-  const [refresh, setRefresh] = useState(0);
   const [agentFilter, setAgentFilter] = useState<string>('all');
   const popoverAnchorRef = useRef<HTMLDivElement>(null);
   const customButtonRef = useRef<HTMLButtonElement>(null);
@@ -83,15 +82,20 @@ export function Overview({
           ? { start: ALL_TIME_START, end: today }
           : customRange;
 
-  const { value: snapshot, error, loading } = useLoad(
-    async () => ({
+  const statsKey =
+    activeRange.start === activeRange.end
+      ? statsDailyKey(activeRange.start)
+      : statsRangeKey(activeRange.start, activeRange.end);
+
+  const { value: snapshot, error, loading, refresh: refreshStats } = useCachedQuery(
+    statsKey,
+    async (signal) => ({
       range: activeRange,
       stats: await (activeRange.start === activeRange.end
-        ? rpc<Daily>('stats.daily', { date: activeRange.start })
-        : rpc<Daily>('stats.range', activeRange)),
+        ? rpc<Daily>('stats.daily', { date: activeRange.start }, { signal })
+        : rpc<Daily>('stats.range', activeRange, { signal })),
     }),
-    `${activeRange.start}:${activeRange.end}:${refresh}:${revision}`,
-    { retainValue: true },
+    { staleTimeMs: STALE_TIME.stats, retainPreviousKeyValue: true },
   );
   const value = snapshot?.stats;
 
@@ -223,7 +227,7 @@ export function Overview({
             aria-label="刷新统计"
             disabled={loading}
             onClick={() => {
-              setRefresh((v) => v + 1);
+              refreshStats();
               onRefreshShell();
             }}
           >

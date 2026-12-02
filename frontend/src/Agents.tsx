@@ -1,6 +1,9 @@
 import { AlertCircle, CheckCircle2, Plus, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { AgentIcon } from './icons';
+import { CACHE_KEYS, STALE_TIME } from './lib/cacheKeys';
+import { pageCache } from './lib/pageCache';
+import { useCachedQuery } from './lib/useCachedQuery';
 import {
   dismissFailedBanner,
   dismissUpgradedBanner,
@@ -11,7 +14,7 @@ import {
 import { PluginModal, type PluginModalState } from './PluginModal';
 import { rpc, type Plugin, type PluginListResponse } from './rpc';
 import { toast } from './toast';
-import { StatusNotice, Switch, useAction, useLoad } from './ui';
+import { StatusNotice, Switch, useAction } from './ui';
 
 const builtinDescriptions: Record<string, string> = {
   codex: '为本地 Codex 会话自动生成标题。',
@@ -30,9 +33,12 @@ const statusPillMeta: Record<string, { className: string; dot: string; label: st
 };
 
 export function Agents({ onChanged }: { onChanged: () => void }) {
-  const [refresh, setRefresh] = useState(0);
   const [modal, setModal] = useState<PluginModalState | null>(null);
-  const { value, error, loading } = useLoad(() => rpc<PluginListResponse>('plugins.list'), refresh);
+  const { value, error, loading, refresh } = useCachedQuery(
+    CACHE_KEYS.plugins,
+    (signal) => rpc<PluginListResponse>('plugins.list', {}, { signal }),
+    { staleTimeMs: STALE_TIME.plugins },
+  );
   const action = useAction();
   const { result: autoUpdate, upgradedDismissed, failedDismissed } = usePluginAutoUpdate();
 
@@ -41,10 +47,12 @@ export function Agents({ onChanged }: { onChanged: () => void }) {
   }, [value?.autoUpdate]);
 
   useEffect(() => {
-    const refreshStatus = () => setRefresh((n) => n + 1);
+    const refreshStatus = () => {
+      if (!pageCache.isFresh(CACHE_KEYS.plugins, STALE_TIME.plugins)) refresh();
+    };
     window.addEventListener('focus', refreshStatus);
     return () => window.removeEventListener('focus', refreshStatus);
-  }, []);
+  }, [refresh]);
 
   const items = value?.items ?? [];
   const builtin = items.filter((item) => item.kind === 'builtin');
@@ -64,7 +72,6 @@ export function Agents({ onChanged }: { onChanged: () => void }) {
   const showUpgradedBanner = upgradedItems.length > 0 && !upgradedDismissed;
 
   function reload(successMessage?: string) {
-    setRefresh((n) => n + 1);
     onChanged();
     if (successMessage) toast.success(successMessage);
   }

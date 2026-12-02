@@ -1,7 +1,7 @@
 import { AlertCircle } from 'lucide-react';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Modal } from './components/Modal';
-import { errorText } from './rpc';
+import { errorText, isAbortError } from './rpc';
 import { toast } from './toast';
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -133,19 +133,19 @@ export function ConfirmDialog({
 }
 
 export function useLoad<T>(
-  load: () => Promise<T>,
+  load: (signal: AbortSignal) => Promise<T>,
   key: string | number,
   { retainValue = false } = {},
 ): { value?: T; error?: string; loading: boolean } {
   const [state, setState] = useState<{ key: string | number; value?: T; error?: string }>();
   useEffect(() => {
-    let cancelled = false;
-    load().then(
+    const controller = new AbortController();
+    load(controller.signal).then(
       (value) => {
-        if (!cancelled) setState({ key, value });
+        if (!controller.signal.aborted) setState({ key, value });
       },
-      (error) => {
-        if (!cancelled) {
+      (error: unknown) => {
+        if (!controller.signal.aborted && !isAbortError(error)) {
           setState((previous) => ({
             key,
             value: retainValue ? previous?.value : undefined,
@@ -155,7 +155,7 @@ export function useLoad<T>(
       },
     );
     return () => {
-      cancelled = true;
+      controller.abort();
     };
     // 调用方负责保证 load 与 key 生命周期一致，避免每次渲染重复请求。
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -186,6 +186,10 @@ export function useAction() {
         setStatus({ busy: false, message: mode === 'inline' ? message || undefined : undefined });
         if (mode === 'toast' && message) toast.success(message);
       } catch (error) {
+        if (isAbortError(error)) {
+          setStatus({ busy: false });
+          return;
+        }
         const text = errorText(error);
         const mode = error instanceof InlineActionError ? 'inline' : feedback.failure ?? 'inline';
         setStatus({ busy: false, error: mode === 'inline' ? text : undefined });

@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
+import { STALE_TIME, subscriptionModelsKey } from './lib/cacheKeys';
+import { useCachedQuery } from './lib/useCachedQuery';
 import { rpc, type NativeProvider, type Settings, type SubscriptionCatalog, type SubscriptionModel } from './rpc';
-import { InlineActionError, useLoad } from './ui';
+import { InlineActionError } from './ui';
 
 export type NativeChoice = { model: string; effort: string };
 
@@ -19,22 +21,25 @@ function withNativeChoice(settings: Settings, provider: NativeProvider, choice: 
 }
 
 export function useSubscription(provider: Settings['provider']) {
-  const [revision, setRevision] = useState(0);
   const force = useRef(false);
-  const { value, error, loading } = useLoad(() => {
-    if (provider === 'api') return Promise.resolve(undefined);
-    const refresh = force.current;
-    force.current = false;
-    return rpc<SubscriptionCatalog>('providers.subscriptionModels', { provider, refresh });
-  }, `${provider}:${revision}`);
+  const key = provider === 'api' ? null : subscriptionModelsKey(provider);
+  const { value, error, loading, refresh } = useCachedQuery(
+    key,
+    (signal) => {
+      const shouldRefresh = force.current;
+      force.current = false;
+      return rpc<SubscriptionCatalog>('providers.subscriptionModels', { provider, refresh: shouldRefresh }, { signal });
+    },
+    { staleTimeMs: STALE_TIME.subscriptionModels },
+  );
   return {
     value,
     error,
     loading: provider !== 'api' && loading,
     refresh: () => {
-      if (loading || force.current) return;
+      if (provider === 'api' || loading || force.current) return;
       force.current = true;
-      setRevision((old) => old + 1);
+      refresh();
     },
   };
 }

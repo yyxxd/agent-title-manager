@@ -1,4 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { CACHE_KEYS, recordsListKey, STALE_TIME } from '../lib/cacheKeys';
+import { pageCache } from '../lib/pageCache';
 import { rpc, type RecordList } from '../rpc';
 import type { RecordFilter } from './messages';
 import { createRecordsController } from './recordsController';
@@ -6,22 +8,34 @@ import { createRecordsController } from './recordsController';
 export function useRecords({
   initialFilter = 'all',
   pauseAutoRefresh = false,
+  unread,
   onOpened,
 }: {
   initialFilter?: RecordFilter;
   pauseAutoRefresh?: boolean;
+  unread?: number;
   onOpened: (unread: number) => void;
 }) {
   const onOpenedRef = useRef(onOpened);
   onOpenedRef.current = onOpened;
+  const unreadRef = useRef(unread);
+  unreadRef.current = unread;
 
   const controllerRef = useRef<ReturnType<typeof createRecordsController> | null>(null);
   if (!controllerRef.current) {
     controllerRef.current = createRecordsController({
       initialFilter,
-      fetchRecords: (params) => rpc<RecordList>('records.list', params),
+      getCached: (params) => pageCache.peek<RecordList>(recordsListKey(params), STALE_TIME.records),
+      shouldMarkRead: () =>
+        (unreadRef.current ?? 1) > 0 || !pageCache.isFresh(CACHE_KEYS.recordCounts, STALE_TIME.recordCounts),
+      fetchRecords: (params, options) =>
+        pageCache.fetch(
+          recordsListKey(params),
+          (signal) => rpc<RecordList>('records.list', params, { signal }),
+          { signal: options?.signal, force: options?.force, staleTimeMs: STALE_TIME.records },
+        ),
       markRead: () => rpc<{ accepted: boolean }>('records.markRead'),
-      onOpened: (unread) => onOpenedRef.current(unread),
+      onOpened: (nextUnread) => onOpenedRef.current(nextUnread),
     });
   }
   const controller = controllerRef.current;

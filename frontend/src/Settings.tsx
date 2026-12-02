@@ -1,11 +1,18 @@
 import { useState } from 'react';
 import { AppearanceRow, type AppearanceControl } from './Appearance';
+import { CACHE_KEYS, STALE_TIME } from './lib/cacheKeys';
+import { pageCache } from './lib/pageCache';
+import { useCachedQuery } from './lib/useCachedQuery';
 import { rpc, type Preferences } from './rpc';
 import { UpdateSection } from './Update';
-import { ConfirmDialog, StatusNotice, Switch, useAction, useLoad } from './ui';
+import { ConfirmDialog, StatusNotice, Switch, useAction } from './ui';
 
 export function Settings({ appearance }: { appearance: AppearanceControl }) {
-  const { value, error } = useLoad(() => rpc<Preferences>('desktop.get'), 'desktop');
+  const { value, error } = useCachedQuery(
+    CACHE_KEYS.desktop,
+    (signal) => rpc<Preferences>('desktop.get', {}, { signal }),
+    { staleTimeMs: STALE_TIME.desktop },
+  );
   const [startup, setStartup] = useState<boolean>();
   const [quitOpen, setQuitOpen] = useState(false);
   const action = useAction();
@@ -18,6 +25,7 @@ export function Settings({ appearance }: { appearance: AppearanceControl }) {
       try {
         const persisted = await rpc<Preferences>('desktop.startup', { enabled: next });
         setStartup(persisted.startup);
+        pageCache.set(CACHE_KEYS.desktop, persisted);
         return persisted.startup ? '已开启登录自动运行' : '已关闭登录自动运行';
       } catch (err) {
         setStartup(enabled);
