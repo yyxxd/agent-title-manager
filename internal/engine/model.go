@@ -248,7 +248,7 @@ func (e *Engine) attemptEnabled(ctx context.Context, req attemptRequest) bool {
 }
 
 func (e *Engine) startAttempt(ctx context.Context, req attemptRequest) (int64, error) {
-	return transact(ctx, e.db, func(tx *sql.Tx) (int64, error) {
+	id, err := transact(ctx, e.db, func(tx *sql.Tx) (int64, error) {
 		if req.eventID != nil {
 			var current bool
 			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e JOIN sessions s
@@ -271,6 +271,10 @@ func (e *Engine) startAttempt(ctx context.Context, req attemptRequest) (int64, e
 		}
 		return result.LastInsertId()
 	})
+	if err == nil && req.eventID != nil {
+		e.notifyChange("model.started")
+	}
+	return id, err
 }
 
 func providerInfo(provider string, s Settings) (model, source, tier string) {

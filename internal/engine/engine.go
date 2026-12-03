@@ -171,7 +171,7 @@ func (e *Engine) Handle(ctx context.Context, method string, params json.RawMessa
 	value, err := e.handle(ctx, method, params)
 	if err == nil {
 		switch method {
-		case "event.submit", "title.claim", "title.ack", "title.defer", "records.markRead", "records.open", "sync.retry", "sync.adopt", "records.releaseProtection":
+		case "event.submit", "title.ack", "title.defer", "records.open", "sync.retry", "sync.adopt", "records.releaseProtection":
 			e.notifyChange(method)
 		}
 	}
