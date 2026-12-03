@@ -114,7 +114,7 @@ export function createRecordsController(deps: RecordsControllerDeps) {
     void deps.markRead().catch(() => undefined);
   }
 
-  function loadCurrent(force = false) {
+  function loadCurrent(force = false, silent = false) {
     if (disposed) return;
     abortActive();
     const params = buildRecordsParams({
@@ -140,7 +140,7 @@ export function createRecordsController(deps: RecordsControllerDeps) {
     activeAbort = controller;
     setState({
       data: cached?.data ?? state.data,
-      loading: true,
+      loading: state.loading || !silent || state.data === undefined,
       error: undefined,
     });
     void deps.fetchRecords(params, { signal: controller.signal, force }).then(
@@ -251,14 +251,14 @@ export function createRecordsController(deps: RecordsControllerDeps) {
         if (!state.hasUpdates) setState({ hasUpdates: true });
         return;
       }
-      loadCurrent(true);
+      loadCurrent(true, true);
       if (typeof payload?.unread === 'number' && payload.unread > 0) {
         markAllReadAsync();
       }
     },
     onNamesUpdated: () => {
       if (disposed) return;
-      loadCurrent(true);
+      loadCurrent(true, true);
     },
     onFocusVisible: (visible: boolean) => {
       if (disposed || !visible) return;
@@ -266,7 +266,7 @@ export function createRecordsController(deps: RecordsControllerDeps) {
       if (current - lastFocusRefresh < focusThrottleMs) return;
       lastFocusRefresh = current;
       if (state.cursors.length === 0 && !paused) {
-        loadCurrent(false);
+        loadCurrent(false, true);
       }
     },
   };

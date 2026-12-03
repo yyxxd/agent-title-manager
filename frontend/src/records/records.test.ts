@@ -192,6 +192,50 @@ describe('createRecordsController', () => {
     ctrl2.dispose();
   });
 
+  it.each(['onRecordsChanged', 'onNamesUpdated', 'onFocusVisible'] as const)(
+    'refreshes existing data silently on %s',
+    async (event) => {
+      const request = deferred<RecordList>();
+      const original = makeList([makeItem({ status: 'running' })]);
+      const updated = makeList([makeItem({ status: 'applied' })]);
+      const ctrl = createRecordsController({
+        fetchRecords: vi.fn(() => request.promise).mockResolvedValueOnce(original),
+        markRead: () => Promise.resolve({ accepted: true }),
+        onOpened: vi.fn(),
+      });
+      ctrl.start();
+      await Promise.resolve();
+
+      const loading: boolean[] = [];
+      ctrl.subscribe(() => loading.push(ctrl.getSnapshot().loading));
+      if (event === 'onFocusVisible') ctrl.onFocusVisible(true);
+      else ctrl[event]();
+      expect(ctrl.getSnapshot()).toMatchObject({ data: original, loading: false });
+
+      request.resolve(updated);
+      await Promise.resolve();
+      expect(ctrl.getSnapshot()).toMatchObject({ data: updated, loading: false });
+      expect(loading).not.toContain(true);
+      ctrl.dispose();
+    },
+  );
+
+  it('shows loading while an event refresh has no initial data', async () => {
+    const request = deferred<RecordList>();
+    const ctrl = createRecordsController({
+      fetchRecords: () => request.promise,
+      markRead: () => Promise.resolve({ accepted: true }),
+      onOpened: vi.fn(),
+    });
+    ctrl.onRecordsChanged();
+    expect(ctrl.getSnapshot().loading).toBe(true);
+    expect(ctrl.getSnapshot().data).toBeUndefined();
+    request.resolve(makeList([]));
+    await Promise.resolve();
+    expect(ctrl.getSnapshot().loading).toBe(false);
+    ctrl.dispose();
+  });
+
   it('auto-refreshes page 1 on records:changed and shows banner on page 2+', async () => {
     const calls: RecordsQueryParams[] = [];
     const markRead = vi.fn(() => Promise.resolve({ accepted: true }));

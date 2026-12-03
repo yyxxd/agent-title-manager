@@ -36,7 +36,7 @@ func (e *Engine) claim(ctx context.Context, p claimRequest) (claimResponse, erro
 	}
 	e.activeMu.Lock()
 	defer e.activeMu.Unlock()
-	manual := false
+	manual, changed := false, false
 	result, err := transact(ctx, e.db, func(tx *sql.Tx) (claimResponse, error) {
 		s, err := loadSession(ctx, tx, p.Agent, p.SessionID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -72,6 +72,7 @@ func (e *Engine) claim(ctx context.Context, p claimRequest) (claimResponse, erro
 		if s.title != p.CurrentTitle {
 			status, err = e.observeChangedTitle(ctx, tx, p, s)
 			manual = status == "stale"
+			changed = manual
 			return claimResponse{Status: status}, err
 		}
 		if status != "candidate" && status != "claimed" && !s.manual && s.title == "" {
@@ -90,9 +91,13 @@ func (e *Engine) claim(ctx context.Context, p claimRequest) (claimResponse, erro
 		if s.manual || c.BaseTitle != p.CurrentTitle {
 			return claimResponse{Status: "stale"}, nil
 		}
+		changed = status == "candidate"
 		return e.issueClaim(ctx, tx, c, status)
 	})
 	if err == nil {
+		if changed {
+			e.notifyChange("title.claim")
+		}
 		if manual {
 			e.cancelSuperseded(p.Agent, p.SessionID, false)
 		}

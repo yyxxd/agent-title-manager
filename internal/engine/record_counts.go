@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 )
 
@@ -38,9 +37,16 @@ func (e *Engine) recordCounts(ctx context.Context, p listRequest) (recordCounts,
 }
 
 func (e *Engine) markRecordsRead(ctx context.Context) (accepted, error) {
-	result, err := transact(ctx, e.db, func(tx *sql.Tx) (accepted, error) {
-		_, err := tx.ExecContext(ctx, `UPDATE events SET reminder_read=1 WHERE reminder_read=0`)
-		return accepted{Accepted: err == nil}, err
-	})
-	return result, err
+	result, err := e.db.ExecContext(ctx, `UPDATE events AS e SET reminder_read=1 WHERE `+recordUnread)
+	if err != nil {
+		return accepted{}, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return accepted{}, err
+	}
+	if affected > 0 {
+		e.notifyChange("records.markRead")
+	}
+	return accepted{Accepted: true}, nil
 }
