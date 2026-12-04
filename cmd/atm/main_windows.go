@@ -36,6 +36,7 @@ func main() {
 }
 
 func run() error {
+	engine.SetBuildVersion(desktop.BuildVersion())
 	dir, scope, err := ipc.Profile()
 	if err != nil {
 		return err
