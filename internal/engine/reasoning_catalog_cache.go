@@ -142,7 +142,7 @@ func (e *Engine) closeReasoningCatalog() {
 }
 
 func fetchModelsDev(ctx context.Context, endpoint string) (reasoningSnapshot, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	req, err := newUpstreamRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return reasoningSnapshot{}, err
 	}

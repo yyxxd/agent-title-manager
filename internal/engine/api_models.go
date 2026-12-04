@@ -121,7 +121,7 @@ func fetchModels(ctx context.Context, endpoint, protocol string, key []byte) (mo
 }
 
 func requestModelPage(ctx context.Context, endpoint, protocol string, key []byte, cursorName, cursor string) (modelPage, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	req, err := newUpstreamRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return modelPage{}, errors.New("无法构造模型列表请求")
 	}
