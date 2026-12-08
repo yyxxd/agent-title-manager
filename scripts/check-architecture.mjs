@@ -2,6 +2,11 @@ import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join, relative } from 'node:path';
 const root = fileURLToPath(new URL('..', import.meta.url));
+const agentGuidance = await readFile(join(root, 'AGENTS.md'));
+const agentLines = agentGuidance.toString('utf8').replace(/\r?\n$/, '').split(/\r?\n/).length;
+if (agentGuidance.length > 500 || agentLines > 15) {
+  throw new Error(`AGENTS.md exceeds 500 bytes or 15 lines: ${agentGuidance.length} bytes, ${agentLines} lines`);
+}
 const service = await readFile(join(root, 'internal', 'desktop', 'service_windows.go'), 'utf8');
 if (/engine\.AddRecordNames\s*\(/.test(service)) throw new Error('service_windows.go must not synchronously resolve record names');
 if (/exec\.Command(?:Context)?\s*\(|\.Run\(\)|\.Output\(\)/.test(service)) throw new Error('new synchronous host CLI call found in desktop service');

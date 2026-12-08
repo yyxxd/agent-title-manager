@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/yyxxd/agent-title-manager/internal/engine"
 )
 
 var (
@@ -66,10 +68,10 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 		if !bound || at.Title == nil {
 			return fmt.Errorf("%w: 无法重新核验原生会话与 Orca 位置的绑定", ErrNativePending)
 		}
-		if *at.Title != *prior.Title || at.Agent != prior.Agent || at.Kind != prior.Kind ||
-			(at.Kind == "terminal" && (at.Handle != prior.Handle || at.PaneKey != prior.PaneKey)) {
+		if !sameSyncPlace(at, prior) || *at.Title != *prior.Title {
 			return fmt.Errorf("%w: 原生核验期间 Orca 位置已改变", ErrSkipped)
 		}
+		originBefore := syncPlaceOrigin(ctx, at, checks)
 		reader := checks.read
 		if agent == "antigravity" && at.Kind == "chat" && checks.readChat != nil {
 			reader = checks.readChat
@@ -81,14 +83,16 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 		if observed != title {
 			return ErrNativeStale
 		}
-		if at.Kind == "terminal" {
-			live, err := terminalLayout(ctx, run, strings.TrimPrefix(at.ID, idPrefix), at)
-			if err != nil || *live.Title != *at.Title || live.Handle != at.Handle || live.PaneTitle != at.PaneTitle {
-				return fmt.Errorf("%w: terminal title or layout changed", ErrSkipped)
-			}
+		live, bound := discover(ctx, run, checks.validate, agent, session, handle, prior.ID, prior.Kind, []time.Duration{0})
+		if !bound || !sameSyncPlace(live, at) || live.Title == nil ||
+			*live.Title != *at.Title || live.PaneTitle != at.PaneTitle {
+			return fmt.Errorf("%w: 原生读回期间 Orca 绑定或标题已改变", ErrSkipped)
+		}
+		origin := syncPlaceOrigin(ctx, live, checks)
+		if originBefore != origin {
+			return fmt.Errorf("%w: Orca 标题归属已改变", ErrSkipped)
 		}
 		if agent == "antigravity" && at.Kind == "chat" && *at.Title != title {
-			origin := resolvePlaceOrigin(ctx, at, checks.origin)
 			if origin == titleManual {
 				if checks.matchManaged == nil {
 					return fmt.Errorf("%w: Orca chat title is protected", ErrSkipped)
@@ -101,8 +105,21 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 				return fmt.Errorf("%w: Orca chat title is protected", ErrSkipped)
 			}
 		}
-		return nil
+		return engine.CheckSyncTarget(ctx, origin)
 	})
+}
+
+func syncPlaceOrigin(ctx context.Context, at place, checks syncChecks) string {
+	if at.Kind == "chat" && checks.origin == nil {
+		return titleUnknown
+	}
+	return resolvePlaceOrigin(ctx, at, checks.origin)
+}
+
+func sameSyncPlace(a, b place) bool {
+	return strings.TrimPrefix(a.ID, idPrefix) == strings.TrimPrefix(b.ID, idPrefix) &&
+		a.Agent == b.Agent && a.Kind == b.Kind && a.HostID == b.HostID &&
+		(a.Kind != "terminal" || a.PaneKey == b.PaneKey && a.Handle == b.Handle)
 }
 
 func syncTitle(ctx context.Context, run runCLI, id, expected, title string, verify preflight) error {
@@ -134,7 +151,7 @@ func syncTitle(ctx context.Context, run runCLI, id, expected, title string, veri
 	}
 	writeErr := call(ctx, run, nil, writeArgs...)
 	after, readErr := observeForAgent(ctx, run, rawID, before.Agent)
-	if readErr == nil && *after.Title == title {
+	if readErr == nil && sameSyncPlace(after, before) && *after.Title == title {
 		return nil
 	}
 	cause := errors.Join(writeErr, readErr)

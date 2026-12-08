@@ -55,7 +55,7 @@ Closing the window minimizes the app to the system tray; quit from the tray menu
 <summary>Usage Metrics & Auto-Updates</summary>
 
 - **Overview metrics**: shows local-date renames and known token usage (input + output, with cache counted in input). Calls without reported usage are counted separately. Connection tests are excluded from naming token totals.
-- **In-app updates**: checks the latest stable GitHub release in the background and verifies the Ed25519 signature manifest and installer SHA-256 before updating (see [`docs/update-signing.md`](./docs/update-signing.md)). Exit from the tray before manual over-install; disable enabled adapters before uninstalling.
+- **In-app updates**: checks the latest stable GitHub release in the background and verifies the Ed25519 signature manifest and installer SHA-256 before updating. Exit from the tray before manual over-install; disable enabled adapters before uninstalling.
 
 </details>
 

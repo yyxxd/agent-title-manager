@@ -1,10 +1,8 @@
-# Agent Title Manager 协作规范
+# 本地校验
 
-- 标题归属要看宿主证据。非空标题来源不明时按用户命名保护，不能凭样式推断它是自动名。手动锁定与模型决定保留标题是两回事。向受保护的 Orca 目标同步前，核实用户授权及现场会话绑定。
-- 宿主配置冲突时保留原值。区分插件入口已登记、用户已信任和当前版本实际运行。只有真实 Hook 或宿主观察能证明运行，尤其是升级、换配置目录或重新登记后。
-- 界面用用户能理解的语言，只展示完成任务所需的信息。精简时保留操作入口、禁用和等待状态、错误反馈，以及窄窗、展开和键盘操作所需的可见状态。
-- 更新说明用简体中文讲清用户能感知的影响，把升级注意事项和重要变化放在前面。说明随 annotated tag 进入发布流程，规则见 [校验脚本](packaging/read-release-notes.ps1)。
-- 正式更新签名是否启用，要现场核对发布产物和实际运行构建。只在获授权的范围内操作生产密钥、正式发布和安装，验收使用隔离路径及临时密钥。见 [更新签名](docs/update-signing.md)。
-- `internal/engine/naming*.md` 是嵌入应用的命名提示词。调整命名策略时按运行时资产审查，连同实际命名行为一起验证。
+- `go vet ./...`、`go test ./...`
+- `pnpm --dir frontend` 分别执行 `lint`、`typecheck`、`build`、`test`
+- `./packaging/read-release-notes.test.ps1`（验证 `packaging/read-release-notes.ps1`）
+- `node scripts/check-architecture.mjs`
 
-插件开发及操作入口见 [插件开发](docs/authoring.md)、[插件管理](docs/plugin-management.md)和 [本机协议](docs/protocol.md)。
+严禁触碰本机真实安装或推送发布。`internal/engine/naming*.md` 属于运行资产，勿作为规则删除。

@@ -20,10 +20,22 @@ type SyncTarget struct {
 
 type syncTargetKey struct{}
 
+type syncTargetState struct {
+	target SyncTarget
+	check  func(context.Context, string) error
+}
+
 // SyncTargetFromContext returns the native observation required by the host syncer.
 func SyncTargetFromContext(ctx context.Context) (SyncTarget, bool) {
-	target, ok := ctx.Value(syncTargetKey{}).(SyncTarget)
-	return target, ok
+	state, ok := ctx.Value(syncTargetKey{}).(syncTargetState)
+	return state.target, ok
+}
+
+func CheckSyncTarget(ctx context.Context, liveOrigin string) error {
+	if state, ok := ctx.Value(syncTargetKey{}).(syncTargetState); ok {
+		return state.check(ctx, liveOrigin)
+	}
+	return ctx.Err()
 }
 
 type idRequest struct {
@@ -31,7 +43,7 @@ type idRequest struct {
 }
 
 const currentSyncSession = `EXISTS(SELECT 1 FROM sessions s WHERE s.agent=e.agent
-	AND s.session_id=e.session_id AND s.title=e.title AND s.orca_id=e.orca_id)`
+	AND s.session_id=e.session_id AND s.title=e.title AND s.orca_id=e.orca_id AND (e.native_only=1 OR s.manual=0))`
 
 // A newer synchronization for the same title supersedes an older failure. Checks
 // with no synchronization state leave the earlier failure actionable.
@@ -69,7 +81,24 @@ func syncPolicy(id string, expected *string, origin, managed, title string) stri
 	}
 }
 
-type syncJob struct{ id, agent, sessionID, orcaID, expected, title, nativeHandle string }
+type syncJob struct {
+	id, agent, sessionID, orcaID, expected, title, nativeHandle, revision string
+	origin, managed                                                       string
+	protectionEpoch                                                       int64
+	manual                                                                bool
+}
+
+func (job syncJob) check(ctx context.Context, q queryer) error {
+	var current bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e JOIN sessions s USING(agent,session_id)
+		WHERE e.id=? AND e.sync_status='writing' AND e.orca_id=? AND e.orca_base=? AND e.title=? AND e.native_handle=?
+		AND s.orca_id=e.orca_id AND s.title=e.title AND s.manual=? AND s.revision=? AND s.protection_epoch=?)`,
+		job.id, job.orcaID, job.expected, job.title, job.nativeHandle, job.manual, job.revision, job.protectionEpoch).Scan(&current)
+	if err == nil && !current {
+		return ErrSyncStale
+	}
+	return err
+}
 
 func (e *Engine) nextSync() (*syncJob, error) {
 	ctx := e.ctx
@@ -77,14 +106,17 @@ func (e *Engine) nextSync() (*syncJob, error) {
 		now := e.now().UnixMilli()
 		_, err := tx.ExecContext(ctx, `UPDATE events SET sync_status='stale',updated=?
 			WHERE sync_status='pending' AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.agent=events.agent
-			AND s.session_id=events.session_id AND s.title=events.title AND s.orca_id=events.orca_id)`, now)
+			AND s.session_id=events.session_id AND s.title=events.title AND s.orca_id=events.orca_id
+			AND (events.native_only=1 OR s.manual=0))`, now)
 		if err != nil {
 			return nil, err
 		}
 		var job syncJob
-		err = tx.QueryRowContext(ctx, `SELECT id,agent,session_id,orca_id,orca_base,title,native_handle FROM events
-			WHERE sync_status='pending' ORDER BY updated LIMIT 1`).
-			Scan(&job.id, &job.agent, &job.sessionID, &job.orcaID, &job.expected, &job.title, &job.nativeHandle)
+		err = tx.QueryRowContext(ctx, `SELECT e.id,e.agent,e.session_id,e.orca_id,e.orca_base,e.title,e.native_handle,
+			s.revision,s.protection_epoch,s.manual,e.orca_origin,s.orca_managed FROM events e JOIN sessions s USING(agent,session_id)
+			WHERE e.sync_status='pending' ORDER BY e.updated LIMIT 1`).
+			Scan(&job.id, &job.agent, &job.sessionID, &job.orcaID, &job.expected, &job.title, &job.nativeHandle,
+				&job.revision, &job.protectionEpoch, &job.manual, &job.origin, &job.managed)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -104,7 +136,20 @@ func (e *Engine) processSync() (bool, error) {
 	runSync := func(parent context.Context) error {
 		ctx, cancel := context.WithTimeout(parent, syncCallTimeout)
 		defer cancel()
-		ctx = context.WithValue(ctx, syncTargetKey{}, SyncTarget{job.agent, job.sessionID, job.nativeHandle, job.title})
+		if err := job.check(ctx, e.db); err != nil {
+			return err
+		}
+		state := syncTargetState{
+			target: SyncTarget{job.agent, job.sessionID, job.nativeHandle, job.title},
+			check: func(ctx context.Context, liveOrigin string) error {
+				// Orca 自己的改名也标为 manual，允许核对上次已确认的管理标题。
+				if job.origin == "auto" && liveOrigin == "manual" && (job.managed == "" || job.managed != job.expected) {
+					return ErrSyncSkipped
+				}
+				return job.check(ctx, e.db)
+			},
+		}
+		ctx = context.WithValue(ctx, syncTargetKey{}, state)
 		return e.syncer(ctx, job.orcaID, job.expected, job.title)
 	}
 	syncErr := runSync(e.ctx)
@@ -128,6 +173,14 @@ func (e *Engine) processSync() (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_, err = transact(ctx, e.db, func(tx *sql.Tx) (bool, error) {
+		if syncErr == nil {
+			if liveErr := job.check(ctx, tx); liveErr != nil {
+				if !errors.Is(liveErr, ErrSyncStale) {
+					return false, liveErr
+				}
+				syncErr = liveErr
+			}
+		}
 		status := "synced"
 		if errors.Is(syncErr, ErrSyncStale) {
 			status = "stale"
