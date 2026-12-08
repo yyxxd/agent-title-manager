@@ -73,6 +73,7 @@ func TestEngineOrcaSyncRejectsChangesDuringNativeRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = core.Close() })
+			finished := watchOrcaSyncCompletion(t, core)
 			engineRPC(t, core, "event.submit", map[string]any{
 				"agent": "codex", "sessionId": nativeFixture, "revision": "first-native",
 				"currentTitle": title, "titleOrigin": "auto", "turns": []any{}, "nativeTitleOnly": true,
@@ -82,7 +83,7 @@ func TestEngineOrcaSyncRejectsChangesDuringNativeRead(t *testing.T) {
 			if change == "remote binding" || change == "manual ownership" || change == "manual before native read" {
 				want = "skipped"
 			}
-			assertPersistedOrcaSync(t, dir, want, "", 0)
+			assertPersistedOrcaSync(t, dir, finished, want, "", 0)
 			if err := core.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -171,6 +172,7 @@ func TestEngineOrcaSyncReconcilesManualOriginAfterLostReadback(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = core.Close() })
+			finished := watchOrcaSyncCompletion(t, core)
 			engineRPC(t, core, "event.submit", map[string]any{
 				"agent": "codex", "sessionId": nativeFixture, "revision": "first-native",
 				"currentTitle": title, "titleOrigin": "auto", "turns": []any{}, "nativeTitleOnly": true,
@@ -180,7 +182,7 @@ func TestEngineOrcaSyncReconcilesManualOriginAfterLostReadback(t *testing.T) {
 			if tc.status == "synced" {
 				managedTitle, confirmed = title, 1
 			}
-			assertPersistedOrcaSync(t, dir, tc.status, managedTitle, confirmed)
+			assertPersistedOrcaSync(t, dir, finished, tc.status, managedTitle, confirmed)
 			if err := core.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -192,28 +194,43 @@ func TestEngineOrcaSyncReconcilesManualOriginAfterLostReadback(t *testing.T) {
 	}
 }
 
-func assertPersistedOrcaSync(t *testing.T, dir, wantStatus, wantManaged string, wantConfirmed int) {
+func watchOrcaSyncCompletion(t *testing.T, core *engine.Engine) <-chan struct{} {
 	t.Helper()
+	finished := make(chan struct{})
+	var once sync.Once
+	t.Cleanup(core.OnChange(func(event engine.ChangeEvent) {
+		if event.Reason == "sync.finished" {
+			once.Do(func() { close(finished) })
+		}
+	}))
+	return finished
+}
+
+func assertPersistedOrcaSync(t *testing.T, dir string, finished <-chan struct{}, wantStatus, wantManaged string, wantConfirmed int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	// 人工改名会先把记录标为 stale，此时同步回调可能还未返回。
+	select {
+	case <-finished:
+	case <-ctx.Done():
+		t.Fatalf("waiting for sync.finished: %v", ctx.Err())
+	}
 	db, err := sql.Open("sqlite", databaseURI(filepath.Join(dir, "engine.sqlite3"), nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
-	defer cancel()
 	var status, managed string
 	var confirmed int
-	for ctx.Err() == nil {
-		err = db.QueryRowContext(ctx, `SELECT e.sync_status,s.orca_managed,(SELECT count(*) FROM title_operations WHERE surface='orca' AND readback_confirmed=1) FROM events e JOIN sessions s USING(agent,session_id) WHERE e.native_only=1 AND e.revision='first-native'`).Scan(&status, &managed, &confirmed)
-		if err == nil && status == wantStatus {
-			if managed != wantManaged || confirmed != wantConfirmed {
-				t.Fatalf("managed=%q confirmed=%d, want managed=%q confirmed=%d", managed, confirmed, wantManaged, wantConfirmed)
-			}
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	err = db.QueryRowContext(ctx, `SELECT e.sync_status,s.orca_managed,(SELECT count(*) FROM title_operations WHERE surface='orca' AND readback_confirmed=1) FROM events e JOIN sessions s USING(agent,session_id) WHERE e.native_only=1 AND e.revision='first-native'`).Scan(&status, &managed, &confirmed)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatalf("wanted %s, got %s: %v", wantStatus, status, err)
+	if status != wantStatus || managed != wantManaged || confirmed != wantConfirmed {
+		t.Fatalf("status=%q managed=%q confirmed=%d, want status=%q managed=%q confirmed=%d",
+			status, managed, confirmed, wantStatus, wantManaged, wantConfirmed)
+	}
 }
 
 func TestOrcaSyncWritesOnceWhileReadbackIsBlocked(t *testing.T) {
