@@ -22,7 +22,7 @@ type syncTargetKey struct{}
 
 type syncTargetState struct {
 	target SyncTarget
-	check  func(context.Context, string) error
+	check  func(context.Context, string, string) error
 }
 
 // SyncTargetFromContext returns the native observation required by the host syncer.
@@ -31,9 +31,9 @@ func SyncTargetFromContext(ctx context.Context) (SyncTarget, bool) {
 	return state.target, ok
 }
 
-func CheckSyncTarget(ctx context.Context, liveOrigin string) error {
+func CheckSyncTarget(ctx context.Context, liveTitle, liveOrigin string) error {
 	if state, ok := ctx.Value(syncTargetKey{}).(syncTargetState); ok {
-		return state.check(ctx, liveOrigin)
+		return state.check(ctx, liveTitle, liveOrigin)
 	}
 	return ctx.Err()
 }
@@ -141,9 +141,10 @@ func (e *Engine) processSync() (bool, error) {
 		}
 		state := syncTargetState{
 			target: SyncTarget{job.agent, job.sessionID, job.nativeHandle, job.title},
-			check: func(ctx context.Context, liveOrigin string) error {
-				// Orca 自己的改名也标为 manual，允许核对上次已确认的管理标题。
-				if job.origin == "auto" && liveOrigin == "manual" && (job.managed == "" || job.managed != job.expected) {
+			check: func(ctx context.Context, liveTitle, liveOrigin string) error {
+				// Orca 会把 ATM 写入的标题标为 manual。已匹配目标时只确认读回。
+				if liveTitle != job.title && job.origin == "auto" && liveOrigin == "manual" &&
+					(job.managed == "" || job.managed != job.expected) {
 					return ErrSyncSkipped
 				}
 				return job.check(ctx, e.db)

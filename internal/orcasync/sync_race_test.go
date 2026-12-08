@@ -82,7 +82,7 @@ func TestEngineOrcaSyncRejectsChangesDuringNativeRead(t *testing.T) {
 			if change == "remote binding" || change == "manual ownership" || change == "manual before native read" {
 				want = "skipped"
 			}
-			assertNoPersistedOrcaSync(t, dir, want)
+			assertPersistedOrcaSync(t, dir, want, "", 0)
 			if err := core.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -93,7 +93,106 @@ func TestEngineOrcaSyncRejectsChangesDuringNativeRead(t *testing.T) {
 	}
 }
 
-func assertNoPersistedOrcaSync(t *testing.T, dir, want string) {
+func TestEngineOrcaSyncReconcilesManualOriginAfterLostReadback(t *testing.T) {
+	const original, title = "Codex Chat", "规范标题"
+	for _, tc := range []struct {
+		name, liveTitle, status string
+		localChange             string
+		wantErr                 error
+	}{
+		{name: "target still visible", liveTitle: title, status: "synced"},
+		{name: "different manual title", liveTitle: "User title", status: "skipped", wantErr: engine.ErrSyncSkipped},
+		{name: "original title is now manual", liveTitle: original, status: "skipped", wantErr: engine.ErrSyncSkipped},
+		{name: "native revision advanced during confirmation", liveTitle: title, status: "stale", localChange: "revision", wantErr: engine.ErrSyncStale},
+		{name: "native title became manual during confirmation", liveTitle: title, status: "stale", localChange: "manual", wantErr: engine.ErrSyncStale},
+		{name: "local binding changed during confirmation", liveTitle: title, status: "stale", localChange: "binding", wantErr: engine.ErrSyncStale},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			fixture := &cliFixture{t: t, title: original, write: true}
+			lostReadback := false
+			var core *engine.Engine
+			integration := Integration{
+				Enabled: alwaysEnabled,
+				origin: func(context.Context, string, string, string) string {
+					if fixture.writes > 0 {
+						return titleManual
+					}
+					return titleAuto
+				},
+				run: func(ctx context.Context, args ...string) ([]byte, error) {
+					if args[0] == "agent" && args[1] == "show" && args[2] == nativeFixture {
+						return providerMapping("codex_chat")
+					}
+					if fixture.writes == 1 && !lostReadback && args[0] == "agent" && args[1] == "list" {
+						lostReadback = true
+						fixture.title = tc.liveTitle
+						return nil, errors.New("transient readback error")
+					}
+					return fixture.run(ctx, args...)
+				},
+				ReadNative: func(ctx context.Context, _, _, _ string) (string, error) {
+					if lostReadback && tc.localChange != "" {
+						observed := map[string]any{
+							"agent": "codex", "sessionId": nativeFixture, "revision": "next-revision",
+							"currentTitle": title, "titleOrigin": "auto", "turns": []any{},
+						}
+						switch tc.localChange {
+						case "manual":
+							observed["titleOrigin"] = "manual"
+						case "binding":
+							observed["nativeTitleOnly"] = true
+							observed["orcaSessionId"] = "new_chat"
+							observed["orcaTitle"] = title
+							observed["orcaTitleOrigin"] = "auto"
+						}
+						params, err := json.Marshal(observed)
+						if err != nil {
+							return "", err
+						}
+						if _, err := core.Handle(ctx, "event.submit", params); err != nil {
+							return "", err
+						}
+					}
+					return title, nil
+				},
+			}
+			var outcomes []error
+			var err error
+			core, err = engine.Open(dir, func(ctx context.Context, id, expected, title string) error {
+				err := integration.SyncVerified(ctx, id, expected, title, "codex", nativeFixture, nativeFixture)
+				if errors.Is(err, ErrSkipped) {
+					err = engine.ErrSyncSkipped
+				}
+				outcomes = append(outcomes, err)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = core.Close() })
+			engineRPC(t, core, "event.submit", map[string]any{
+				"agent": "codex", "sessionId": nativeFixture, "revision": "first-native",
+				"currentTitle": title, "titleOrigin": "auto", "turns": []any{}, "nativeTitleOnly": true,
+				"orcaSessionId": "codex_chat", "orcaTitle": original, "orcaTitleOrigin": "auto", "orcaNativeHandle": nativeFixture,
+			}, nil)
+			managedTitle, confirmed := "", 0
+			if tc.status == "synced" {
+				managedTitle, confirmed = title, 1
+			}
+			assertPersistedOrcaSync(t, dir, tc.status, managedTitle, confirmed)
+			if err := core.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if fixture.writes != 1 || fixture.title != tc.liveTitle || len(outcomes) != 2 ||
+				!errors.Is(outcomes[0], ErrUnconfirmed) || !errors.Is(outcomes[1], tc.wantErr) {
+				t.Fatalf("writes=%d, title=%q, outcomes=%v", fixture.writes, fixture.title, outcomes)
+			}
+		})
+	}
+}
+
+func assertPersistedOrcaSync(t *testing.T, dir, wantStatus, wantManaged string, wantConfirmed int) {
 	t.Helper()
 	db, err := sql.Open("sqlite", databaseURI(filepath.Join(dir, "engine.sqlite3"), nil))
 	if err != nil {
@@ -106,15 +205,15 @@ func assertNoPersistedOrcaSync(t *testing.T, dir, want string) {
 	var confirmed int
 	for ctx.Err() == nil {
 		err = db.QueryRowContext(ctx, `SELECT e.sync_status,s.orca_managed,(SELECT count(*) FROM title_operations WHERE surface='orca' AND readback_confirmed=1) FROM events e JOIN sessions s USING(agent,session_id) WHERE e.native_only=1 AND e.revision='first-native'`).Scan(&status, &managed, &confirmed)
-		if err == nil && status == want {
-			if managed != "" || confirmed != 0 {
-				t.Fatalf("synced title persisted: managed=%q confirmed=%d", managed, confirmed)
+		if err == nil && status == wantStatus {
+			if managed != wantManaged || confirmed != wantConfirmed {
+				t.Fatalf("managed=%q confirmed=%d, want managed=%q confirmed=%d", managed, confirmed, wantManaged, wantConfirmed)
 			}
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("wanted %s, got %s: %v", want, status, err)
+	t.Fatalf("wanted %s, got %s: %v", wantStatus, status, err)
 }
 
 func TestOrcaSyncWritesOnceWhileReadbackIsBlocked(t *testing.T) {

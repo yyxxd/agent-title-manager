@@ -105,7 +105,7 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 				return fmt.Errorf("%w: Orca chat title is protected", ErrSkipped)
 			}
 		}
-		return engine.CheckSyncTarget(ctx, origin)
+		return engine.CheckSyncTarget(ctx, *live.Title, origin)
 	})
 }
 
