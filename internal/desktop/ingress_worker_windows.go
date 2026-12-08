@@ -54,7 +54,7 @@ func (ingress *eventIngress) pump(ctx context.Context, backend Backend) {
 	defer ticker.Stop()
 	for {
 		if err := ingress.replayDue(ctx, backend); err != nil {
-			log.Printf("inbox pump failed: %v", err)
+			log.Printf("inbox pump failed: %T", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -112,17 +112,17 @@ func (ingress *eventIngress) run(ctx context.Context, backend Backend) {
 		ingress.mutex.Unlock()
 		lock.Lock()
 		if err := event.forward(ctx, backend, ingress.late); err != nil {
-			log.Printf("ingress forward failed: agent=%s session_hash=%x err=%v", event.key.agent, sha256Session(event.key.session), err)
+			log.Printf("ingress forward failed: session_hash=%x error_type=%T", sha256Session(event.key.session), err)
 			if backend.InboxRetry != nil {
 				key := engine.InboxKey(event.key.agent, event.key.session, event.key.revision, event.key.nativeOnly)
 				if _, retryErr := backend.InboxRetry(ctx, key, "external_forward_failed", fieldString(event.fields, "currentTitle"), fieldString(event.fields, "titleOrigin"), event.key.revision); retryErr != nil {
-					log.Printf("ingress retry update failed: agent=%s session_hash=%x err=%v", event.key.agent, sha256Session(event.key.session), retryErr)
+					log.Printf("ingress retry update failed: session_hash=%x error_type=%T", sha256Session(event.key.session), retryErr)
 				}
 			}
 		} else if backend.InboxUpdate != nil {
 			key := engine.InboxKey(event.key.agent, event.key.session, event.key.revision, event.key.nativeOnly)
 			if updateErr := backend.InboxUpdate(ctx, key, engine.InboxApplied, "", false); updateErr != nil {
-				log.Printf("inbox applied update failed: agent=%s session_hash=%x err=%v", event.key.agent, sha256Session(event.key.session), updateErr)
+				log.Printf("inbox applied update failed: session_hash=%x error_type=%T", sha256Session(event.key.session), updateErr)
 			}
 		}
 		lock.Unlock()

@@ -43,7 +43,7 @@ func runObserver(ctx context.Context, changes func() <-chan struct{}, observer O
 		changed := changes()
 		next, err := observer.Select(ctx)
 		if err != nil {
-			log.Printf("%s observer configuration: %v", observer.Name, err)
+			log.Printf("Observer configuration failed: %T", err)
 			next = ""
 		}
 		if next != key {
@@ -62,7 +62,7 @@ func runObserver(ctx context.Context, changes func() <-chan struct{}, observer O
 		case <-ticker.C:
 		case err := <-done:
 			if err != nil && ctx.Err() == nil {
-				log.Printf("%s observer: %v", observer.Name, err)
+				log.Printf("Observer failed: %T", err)
 			}
 			stop()
 			stop, done, key = nil, nil, ""

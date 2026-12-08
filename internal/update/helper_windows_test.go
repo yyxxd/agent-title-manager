@@ -4,6 +4,7 @@ package update
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -127,5 +128,17 @@ func TestHelperRejectsIsolationModeMismatch(t *testing.T) {
 	h.Isolated = false
 	if err := NewWindowsHelper(h).Deps(key).verify(); err == nil {
 		t.Fatal("accepted a normal handoff from an isolated launch")
+	}
+}
+
+func TestHelperPrepareRequiresInstalledVersionEvidence(t *testing.T) {
+	dir := t.TempDir()
+	helper := NewWindowsHelper(Handoff{Isolated: true, PreviousVersion: "0.1.6"})
+	restore, err := helper.prepare(dir, dir)
+	if err == nil || restore != nil {
+		t.Fatal("prepared an update with no installed executable to verify")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "update-backup")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("touched the backup before checking the installed version: %v", err)
 	}
 }

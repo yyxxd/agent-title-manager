@@ -31,27 +31,64 @@ func safetyHooks(read func() SafetyObservation, write, back string) SafetyGateHo
 }
 
 func TestSafetyGateCASAndReadbackProtection(t *testing.T) {
-	e, _ := Open(t.TempDir(), nil)
-	defer e.Close()
+	e := engineAt(t, t.TempDir(), nil)
 	ctx := context.Background()
 	o := SafetyObservation{Agent: "antigravity", SessionID: "cas", Surface: "chat", PathRoot: "root", Turn: 1, FirstTurnEvidence: true, BindingTrusted: true, CASValid: true, NativeDefault: true, CurrentTitle: "Default", Revision: "1"}
-	changed := o
-	changed.CurrentTitle = "User"
-	r := 0
-	got, err := e.RunSafetyGate(ctx, SafetyGateRequest{Observation: o}, SafetyGateHooks{ReadFresh: func(context.Context) (SafetyObservation, error) {
-		r++
-		if r == 1 {
-			return o, nil
-		}
-		return changed, nil
-	}, Generate: func(context.Context, SafetyObservation) (string, error) { return "New", nil }, WriteTitle: func(context.Context, string) error { return nil }, Readback: func(context.Context) (string, error) { return "New", nil }})
-	if err != nil || got.Decision.ReasonCode != "cas_mismatch" {
-		t.Fatalf("cas=%#v err=%v", got, err)
+	for _, tc := range []struct {
+		name, nextTitle, nextRevision string
+	}{
+		{"manual title", "User", "1"},
+		{"new revision with same title", "Default", "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initial := o
+			initial.SessionID = tc.name
+			current := initial
+			hooks := safetyHooks(func() SafetyObservation { return current }, "New", "New")
+			hooks.Generate = func(context.Context, SafetyObservation) (string, error) {
+				current.CurrentTitle, current.Revision = tc.nextTitle, tc.nextRevision
+				return "New", nil
+			}
+			hooks.WriteTitle = func(context.Context, string) error {
+				t.Error("stale candidate reached the title writer")
+				return nil
+			}
+			got, err := e.RunSafetyGate(ctx, SafetyGateRequest{Observation: initial}, hooks)
+			if err != nil || got.Decision.Allowed || got.Decision.ReasonCode != "cas_mismatch" {
+				t.Fatalf("cas=%#v err=%v", got, err)
+			}
+		})
 	}
 	o.SessionID = "readback"
-	got, err = e.RunSafetyGate(ctx, SafetyGateRequest{Observation: o}, safetyHooks(func() SafetyObservation { return o }, "New", "Other"))
+	got, err := e.RunSafetyGate(ctx, SafetyGateRequest{Observation: o}, safetyHooks(func() SafetyObservation { return o }, "New", "Other"))
 	if err != nil || got.Decision.Allowed || got.Decision.ReasonCode != "readback_mismatch" {
 		t.Fatalf("readback=%#v err=%v", got, err)
+	}
+	op, err := e.Operation(ctx, got.Decision.OperationID)
+	if err != nil || op.ClaimState != Failed {
+		t.Fatalf("readback failure was not persisted: %#v %v", op, err)
+	}
+}
+
+func TestSafetyGateUnknownTitleDoesNotGenerateOrWrite(t *testing.T) {
+	e := engineAt(t, t.TempDir(), nil)
+	observation := SafetyObservation{
+		Agent: "antigravity", SessionID: "unknown-origin", Surface: "chat", PathRoot: "root",
+		Turn: 1, FirstTurnEvidence: true, BindingTrusted: true, CASValid: true,
+		CurrentTitle: "Existing title", Revision: "1",
+	}
+	hooks := safetyHooks(func() SafetyObservation { return observation }, "New", "New")
+	hooks.Generate = func(context.Context, SafetyObservation) (string, error) {
+		t.Error("unknown origin reached the model")
+		return "New", nil
+	}
+	hooks.WriteTitle = func(context.Context, string) error {
+		t.Error("unknown origin reached the title writer")
+		return nil
+	}
+	got, err := e.RunSafetyGate(t.Context(), SafetyGateRequest{Observation: observation}, hooks)
+	if err != nil || got.Decision.Allowed || got.Decision.ReasonCode != "title_origin_ambiguous" {
+		t.Fatalf("unknown title safety decision: %#v %v", got, err)
 	}
 }
 

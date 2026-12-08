@@ -200,27 +200,27 @@ func (e *Engine) saveCatalogCacheLocked() {
 	}
 	data, err := json.Marshal(file)
 	if err != nil {
-		log.Printf("无法编码模型目录缓存: %v", err)
+		log.Printf("无法编码模型目录缓存: %T", err)
 		return
 	}
 	temp, err := os.CreateTemp(e.dir, "model-catalogs-*.tmp")
 	if err != nil {
-		log.Printf("无法写入模型目录缓存: %v", err)
+		log.Printf("无法写入模型目录缓存: %T", err)
 		return
 	}
 	name := temp.Name()
 	defer os.Remove(name)
 	if _, err := temp.Write(data); err != nil {
 		temp.Close()
-		log.Printf("无法写入模型目录缓存: %v", err)
+		log.Printf("无法写入模型目录缓存: %T", err)
 		return
 	}
 	if err := temp.Close(); err != nil {
-		log.Printf("无法写入模型目录缓存: %v", err)
+		log.Printf("无法写入模型目录缓存: %T", err)
 		return
 	}
 	if err := os.Rename(name, e.catalogCachePath()); err != nil {
-		log.Printf("无法写入模型目录缓存: %v", err)
+		log.Printf("无法写入模型目录缓存: %T", err)
 	}
 }
 

@@ -45,7 +45,18 @@ try {
     git -C $producer -c tag.gpgSign=false tag -a v1.0.3 --cleanup=verbatim -m '# 缺少说明分类'
     git -C $producer -c tag.gpgSign=false tag -a v1.0.4 -m 'English commit log'
     git -C $producer -c tag.gpgSign=false tag -a v1.0.5 --cleanup=verbatim -m "# 中文主题`n## 未知分类"
-    git -C $producer push $remote main --tags
+    $invalidNotes = @{
+        'v1.0.6' = $notes.Replace("`n## 修复", "`n`n## 修复")
+        'v1.0.7' = $notes.Replace("`n## 修复", "`n`n- **另一个条目**：分组内有空行`n## 修复")
+        'v1.0.8' = "$notes`n---------"
+        'v1.0.9' = "$notes`nCo-authored-by: Fixture <test@example.invalid>"
+        'v1.0.10' = "$notes`nfix: raw squash summary"
+    }
+    foreach ($tag in $invalidNotes.Keys) {
+        [IO.File]::WriteAllText($notesFile, $invalidNotes[$tag])
+        git -C $producer -c tag.gpgSign=false tag -a $tag --cleanup=verbatim -F $notesFile
+    }
+    git -C $remote fetch $producer 'refs/heads/main:refs/heads/main' 'refs/tags/*:refs/tags/*'
     git clone --no-tags --depth=1 ([uri]::new($remote).AbsoluteUri) $runner
     git -C $runner fetch origin "+${commit}:refs/tags/v1.0.0"
     Push-Location $runner
@@ -61,6 +72,9 @@ try {
         Assert-Rejected v1.0.3 $commit '按规定分类'
         Assert-Rejected v1.0.4 $commit '中文版本主题标题'
         Assert-Rejected v1.0.5 $commit '未知、重复、错序或空'
+        foreach ($tag in $invalidNotes.Keys) {
+            Assert-Rejected $tag $commit '按规定分类'
+        }
         if (git for-each-ref refs/atm-release/notes/) { throw '临时 ref 未清理。' }
     } finally {
         Pop-Location

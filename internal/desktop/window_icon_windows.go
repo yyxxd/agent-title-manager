@@ -83,7 +83,7 @@ func applyWindowSmallIcon(window *application.WebviewWindow) {
 	window.RegisterHook(events.Windows.WindowShow, func(*application.WindowEvent) {
 		handle, err := windowSmallIcon()
 		if err != nil {
-			log.Printf("设置窗口小图标失败: %v", err)
+			log.Printf("设置窗口小图标失败: %T", err)
 			return
 		}
 		setWindowSmallIcon(w32.HWND(uintptr(window.NativeWindow())), handle)

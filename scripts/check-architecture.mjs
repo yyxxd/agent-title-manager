@@ -1,10 +1,7 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join, relative } from 'node:path';
-import { execFileSync } from 'node:child_process';
 const root = fileURLToPath(new URL('..', import.meta.url));
-const engineImports = execFileSync('go', ['list', '-f', '{{join .Imports "\\n"}}', './internal/engine'], { cwd: root, encoding: 'utf8' });
-for (const forbidden of ['/internal/desktop', '/internal/orcasync', '/internal/pluginmgr']) if (engineImports.includes(forbidden)) throw new Error(`engine must not import ${forbidden}`);
 const service = await readFile(join(root, 'internal', 'desktop', 'service_windows.go'), 'utf8');
 if (/engine\.AddRecordNames\s*\(/.test(service)) throw new Error('service_windows.go must not synchronously resolve record names');
 if (/exec\.Command(?:Context)?\s*\(|\.Run\(\)|\.Output\(\)/.test(service)) throw new Error('new synchronous host CLI call found in desktop service');

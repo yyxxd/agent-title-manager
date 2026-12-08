@@ -129,17 +129,18 @@ func TestCheckLatest(t *testing.T) {
 func TestCheckLatestSilentCases(t *testing.T) {
 	installer := []byte("installer")
 	cases := []struct {
-		name   string
-		mutate func(*fixture)
+		name    string
+		version string
+		mutate  func(*fixture)
 	}{
-		{"equal version", func(f *fixture) { f.release.TagName = "v0.1.6"; f.manifest.Version = "0.1.6" }},
-		{"older version", func(f *fixture) { f.release.TagName = "v0.1.5"; f.manifest.Version = "0.1.5" }},
-		{"draft", func(f *fixture) { f.release.Draft = true }},
-		{"prerelease", func(f *fixture) { f.release.Prerelease = true }},
+		{"equal signed version", "0.1.6", func(*fixture) {}},
+		{"older signed version", "0.1.5", func(*fixture) {}},
+		{"draft", "0.1.7", func(f *fixture) { f.release.Draft = true }},
+		{"prerelease", "0.1.7", func(f *fixture) { f.release.Prerelease = true }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t, "0.1.7", installer)
+			f := newFixture(t, tc.version, installer)
 			tc.mutate(f)
 			_, err := f.source(t).CheckLatest(context.Background(), "0.1.6")
 			if !errors.Is(err, ErrNoUpdate) {

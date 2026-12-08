@@ -25,16 +25,19 @@ func main() {
 	log, logErr := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if logErr == nil {
 		defer log.Close()
-		fmt.Fprintf(log, "start pid=%d version=%s previous=%s isolated=%v install=%s\n",
-			handoff.AppPID, handoff.Version, handoff.PreviousVersion, handoff.Isolated, handoff.InstallDir)
+		fmt.Fprintf(log, "start pid=%d isolated=%t\n", handoff.AppPID, handoff.Isolated)
 	}
 	started := time.Now()
 	status := update.RunHandoffWithStatus(handoff, update.NewWindowsHelper(handoff).Deps(update.PublicKey()), func(status update.Status) error {
 		return update.WriteStatus(handoff.DataDir, status)
 	})
 	if logErr == nil {
-		fmt.Fprintf(log, "result ok=%v elapsed=%s message=%s\n",
-			status.OK, time.Since(started).Round(time.Millisecond), status.Message)
+		elapsed := time.Since(started).Milliseconds()
+		if status.OK {
+			fmt.Fprintf(log, "result ok=true message=已更新到 %s elapsed_ms=%d\n", status.Version, elapsed)
+		} else {
+			fmt.Fprintf(log, "result ok=false elapsed_ms=%d\n", elapsed)
+		}
 	}
 	if !status.OK {
 		os.Exit(1)

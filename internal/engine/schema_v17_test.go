@@ -6,18 +6,28 @@ import (
 	"testing"
 )
 
-func TestSchemaV16MigratesToV17AndKeepsData(t *testing.T) {
-	dir := t.TempDir()
+func createV16(t *testing.T, dir string) *sql.DB {
+	t.Helper()
 	db, err := sql.Open("sqlite", filepath.Join(dir, "engine.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	for _, script := range []string{schema, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14, schemaV15, schemaV16} {
 		if _, err := db.Exec(script); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if _, err := db.Exec(`INSERT INTO sessions(agent,session_id,revision,title,manual) VALUES('codex','legacy','r','old',0)`); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func TestSchemaV16MigratesToV17AndKeepsData(t *testing.T) {
+	dir := t.TempDir()
+	db := createV16(t, dir)
+	if _, err := db.Exec("CREATE INDEX events_session_order ON events(agent, session_id, created DESC, id DESC)"); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -41,26 +51,19 @@ func TestSchemaV16MigratesToV17AndKeepsData(t *testing.T) {
 }
 
 func TestSchemaV17MigrationRollsBackOnFailure(t *testing.T) {
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "engine.sqlite3"))
-	if err != nil {
+	db := createV16(t, t.TempDir())
+	if _, err := db.Exec("CREATE TABLE events_unread_partial (id INTEGER)"); err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	if _, err := db.Exec(schemaV16); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := db.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(`CREATE INDEX events_test_rollback ON events(agent); CREATE INDEX events_test_rollback ON events(agent);`); err == nil {
+	if err := initialize(db); err == nil {
 		t.Fatal("expected migration failure")
 	}
-	if err := tx.Rollback(); err != nil {
-		t.Fatal(err)
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 16 {
+		t.Fatalf("version=%d err=%v", version, err)
 	}
 	var found int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name='events_test_rollback'`).Scan(&found); err != nil || found != 0 {
-		t.Fatalf("rollback left index: %d %v", found, err)
+	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('events_session_order','events_session_sync')").Scan(&found); err != nil || found != 0 {
+		t.Fatalf("rollback left derived indexes: %d %v", found, err)
 	}
 }
