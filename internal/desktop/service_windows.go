@@ -130,7 +130,7 @@ func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptio
 				s.pendingAutoUpdate = result
 			}
 		} else if err != nil {
-			log.Printf("plugin auto-update: %v", err)
+			log.Printf("plugin auto-update: %T", err)
 		}
 	}
 	s.ingress = startIngress(ctx, backend)
@@ -148,7 +148,7 @@ func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptio
 	go func() {
 		defer close(s.done)
 		if err := ipc.Serve(ctx, listener, s.pluginEvent); err != nil {
-			log.Printf("bridge: %v", err)
+			log.Printf("bridge: %T", err)
 		}
 	}()
 	if backend.Observe != nil {

@@ -151,7 +151,7 @@ func (c *updateController) start(ctx context.Context) {
 		case <-timer.C:
 		}
 		if _, err := c.checkNow(workerCtx); err != nil && !errors.Is(err, update.ErrNoUpdate) {
-			log.Printf("后台检查更新失败（静默）: %v", err)
+			log.Printf("后台检查更新失败（静默）: %T", err)
 		}
 	}()
 }

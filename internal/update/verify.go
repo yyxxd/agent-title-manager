@@ -35,6 +35,10 @@ func verifyHandoff(h Handoff, publicKeyHex string) error {
 	if manifest.Version != h.Version {
 		return fmt.Errorf("%w: 交接版本与签名清单不一致", ErrUntrusted)
 	}
+	newer, err := Newer(h.PreviousVersion, manifest.Version)
+	if err != nil || !newer {
+		return fmt.Errorf("%w: 更新版本必须高于当前版本", ErrUntrusted)
+	}
 	if filepath.Base(h.Installer) != manifest.File {
 		return fmt.Errorf("%w: 安装包文件名与清单不一致", ErrUntrusted)
 	}

@@ -33,7 +33,7 @@ func loadAppearance(dir string, systemDark bool) *appearance {
 	p := &appearance{path: filepath.Join(dir, "appearance.txt"), systemDark: systemDark}
 	data, err := os.ReadFile(p.path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Printf("读取桌面外观: %v", err)
+		log.Printf("读取桌面外观: %T", err)
 	}
 	mode := strings.TrimSpace(string(data))
 	if !validAppearance(mode) {

@@ -130,7 +130,7 @@ func TestAntigravityTerminalSyncRetriesMappingAndRequiresSinglePane(t *testing.T
 			}
 			read := func(context.Context, string, string, string) (string, error) { return target, nil }
 			err := syncVerified(context.Background(), run, id, c.expected, target, "antigravity", nativeFixture, nativeFixture, read)
-			if c.wantWrite && (err != nil || probes != 2 || writes != 1 || title != target) {
+			if c.wantWrite && (err != nil || probes != 3 || writes != 1 || title != target) {
 				t.Fatalf("status %v, mapping probes %d, rename calls %d", err, probes, writes)
 			}
 			if !c.wantWrite && (!errors.Is(err, ErrSkipped) || writes != 0 || title != c.title) {

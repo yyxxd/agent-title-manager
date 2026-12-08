@@ -110,11 +110,11 @@ func (i *Integration) handleACP(ctx context.Context, id, method string, fields m
 	case "event.submit":
 		bound, ok := i.resolve(ctx, agent, session, session, id, "chat", []time.Duration{0})
 		if !ok {
-			reason := "orca_binding_unavailable"
 			if ctx.Err() != nil {
-				reason = "orca_binding_timeout"
+				log.Print("ACP 绑定解析失败: orca_binding_timeout")
+			} else {
+				log.Print("ACP 绑定解析失败: orca_binding_unavailable")
 			}
-			log.Printf("ACP 绑定解析失败: %s", reason)
 			return map[string]bool{"accepted": false}, nil
 		}
 		if bound.Origin == titleManual {

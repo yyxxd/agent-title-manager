@@ -10,12 +10,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yyxxd/agent-title-manager/internal/engine"
 	"github.com/yyxxd/agent-title-manager/internal/pluginmgr"
 )
 
 func TestDisabledIntegrationDoesNotTouchOrca(t *testing.T) {
 	i := Integration{
 		Enabled: func(context.Context, string) (bool, error) { return false, nil },
+		Changes: func() <-chan struct{} {
+			t.Error("disabled Orca subscribed to settings changes")
+			return nil
+		},
 		run: func(context.Context, ...string) ([]byte, error) {
 			t.Fatal("disabled Orca launched a CLI command")
 			return nil, nil
@@ -39,6 +44,15 @@ func TestDisabledIntegrationDoesNotTouchOrca(t *testing.T) {
 	}
 	if err := i.RunACPObserver(t.Context(), "unused", nil, nil); err != nil {
 		t.Fatal("disabled Orca started ACP observer")
+	}
+	if err := i.RunCodexObserver(t.Context(), "unused", nil, &engine.Engine{}); err != nil {
+		t.Fatal("disabled Orca started Codex observer")
+	}
+	if names := i.RecordNames(t.Context(), []engine.RecordIdentity{{Agent: "codex", OrcaID: nativeFixture}}); len(names) != 0 {
+		t.Fatal("disabled Orca resolved record names")
+	}
+	if _, _, err := i.ReadProtectionTitles(t.Context(), "codex", nativeFixture, nativeFixture, "chat"); err == nil {
+		t.Fatal("disabled Orca verified a bound title")
 	}
 }
 

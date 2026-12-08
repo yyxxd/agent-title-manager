@@ -137,7 +137,7 @@ func (e *Engine) worker(wake chan struct{}, process func() (bool, error)) {
 		for e.ctx.Err() == nil {
 			worked, err := process()
 			if err != nil && e.ctx.Err() == nil {
-				log.Printf("标题队列无法推进: %v", err)
+				log.Printf("标题队列无法推进: %T", err)
 			}
 			if err != nil || !worked {
 				break

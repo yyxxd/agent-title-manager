@@ -68,6 +68,9 @@ func checkRegistryLocation(key registry.Key, installDir string) error {
 }
 
 func (h *WindowsHelper) prepare(installDir, dataDir string) (func() error, error) {
+	if err := checkInstalledVersion(installDir, h.handoff.PreviousVersion); err != nil {
+		return nil, fmt.Errorf("更新前版本核对失败: %w", err)
+	}
 	if h.handoff.Isolated {
 		return prepareSnapshot(installDir, dataDir)
 	}

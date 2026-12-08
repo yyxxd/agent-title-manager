@@ -37,6 +37,8 @@ func TestVerifyHandoffRejectsTampering(t *testing.T) {
 			os.WriteFile(h.Manifest, []byte(strings.Replace(string(data), `"signature":"`, `"signature":"x`, 1)), 0600)
 		}, ErrUntrusted},
 		{"version mismatch", func(t *testing.T, h *Handoff, _ string) { h.Version = "9.9.9" }, ErrUntrusted},
+		{"same signed version", func(t *testing.T, h *Handoff, _ string) { h.PreviousVersion = h.Version }, ErrUntrusted},
+		{"older signed version", func(t *testing.T, h *Handoff, _ string) { h.PreviousVersion = "0.1.8" }, ErrUntrusted},
 		{"wrong restart target", func(t *testing.T, h *Handoff, _ string) { h.Restart = filepath.Join(h.DataDir, "evil.exe") }, nil},
 		{"relative target", func(t *testing.T, h *Handoff, _ string) { h.InstallDir = "relative" }, nil},
 	}
