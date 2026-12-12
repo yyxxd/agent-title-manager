@@ -35,18 +35,30 @@ func TestV19StoppedBackupSurvivesV23UpgradeAndReopen(t *testing.T) {
 	ctx := t.Context()
 	dir := createV18(t)
 	path := filepath.Join(dir, "engine.sqlite3")
+	var writes, modelCalls atomic.Int32
+	fakeModel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		modelCalls.Add(1)
+		_, _ = w.Write([]byte(usageReply))
+	}))
+	defer fakeModel.Close()
 	legacy, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = legacy.Exec(schemaV19 + `
-		INSERT INTO sessions(agent,session_id,revision,title,manual) VALUES('claude','in-flight','turn','',0);
+		INSERT INTO sessions(agent,session_id,revision,title,manual)
+			VALUES('claude','in-flight','turn','',0), ('codex','queued','turn','',0);
 		INSERT INTO sessions(agent,session_id,revision,title,manual,protection_reason,protection_epoch)
 			VALUES('pi','protected','turn','My title',1,'manual_locked',5);
 		INSERT INTO events(id,agent,session_id,revision,base,title,status,orca_id,orca_origin,sync_status,sync_error,created,updated)
 			VALUES('in-flight','claude','in-flight','turn','','Legacy title','claimed','','','','',1,2),
-			      ('protected','pi','protected','turn','','My title','applied','orca','auto','writing','lost_readback',1,2);
+			      ('protected','pi','protected','turn','','My title','applied','orca','auto','writing','lost_readback',1,2),
+			      ('queued','codex','queued','turn','','','queued','','','','',1,2);
+		UPDATE events SET payload=CAST('{"fixture":"historical prompt"}' AS BLOB) WHERE id='queued';
 	`)
+	if err == nil {
+		_, err = legacy.Exec("UPDATE settings SET provider='api',api_url=?,api_model='fixture' WHERE id=1", fakeModel.URL+"/v1")
+	}
 	if err != nil {
 		_ = legacy.Close()
 		t.Fatal(err)
@@ -62,7 +74,6 @@ func TestV19StoppedBackupSurvivesV23UpgradeAndReopen(t *testing.T) {
 	if err := os.WriteFile(backup, original, 0600); err != nil {
 		t.Fatal(err)
 	}
-	var writes atomic.Int32
 	sync := func(context.Context, string, string, string) error { writes.Add(1); return nil }
 	for range 2 {
 		e := engineAt(t, dir, sync)
@@ -83,12 +94,20 @@ func TestV19StoppedBackupSurvivesV23UpgradeAndReopen(t *testing.T) {
 			status != "readback_required" || syncError != "lost_readback" {
 			t.Fatalf("history changed: %q %q, %v", status, syncError, err)
 		}
+		var pendingPayload bool
+		if err := e.db.QueryRow("SELECT status,payload IS NOT NULL FROM events WHERE id='queued'").Scan(&status, &pendingPayload); err != nil ||
+			status != "interrupted" || pendingPayload {
+			t.Fatalf("historical model job still has executable work: %q payload=%t, %v", status, pendingPayload, err)
+		}
 		if err := e.Close(); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if writes.Load() != 0 {
 		t.Fatalf("replayed %d historical writes", writes.Load())
+	}
+	if modelCalls.Load() != 0 {
+		t.Fatalf("replayed %d historical model calls", modelCalls.Load())
 	}
 	saved, err := os.ReadFile(backup)
 	if err != nil {
@@ -111,6 +130,9 @@ func TestV19StoppedBackupSurvivesV23UpgradeAndReopen(t *testing.T) {
 	if err := old.QueryRow("SELECT status,title FROM events WHERE id='in-flight'").Scan(&status, &title); err != nil ||
 		status != "claimed" || title != "Legacy title" {
 		t.Fatalf("backup did not preserve original v19 state: %q %q, %v", status, title, err)
+	}
+	if err := old.QueryRow("SELECT status FROM events WHERE id='queued'").Scan(&status); err != nil || status != "queued" {
+		t.Fatalf("backup did not preserve original queue: %q, %v", status, err)
 	}
 }
 
