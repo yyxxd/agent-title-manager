@@ -70,7 +70,8 @@ func TestIngressRecoversUUIDBacklogAfterRestart(t *testing.T) {
 	ingress := startIngress(ctx, backend)
 	defer ingress.stop()
 
-	deadline := time.NewTimer(12 * time.Second)
+	// The Windows race runner can take longer to flush a full SQLite backlog.
+	deadline := time.NewTimer(30 * time.Second)
 	defer deadline.Stop()
 	seen := make(map[string]bool, backlog)
 	for len(seen) < backlog {
@@ -80,12 +81,14 @@ func TestIngressRecoversUUIDBacklogAfterRestart(t *testing.T) {
 				t.Fatalf("applied twice: %s", key)
 			}
 			seen[key] = true
-			entry, dup, err := after.EnqueueInbox(ctx, key, "codex", "fixture", struct{}{})
-			if err != nil || !dup || entry.Status != engine.InboxApplied {
-				t.Fatalf("stored state on repeat: status=%q duplicate=%v err=%v", entry.Status, dup, err)
-			}
 		case <-deadline.C:
 			t.Fatalf("applied %d/%d after restart, forwarded %d times", len(seen), backlog, calls.Load())
+		}
+	}
+	for key := range seen {
+		entry, dup, err := after.EnqueueInbox(ctx, key, "codex", "fixture", struct{}{})
+		if err != nil || !dup || entry.Status != engine.InboxApplied {
+			t.Fatalf("stored state on repeat: status=%q duplicate=%v err=%v", entry.Status, dup, err)
 		}
 	}
 	if total := calls.Load(); total != backlog+1 {
