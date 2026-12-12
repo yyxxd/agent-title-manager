@@ -39,11 +39,11 @@ func TestServiceRebindSync(t *testing.T) {
 	t.Run("resolutionFailureKeepsRecord", func(t *testing.T) {
 		calls := 0
 		backend := testRebindBackend(target, binding, "pending", nil)
-		backend.RetryBinding = func(context.Context, string, string, string, string) (orcasync.Binding, bool) {
+		backend.VerifyRebind = func(context.Context, engine.UnboundRetryTarget) (engine.RebindEvidence, error) {
 			calls++
-			return orcasync.Binding{}, false
+			return engine.RebindEvidence{}, errors.New("unavailable")
 		}
-		backend.RetryUnbound = func(context.Context, engine.ConfirmedBinding) (string, error) {
+		backend.QueueRebind = func(context.Context, engine.UnboundRetryTarget, engine.RebindEvidence) (string, error) {
 			t.Error("解析失败时不得写入绑定")
 			return "", nil
 		}
@@ -92,12 +92,12 @@ func testRebindBackend(target engine.UnboundRetryTarget, binding orcasync.Bindin
 			}
 			return target, nil
 		},
-		RetryBinding: func(context.Context, string, string, string, string) (orcasync.Binding, bool) {
-			return binding, true
+		VerifyRebind: func(context.Context, engine.UnboundRetryTarget) (engine.RebindEvidence, error) {
+			return engine.RebindEvidence{ID: binding.ID, Title: binding.Title, Origin: binding.Origin, Handle: binding.Handle}, nil
 		},
-		RetryUnbound: func(_ context.Context, p engine.ConfirmedBinding) (string, error) {
+		QueueRebind: func(_ context.Context, p engine.UnboundRetryTarget, b engine.RebindEvidence) (string, error) {
 			if attached != nil {
-				*attached = p
+				*attached = engine.ConfirmedBinding{ID: p.ID, OrcaID: b.ID, OrcaTitle: b.Title, NativeTitle: p.Title, SessionRevision: p.SessionRevision, ProtectionEpoch: p.ProtectionEpoch, Origin: b.Origin}
 			}
 			return status, nil
 		},
@@ -108,9 +108,9 @@ func TestServiceRebindSyncUsesNativeHandle(t *testing.T) {
 	target := engine.UnboundRetryTarget{ID: "record", Agent: "pi", SessionID: "native", Title: "规范标题", NativeHandle: "C:\\session.jsonl"}
 	var gotHandle string
 	backend := testRebindBackend(target, orcasync.Binding{ID: "chat", Title: "旧标题", Origin: "auto", Handle: "C:\\session.jsonl"}, "unchanged", nil)
-	backend.RetryBinding = func(_ context.Context, _, _, handle, _ string) (orcasync.Binding, bool) {
-		gotHandle = handle
-		return orcasync.Binding{ID: "chat", Title: "旧标题", Origin: "auto", Handle: handle}, true
+	backend.VerifyRebind = func(_ context.Context, p engine.UnboundRetryTarget) (engine.RebindEvidence, error) {
+		gotHandle = p.NativeHandle
+		return engine.RebindEvidence{ID: "chat", Handle: p.NativeHandle}, nil
 	}
 	s := Service{backend: backend}
 	if _, err := s.Call(t.Context(), "sync.bind", `{"id":"record"}`); err != nil {

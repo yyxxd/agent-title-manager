@@ -199,7 +199,7 @@ func (e *Engine) records(ctx context.Context, p listRequest, markRead bool) (rec
 
 func listRecords(ctx context.Context, tx *sql.Tx, local *time.Location, where string, args []any) ([]record, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id,agent,session_id,coalesce(nullif(archived_revision,''),revision),title,base,status,sync_status,sync_error,updated,
-		failure_code,failure_length,failure_limit,decision_reason,rowid,orca_origin,`+recordAdoptable+`,`+recordRebindable+`
+		failure_code,failure_length,failure_limit,decision_reason,rowid,orca_origin,`+recordAdoptable+`,`+recordManualCandidate+`
 		FROM events e`+where+` ORDER BY updated DESC,rowid DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err

@@ -150,8 +150,11 @@ func (i *Integration) resolve(ctx context.Context, agent, session, handle, hint,
 		identity = at.PaneKey + "/" + at.Handle
 	}
 	bound := Binding{ID: id, Title: *at.Title, Origin: origin, Handle: handle, Kind: category, Surface: at.Kind, TargetIdentity: identity, unnamedBot: at.unnamedBot}
-	if at.unnamedBot {
-		bound.verifiedBot = at
+	// Protection compares Binding by value. Keep ordinary bindings unchanged;
+	// the title is already captured by value, never retain its pointer.
+	if inspectingBot(ctx) {
+		at.Title = nil
+		bound.location = at
 	}
 	return bound, true
 }

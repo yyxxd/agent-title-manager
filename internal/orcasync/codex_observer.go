@@ -218,7 +218,7 @@ func (i *Integration) recoverCodexBinding(ctx context.Context, recover codexBind
 		if recover.attachBot == nil || recover.current == nil || bound.Origin != titleAuto || bound.TargetIdentity == "" || bound.Kind != "bot" || bound.Surface != "chat" {
 			return false, ErrUnavailable
 		}
-		target := endpointDigest(bound.verifiedBot, "codex", row.nativeID, bound.Handle, applied.SourceScope, applied.SourceScope)
+		target := endpointDigest(bound.location, "codex", row.nativeID, bound.Handle, applied.SourceScope, applied.SourceScope)
 		return recover.attachBot(ctx, applied, target)
 	}
 	err = recover.attach(ctx, applied)

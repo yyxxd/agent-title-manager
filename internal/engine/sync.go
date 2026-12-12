@@ -88,7 +88,7 @@ type syncJob struct {
 	id, agent, sessionID, orcaID, expected, title, nativeHandle, revision string
 	origin, managed                                                       string
 	protectionEpoch                                                       int64
-	manual, unnamedBot                                                    bool
+	manual, unnamedBot, manualRetry                                       bool
 	version, scope                                                        string
 	attempts                                                              int
 	expires                                                               int64
@@ -105,6 +105,13 @@ func (job syncJob) check(ctx context.Context, q queryer) error {
 		job.id, job.orcaID, job.expected, job.title, job.nativeHandle, job.manual, job.revision, job.protectionEpoch, job.version, job.scope).Scan(&current)
 	if err == nil && current && job.unnamedBot {
 		current, err = validBotReceipt(ctx, q, job.id, job.version, job.scope, job.revision, job.protectionEpoch)
+	}
+	if err == nil && current && job.manualRetry {
+		err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e JOIN sessions s USING(agent,session_id)
+    JOIN ingress_observations src USING(agent,session_id)
+    JOIN title_operations op ON op.op_id='event:'||e.id AND op.agent=e.agent AND op.session_id=e.session_id
+    WHERE e.id=? AND e.status='applied' AND e.native_only=0 AND e.review_only=0 AND s.manual=0
+    AND s.orca_managed='' AND e.orca_origin='auto' AND `+manualKeptHistory+nativeReceipt+`)`, job.id).Scan(&current)
 	}
 	if err == nil && !current {
 		return ErrSyncStale
