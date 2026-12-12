@@ -12,19 +12,6 @@ import (
 	"github.com/yyxxd/agent-title-manager/internal/engine"
 )
 
-func delegatedBotFixture(t *testing.T, provider string) *sql.DB {
-	t.Helper()
-	db := folderBotFixture(t, provider)
-	if _, err := db.Exec(`ALTER TABLE bot_conversation_acts_for ADD COLUMN acts_for TEXT;
- ALTER TABLE bot_conversation_acts_for ADD COLUMN triggered_by TEXT;
- ALTER TABLE bot_conversation_acts_for ADD COLUMN created_at INTEGER;
- ALTER TABLE bot_conversation_acts_for ADD COLUMN list_holder TEXT;
- INSERT INTO bot_conversation_acts_for VALUES(?, 'delegate-123456789','fixture',1,NULL)`, acpChat); err != nil {
-		t.Fatal(err)
-	}
-	return db
-}
-
 func TestRecoverExplicitNullBot(t *testing.T) {
 	for _, test := range []struct {
 		name, fields string
@@ -116,7 +103,7 @@ func TestRecoverExplicitNullBot(t *testing.T) {
 }
 
 func TestUnnamedBotDurableSync(t *testing.T) {
-	for _, mode := range []string{"success", "late manual", "late owner", "late read failure", "stale tail", "manual", "empty", "owner", "native"} {
+	for _, mode := range []string{"success", "chat paneKey", "early move", "final move", "late move", "late handle", "ambiguous", "after move", "restart", "restart move", "late manual", "late owner", "late read failure", "stale tail", "manual", "empty", "owner", "native"} {
 		t.Run(mode, func(t *testing.T) {
 			delegatedBotFixture(t, "codex")
 			dir, account := t.TempDir(), t.TempDir()
@@ -126,27 +113,11 @@ func TestUnnamedBotDurableSync(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer records.Close()
-			tail := acpNative
-			if mode == "stale tail" {
-				tail = manualNative
-			}
-			if _, err := records.Exec(`CREATE TABLE journal_items(session_id TEXT,kind TEXT,lifecycle_state TEXT,turn_completed_at REAL,
- provider_turn_id TEXT,codex_thread_id TEXT,codex_turn_id TEXT);
- INSERT INTO journal_items VALUES(?,'turn','completed',10,'turn',?,'turn')`, acpChat, acpNative); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = records.Exec(`UPDATE agent_session_records SET record_json=json_set(record_json,
- '$.accountHome',json_object('variable','CODEX_HOME','path',?),
- '$.lastTurn',json_object('at',10,'state','settled','outcome','success'),
- '$.providerHandleChain',json_array(
- json_object('origin','created','handle',json_object('provider','codex','threadId',?)),
- json_object('handle',json_object('provider','codex','threadId',?)),
- json_object('handle',json_object('provider','codex','threadId',?))))`, account, acpNative, manualNative, tail); err != nil {
-				t.Fatal(err)
-			}
+			seedBotChat(t, records, account, mode)
 			const title = "Native title"
 			bot, owner := "Bot", "bot-00"
 			at := place{ID: acpChat, Agent: "codex", Kind: "chat", HostID: "local", Title: &bot, Workspace: bot}
+			at.PaneKey = fixtureChatPane(mode)
 			var topic any
 			writes, reads := 0, 0
 			i := Integration{Enabled: alwaysEnabled, ReadNative: func(context.Context, string, string, string) (string, error) { return "", errors.New("unscoped read") }}
@@ -168,9 +139,22 @@ func TestUnnamedBotDurableSync(t *testing.T) {
 				}
 				return title, nil
 			}
-			i.run = func(_ context.Context, args ...string) ([]byte, error) {
+			restart := mode == "restart" || mode == "restart move"
+			interrupted := make(chan struct{})
+			i.run = func(ctx context.Context, args ...string) ([]byte, error) {
 				switch args[0] + " " + args[1] {
 				case "agent show":
+					if writes > 0 && restart {
+						restart = false
+						close(interrupted)
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					if mode == "ambiguous" && reads > 0 {
+						other := at
+						other.PaneKey = "second"
+						return envelope(map[string]any{"orcaSessionId": at.ID, "kind": "chat", "places": []place{at, other}}), nil
+					}
 					if args[2] == acpNative {
 						return providerMapping(acpChat)
 					}
@@ -184,8 +168,18 @@ func TestUnnamedBotDurableSync(t *testing.T) {
 					// Observer, list verification, preflight discovery and native readback
 					// have seen null. Change the host after its fourth response was formed.
 					reply := envelope(map[string]any{"chats": []map[string]any{{"id": acpChat, "title": topic}}})
+					if reads == 1 && mode == "early move" {
+						at.PaneKey = "moved"
+					}
+					if reads == 5 && mode == "final move" {
+						at.PaneKey = "last"
+					}
 					if reads == 4 {
 						switch mode {
+						case "late move":
+							at.PaneKey = "moved"
+						case "late handle":
+							at.Handle = "changed"
 						case "late manual":
 							topic = "manual"
 						case "late owner":
@@ -205,11 +199,14 @@ func TestUnnamedBotDurableSync(t *testing.T) {
 						return nil, err
 					}
 					topic = args[5]
+					if mode == "after move" {
+						at.PaneKey = "moved"
+					}
 					return envelope(nil), nil
 				}
 				return nil, fmt.Errorf("unexpected command %v", args)
 			}
-			core, err := engine.Open(dir, func(ctx context.Context, id, expected, next string) error {
+			syncer := func(ctx context.Context, id, expected, next string) error {
 				err := i.SyncVerified(ctx, id, expected, next, "codex", acpNative, acpNative)
 				if mode == "late read failure" && err != nil {
 					return engine.ErrSyncSkipped
@@ -218,7 +215,8 @@ func TestUnnamedBotDurableSync(t *testing.T) {
 					return engine.ErrSyncSkipped
 				}
 				return err
-			})
+			}
+			core, err := engine.Open(dir, syncer)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -233,27 +231,8 @@ func TestUnnamedBotDurableSync(t *testing.T) {
 			if _, err := db.Exec("PRAGMA busy_timeout=5000"); err != nil {
 				t.Fatal(err)
 			}
-			tx, err := db.Begin()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback()
-			for _, query := range []string{
-				`INSERT INTO sessions(agent,session_id,revision,title,manual,orca_id) VALUES('codex',?1,'turn','Native title',0,'')`,
-				`INSERT INTO events(id,agent,session_id,revision,base,title,status,orca_id,orca_origin,sync_status,created,updated) VALUES('ack','codex',?1,'first','','Native title','applied','','','unbound',1,1)`,
-				`WITH RECURSIVE turns(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM turns WHERE n<5)
- INSERT INTO events(id,agent,session_id,revision,base,title,status,orca_id,orca_origin,sync_status,created,updated,decision_reason)
- SELECT 'kept-'||n,'codex',?1,CASE WHEN n=5 THEN 'turn' ELSE 'followup-'||n END,'Native title','Native title','kept','','','',n+1,n+1,'throttled' FROM turns`,
-				`INSERT INTO ingress_observations(agent,session_id,version,scope) VALUES('codex',?1,'v',?2)`,
-				`INSERT INTO title_operations(op_id,agent,session_id,surface,policy_id,ownership_state,after_title,claim_state,created_at,updated_at,readback_confirmed,source_scope) VALUES('event:ack','codex',?1,'native','native_candidate','atm_owned','Native title','committed',1,1,1,?2)`,
-			} {
-				if _, err := tx.Exec(query, acpNative, scope); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := tx.Commit(); err != nil {
-				t.Fatal(err)
-			}
+			seedBotEvents(t, db, scope)
+			defer assertNoBotInference(t, db)
 			row := codexSettlement{orcaID: acpChat, nativeID: acpNative, account: account, revision: "turn", at: 10}
 			r := codexBindingRecovery{find: core.UnboundAppliedTitle, attach: core.AttachBinding, attachBot: core.AttachUnnamedCodexBot,
 				read: func(context.Context, codexSettlement) (string, error) { return title, nil }, current: func(ctx context.Context, candidate codexSettlement) (bool, error) {
@@ -272,6 +251,15 @@ func TestUnnamedBotDurableSync(t *testing.T) {
 				t.Fatal(done, err)
 			}
 			select {
+			case <-interrupted:
+				if err := core.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "restart move" {
+					at.PaneKey = "moved"
+				}
+				assertBotRestart(t, dir, db, syncer, mode, &writes)
+				return
 			case <-finished:
 			case <-time.After(8 * time.Second):
 				t.Fatal("sync timeout")
@@ -281,7 +269,20 @@ func TestUnnamedBotDurableSync(t *testing.T) {
 			if err := db.QueryRow("SELECT sync_status,readback_confirmed FROM events JOIN title_operations ON op_id='orca:'||id WHERE id='ack'").Scan(&status, &confirmed); err != nil {
 				t.Fatal(err)
 			}
-			if mode == "success" {
+			if mode == "after move" || mode == "early move" {
+				wantWrites := 0
+				if mode == "after move" {
+					wantWrites = 1
+				}
+				if writes != wantWrites || confirmed || status != "stale" {
+					t.Fatal(status, writes, confirmed)
+				}
+				return
+			}
+			if mode == "chat paneKey" {
+				assertPinnedChatPane(t, db, at, owner, scope, status, confirmed, writes)
+			}
+			if mode == "success" || mode == "chat paneKey" {
 				if status != "synced" || writes != 1 || !confirmed {
 					t.Fatal(status, writes, confirmed)
 				}

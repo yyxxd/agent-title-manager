@@ -20,6 +20,7 @@ type Binding struct {
 	Surface                         string
 	TargetIdentity                  string
 	unnamedBot                      bool
+	verifiedBot                     place // Physical location observed during automatic unnamed Bot binding.
 }
 
 func supportsAgent(agent string) bool {
