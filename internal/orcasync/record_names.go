@@ -104,7 +104,7 @@ func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(str
 			selected = matches
 		}
 	}
-	if inspectingBot(ctx) {
+	if strictRoster(ctx) {
 		seenOwners := make(map[string]bool)
 		for _, bot := range selected {
 			if seenOwners[bot.ID] {
@@ -138,7 +138,7 @@ func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(str
 			defer namesMu.Unlock()
 			for _, chat := range history.Chats {
 				id := strings.TrimPrefix(chat.ID, idPrefix)
-				if inspectingBot(ctx) && (!sessionID.MatchString(id) || chat.BotID != "" && chat.BotID != bot.ID || nativeID.MatchString(id) && id != strings.ToLower(id) && allowed(strings.ToLower(id))) {
+				if strictRoster(ctx) && (!sessionID.MatchString(id) || chat.BotID != "" && chat.BotID != bot.ID || nativeID.MatchString(id) && id != strings.ToLower(id) && allowed(strings.ToLower(id))) {
 					complete = false
 				}
 				if !allowed(id) {

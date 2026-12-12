@@ -60,7 +60,7 @@ func (e *Engine) nextSync() (*syncJob, error) {
 		err = tx.QueryRowContext(ctx, `SELECT e.id,e.agent,e.session_id,e.orca_id,e.orca_base,e.title,e.native_handle,
 			CASE WHEN o.claim_state='claimed' THEN o.source_revision ELSE s.revision END,
 			CASE WHEN o.claim_state='claimed' THEN o.protection_epoch ELSE s.protection_epoch END,
-			s.manual,e.orca_origin,s.orca_managed,coalesce(o.policy_id='orca_unnamed_bot',0),
+			s.manual,e.orca_origin,s.orca_managed,coalesce(o.policy_id='orca_unnamed_bot',0),coalesce(o.policy_id='orca_manual_retry',0),
 			CASE WHEN o.claim_state='claimed' THEN o.source_version ELSE coalesce(src.version,'') END,
 			CASE WHEN o.claim_state='claimed' THEN o.source_scope ELSE coalesce(src.scope,'') END,
 			CASE WHEN o.claim_state='claimed' THEN o.attempts ELSE 0 END,
@@ -71,7 +71,7 @@ func (e *Engine) nextSync() (*syncJob, error) {
 			WHERE e.sync_status='pending' AND coalesce(o.next_attempt_at,0)<=?
 			ORDER BY e.updated,e.rowid LIMIT 1`, now).
 			Scan(&job.id, &job.agent, &job.sessionID, &job.orcaID, &job.expected, &job.title, &job.nativeHandle,
-				&job.revision, &job.protectionEpoch, &job.manual, &job.origin, &job.managed, &job.unnamedBot, &job.version, &job.scope, &claimed, &expired)
+				&job.revision, &job.protectionEpoch, &job.manual, &job.origin, &job.managed, &job.unnamedBot, &job.manualRetry, &job.version, &job.scope, &claimed, &expired)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -108,6 +108,11 @@ func (e *Engine) processSync() (bool, error) {
 				target: SyncTarget{job.agent, job.sessionID, job.nativeHandle, job.title},
 				intent: &intent,
 				check: func(ctx context.Context, liveTitle, liveOrigin string) error {
+					// A manual recovery can write only over the exact auto baseline.
+					// A read of the desired title still needs the receipt checks in InspectSyncEndpoint.
+					if job.manualRetry && liveTitle != job.title && (liveTitle != job.expected || liveOrigin != "auto") {
+						return ErrSyncSkipped
+					}
 					if liveTitle != job.title && job.origin == "auto" && liveOrigin == "manual" &&
 						(job.managed == "" || job.managed != job.expected) {
 						return ErrSyncSkipped

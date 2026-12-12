@@ -68,6 +68,18 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 		return ErrNativePending
 	}
 	return syncTitleChecked(ctx, run, id, expected, title, func(ctx context.Context, prior place) error {
+		// A chat can carry a pane key too. Keep the pinned Bot location
+		// fixed through both discoveries, including the last pre-write check.
+		sameLocation := func(at place) bool {
+			if !sameSyncPlace(at, prior) {
+				return false
+			}
+			if !engine.IsUnnamedBotSync(ctx) && !engine.IsManualRetry(ctx) {
+				return true
+			}
+			digest := func(p place) string { return endpointDigest(p, agent, session, handle, checks.scope, checks.scope) }
+			return digest(at) == digest(prior)
+		}
 		delays := []time.Duration{0}
 		if agent == "antigravity" {
 			delays = []time.Duration{0, 250 * time.Millisecond, 500 * time.Millisecond}
@@ -76,7 +88,7 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 		if !bound || at.Title == nil {
 			return fmt.Errorf("%w: 无法重新核验原生会话与 Orca 位置的绑定", ErrNativePending)
 		}
-		if at.unnamedBot != prior.unnamedBot || !sameSyncPlace(at, prior) || *at.Title != *prior.Title {
+		if at.unnamedBot != prior.unnamedBot || !sameLocation(at) || *at.Title != *prior.Title {
 			return fmt.Errorf("%w: 原生核验期间 Orca 位置已改变", ErrSkipped)
 		}
 		originBefore := syncPlaceOrigin(ctx, at, checks)
@@ -116,7 +128,7 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 			return ErrNativeStale
 		}
 		live, bound := discover(ctx, run, checks.validate, agent, session, handle, prior.ID, prior.Kind, []time.Duration{0})
-		if !bound || live.unnamedBot != at.unnamedBot || !sameSyncPlace(live, at) || live.Title == nil ||
+		if !bound || live.unnamedBot != at.unnamedBot || !sameLocation(live) || live.Title == nil ||
 			*live.Title != *at.Title || live.PaneTitle != at.PaneTitle {
 			return fmt.Errorf("%w: 原生读回期间 Orca 绑定或标题已改变", ErrSkipped)
 		}
@@ -235,10 +247,10 @@ func syncTitleChecked(ctx context.Context, run runCLI, id, expected, title strin
 		writeArgs = []string{"terminal", "rename", "--terminal", before.Handle, "--title", title}
 	}
 	if durable {
-		// Orca has no conditional rename. Recheck the exact mapped Bot after
-		// endpoint inspection, immediately before the durable write permit.
-		if engine.IsUnnamedBotSync(ctx) {
-			if !before.unnamedBot {
+		// Orca has no conditional rename. Recheck the pinned endpoint and
+		// origin via CheckSyncTarget immediately before the write permit.
+		if engine.IsUnnamedBotSync(ctx) || engine.IsManualRetry(ctx) {
+			if engine.IsUnnamedBotSync(ctx) && !before.unnamedBot {
 				return ErrSkipped
 			}
 			if err := verify(ctx, before); err != nil {

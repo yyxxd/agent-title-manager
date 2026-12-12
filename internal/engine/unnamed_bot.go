@@ -42,6 +42,14 @@ const botKeptHistory = `NOT EXISTS (
    ))
 )`
 
+const nativeReceipt = ` AND op.surface='native' AND op.claim_state='committed' AND op.readback_confirmed=1
+ AND op.ownership_state='atm_owned' AND op.after_title=e.title AND op.source_scope=src.scope
+ AND op.protection_epoch=s.protection_epoch
+ AND (SELECT last.revision FROM events last WHERE last.agent=e.agent AND last.session_id=e.session_id ORDER BY last.rowid DESC LIMIT 1)=s.revision
+ AND NOT EXISTS(SELECT 1 FROM title_operations newer WHERE newer.agent=e.agent AND newer.session_id=e.session_id
+ AND newer.op_id<>op.op_id AND (newer.rowid>op.rowid OR newer.updated_at>op.updated_at)
+ AND (newer.ownership_state='user_owned' OR (newer.op_id<>('orca:'||e.id) AND newer.surface IN ('native','orca') AND (newer.write_started<>0 OR newer.write_receipt<>0 OR newer.readback_confirmed<>0 OR newer.claim_state IN ('claimed','committed')))))`
+
 // Only same-title kept turns (including throttle skips) can separate the
 // acknowledged event from the current settlement. Repeat this at each permit.
 func validBotReceipt(ctx context.Context, q queryer, id, version, scope, revision string, epoch int64) (bool, error) {
@@ -53,14 +61,7 @@ func validBotReceipt(ctx context.Context, q queryer, id, version, scope, revisio
  WHERE e.id=? AND e.agent='codex' AND e.status='applied' AND e.native_only=0 AND e.review_only=0 AND e.archived_revision=''
  AND s.manual=0 AND s.protection_reason<>'manual_locked' AND s.title=e.title AND e.title<>''
  AND src.version=? AND src.scope=? AND s.revision=? AND s.protection_epoch=?
- AND op.surface='native' AND op.claim_state='committed' AND op.readback_confirmed=1
- AND op.ownership_state='atm_owned' AND op.after_title=e.title AND op.source_scope=src.scope
- AND op.protection_epoch=s.protection_epoch
- AND (SELECT last.revision FROM events last WHERE last.agent=e.agent AND last.session_id=e.session_id ORDER BY last.rowid DESC LIMIT 1)=s.revision
- AND `+botKeptHistory+`
- AND NOT EXISTS(SELECT 1 FROM title_operations newer WHERE newer.agent=e.agent AND newer.session_id=e.session_id
- AND newer.op_id<>op.op_id AND (newer.rowid>op.rowid OR newer.updated_at>op.updated_at)
- AND (newer.ownership_state='user_owned' OR (newer.op_id<>('orca:'||e.id) AND newer.surface IN ('native','orca') AND newer.claim_state IN ('claimed','committed')))))`,
+ AND `+botKeptHistory+nativeReceipt+`)`,
 		id, version, scope, revision, epoch).Scan(&valid)
 	return valid, err
 }

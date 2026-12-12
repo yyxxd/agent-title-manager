@@ -149,7 +149,14 @@ func (i *Integration) resolve(ctx context.Context, agent, session, handle, hint,
 	if at.Kind == "terminal" {
 		identity = at.PaneKey + "/" + at.Handle
 	}
-	return Binding{ID: id, Title: *at.Title, Origin: origin, Handle: handle, Kind: category, Surface: at.Kind, TargetIdentity: identity, unnamedBot: at.unnamedBot}, true
+	bound := Binding{ID: id, Title: *at.Title, Origin: origin, Handle: handle, Kind: category, Surface: at.Kind, TargetIdentity: identity, unnamedBot: at.unnamedBot}
+	// Protection compares Binding by value. Keep ordinary bindings unchanged;
+	// the title is already captured by value, never retain its pointer.
+	if inspectingBot(ctx) {
+		at.Title = nil
+		bound.location = at
+	}
+	return bound, true
 }
 
 func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, agent, session, handle string) error {

@@ -52,7 +52,7 @@ func groupedRecords(ctx context.Context, tx *sql.Tx, local *time.Location, p lis
 			ORDER BY e.created DESC,e.rowid DESC LIMIT 1
 		)
 		LEFT JOIN events u ON u.rowid=(
-			SELECT e.rowid FROM events e WHERE e.agent=g.agent AND e.session_id=g.session_id AND ` + recordRebindable + `
+			SELECT e.rowid FROM events e WHERE e.agent=g.agent AND e.session_id=g.session_id AND ` + recordManualCandidate + `
 			ORDER BY e.created DESC,e.rowid DESC LIMIT 1
 		)
 	)`

@@ -22,13 +22,13 @@ func botTitlePlace(ctx context.Context, run runCLI, at place) (place, error) {
 	if !isFolder {
 		return at, nil
 	}
-	if inspectingBot(ctx) {
+	if inspectingBot(ctx) || engine.IsManualRetry(ctx) {
 		run = completeRosterCLI(run)
 	}
 	chats, complete := localBotChats(ctx, run, func(candidate string) bool { return candidate == id })
 	if match, found := chats[id]; found {
 		// 已有标题可独立展示。未命名话题的写入和回读都要求全名册可核对。
-		if engine.IsUnnamedBotSync(ctx) && !complete {
+		if (inspectingBot(ctx) || engine.IsManualRetry(ctx)) && !complete {
 			return place{}, ErrUnavailable
 		}
 		if match.explicitNull && complete && inspectingBot(ctx) && at.Agent == "codex" && at.HostID == "local" && match.name != "" && sessionID.MatchString(match.owner) && unnamedFolder(ctx, id) {

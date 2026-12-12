@@ -47,22 +47,20 @@ const attachBindingGuard = `e.revision=? AND e.title=? AND e.status='applied' AN
 
 const unboundRetryGuard = `e.revision=? AND e.title=? AND ` + recordRebindable
 
-// UnboundRetryTarget 返回仍可安全补绑的已应用记录及其会话状态。
+// UnboundRetryTarget snapshots one user-selected applied event before external reads.
 type UnboundRetryTarget struct {
 	ID, Agent, SessionID, Revision, Title, NativeHandle, SessionRevision, OrcaID string
 	ProtectionEpoch                                                              int64
+	SourceScope, Expected, Policy                                                string
+	version, priorTarget, priorVersion, priorRevision, priorBefore               string
+	priorUpdated, attempts                                                       int64
 }
 
 func (e *Engine) UnboundRetryTarget(ctx context.Context, id string) (UnboundRetryTarget, error) {
 	if id == "" || !validString(id, 128) {
 		return UnboundRetryTarget{}, errors.New("记录 ID 无效")
 	}
-	var target UnboundRetryTarget
-	err := e.db.QueryRowContext(ctx, `SELECT e.id,e.agent,e.session_id,e.revision,e.title,e.native_handle,
-		s.revision,s.orca_id,s.protection_epoch FROM events e JOIN sessions s USING(agent,session_id)
-		WHERE e.id=? AND `+recordRebindable, id).
-		Scan(&target.ID, &target.Agent, &target.SessionID, &target.Revision, &target.Title, &target.NativeHandle,
-			&target.SessionRevision, &target.OrcaID, &target.ProtectionEpoch)
+	target, err := manualTarget(ctx, e.db, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return UnboundRetryTarget{}, errors.New("记录状态已更新，请刷新后查看")
 	}
@@ -98,13 +96,13 @@ func (e *Engine) attachBinding(ctx context.Context, p ConfirmedBinding, guard st
 		if err != nil {
 			return false, err
 		}
-		if automatic {
+		if automatic || p.observationVersion != "" {
 			state, err := observationState(ctx, tx, p.Agent, p.SessionID)
-			if err != nil || state.Scope != p.SourceScope {
+			if err != nil || state.Scope != p.SourceScope || !automatic && state.Version != p.observationVersion {
 				return false, err
 			}
 		}
-		if p.ReadbackOnly && (p.ProtectionEpoch != s.protectionEpoch || s.orcaID != "" && s.orcaID != p.OrcaID) {
+		if (p.ReadbackOnly || !automatic && p.observationVersion != "") && (p.ProtectionEpoch != s.protectionEpoch || s.orcaID != "" && s.orcaID != p.OrcaID) {
 			return false, nil
 		}
 		if s.orcaID != p.OrcaID {

@@ -35,7 +35,8 @@ type Backend struct {
 	OnChange                   func(func(engine.ChangeEvent)) func()
 	AttachBinding              func(context.Context, engine.ConfirmedBinding) error
 	UnboundRetryTarget         func(context.Context, string) (engine.UnboundRetryTarget, error)
-	RetryUnbound               func(context.Context, engine.ConfirmedBinding) (string, error)
+	VerifyRebind               func(context.Context, engine.UnboundRetryTarget) (engine.RebindEvidence, error)
+	QueueRebind                func(context.Context, engine.UnboundRetryTarget, engine.RebindEvidence) (string, error)
 	Observe                    func(context.Context)
 	Close                      func() error
 	InboxEnqueue               func(context.Context, string, string, string, any) (engine.InboxEntry, bool, error)

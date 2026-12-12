@@ -20,6 +20,7 @@ type Binding struct {
 	Surface                         string
 	TargetIdentity                  string
 	unnamedBot                      bool
+	location                        place // Private physical evidence from resolve.
 }
 
 func supportsAgent(agent string) bool {

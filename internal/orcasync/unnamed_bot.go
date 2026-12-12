@@ -13,8 +13,10 @@ import (
 	"github.com/yyxxd/agent-title-manager/internal/engine"
 )
 
-// Only the settlement observer and a pinned durable intent may inspect null as an unnamed topic.
+// Only the settlement observer, explicit rebind verification and the pinned Bot intent inspect null.
 type botObservationKey struct{}
+
+func strictRoster(ctx context.Context) bool { return inspectingBot(ctx) || engine.IsManualRetry(ctx) }
 
 func inspectingBot(ctx context.Context) bool {
 	return ctx.Value(botObservationKey{}) != nil || engine.IsUnnamedBotSync(ctx)

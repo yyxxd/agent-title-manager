@@ -85,7 +85,7 @@ func run() error {
 			RecordNames:                orca.RecordNames,
 			RecordNameCache:            names,
 			AttachBinding:              core.AttachBinding, Close: core.Close,
-			UnboundRetryTarget: core.UnboundRetryTarget, RetryUnbound: core.RetryUnbound,
+			UnboundRetryTarget: core.UnboundRetryTarget, VerifyRebind: orca.VerifyRebind, QueueRebind: core.QueueRebind,
 			Observe: func(ctx context.Context) {
 				desktop.RunObservers(ctx, plugins.Changes,
 					desktop.Observer{Name: "Antigravity Desktop", Select: plugins.DesktopObserverEntry, Run: plugins.RunDesktopObserver},
