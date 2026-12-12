@@ -21,6 +21,27 @@ func (e *Engine) AttachUnnamedCodexBot(ctx context.Context, p ConfirmedBinding, 
 	return changed, err
 }
 
+// The same persisted predicate is used at attachment, on every accepted
+// turn, and when reconciling after a restart. A bound observation can only
+// continue an already-started write. NULL orca_base is not a title match.
+const botKeptHistory = `NOT EXISTS (
+ SELECT 1 FROM events later
+ WHERE later.agent=e.agent AND later.session_id=e.session_id AND later.rowid>e.rowid
+ AND (later.status<>'kept' OR later.native_only<>0 OR later.review_only<>0 OR later.archived_revision<>''
+   OR later.base<>e.title OR later.title<>e.title OR later.sync_status<>''
+   OR NOT (
+     (later.orca_id='' AND later.orca_base IS NULL AND later.orca_origin='' AND later.native_handle='')
+     OR (later.orca_id<>'' AND later.orca_id=e.orca_id AND s.orca_id=e.orca_id AND s.session_kind='bot'
+       AND later.native_handle=e.native_handle AND e.native_handle=e.session_id
+       AND later.orca_base IS NOT NULL AND later.orca_base=e.title AND later.orca_origin IN ('manual','auto')
+       AND EXISTS (SELECT 1 FROM title_operations w WHERE w.op_id='orca:'||e.id
+         AND w.agent=e.agent AND w.session_id=e.session_id AND w.surface='orca'
+         AND w.policy_id='orca_unnamed_bot' AND w.claim_state='claimed' AND w.ownership_state='atm_owned'
+         AND w.write_started=1 AND w.host_target<>'' AND w.after_title=e.title
+         AND w.source_scope=src.scope AND w.protection_epoch=s.protection_epoch))
+   ))
+)`
+
 // Only same-title kept turns (including throttle skips) can separate the
 // acknowledged event from the current settlement. Repeat this at each permit.
 func validBotReceipt(ctx context.Context, q queryer, id, version, scope, revision string, epoch int64) (bool, error) {
@@ -36,8 +57,7 @@ func validBotReceipt(ctx context.Context, q queryer, id, version, scope, revisio
  AND op.ownership_state='atm_owned' AND op.after_title=e.title AND op.source_scope=src.scope
  AND op.protection_epoch=s.protection_epoch
  AND (SELECT last.revision FROM events last WHERE last.agent=e.agent AND last.session_id=e.session_id ORDER BY last.rowid DESC LIMIT 1)=s.revision
- AND NOT EXISTS(SELECT 1 FROM events later WHERE later.agent=e.agent AND later.session_id=e.session_id AND later.rowid>e.rowid
- AND (later.status<>'kept' OR later.base<>e.title OR later.title<>e.title OR later.sync_status<>'' OR later.orca_id<>'' OR later.review_only<>0))
+ AND `+botKeptHistory+`
  AND NOT EXISTS(SELECT 1 FROM title_operations newer WHERE newer.agent=e.agent AND newer.session_id=e.session_id
  AND newer.op_id<>op.op_id AND (newer.rowid>op.rowid OR newer.updated_at>op.updated_at)
  AND (newer.ownership_state='user_owned' OR (newer.op_id<>('orca:'||e.id) AND newer.surface IN ('native','orca') AND newer.claim_state IN ('claimed','committed')))))`,
@@ -75,6 +95,12 @@ func IsUnnamedBotSync(ctx context.Context) bool {
 // a new kept turn. A duplicate observation or an unrelated version change
 // cannot bridge a gap in the revision chain.
 func advanceKeptBot(ctx context.Context, tx *sql.Tx, p submission, before session, old eventObservation) error {
+	// Kind is a session field, not a per-event column. Check it on ingress
+	// before advancing the version chain; later observations cannot bridge a gap.
+	bound := p.OrcaID != ""
+	if bound && (p.SessionKind != "bot" || p.Observation == nil || p.ProtectionEpoch == nil) {
+		return nil
+	}
 	var id string
 	err := tx.QueryRowContext(ctx, `SELECT e.id FROM events e JOIN title_operations o ON o.op_id='orca:'||e.id
  WHERE e.agent=? AND e.session_id=? AND e.orca_id=? AND e.sync_status IN ('pending','writing')
@@ -95,8 +121,12 @@ func advanceKeptBot(ctx context.Context, tx *sql.Tx, p submission, before sessio
 	if err != nil || !valid {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE title_operations SET source_version=?,source_revision=?
- WHERE op_id=? AND source_version=? AND source_revision=?`, current.Version, p.Revision, "orca:"+id, old.Version, before.revision)
+	// The desktop does not send the Bot owner. A bound echo after the last
+	// read invalidates that read, so finishSync must reconcile the pinned
+	// endpoint again. Keep both write_started and the actual CLI receipt.
+	_, err = tx.ExecContext(ctx, `UPDATE title_operations SET source_version=?,source_revision=?,
+ readback_confirmed=CASE WHEN ? THEN 0 ELSE readback_confirmed END
+ WHERE op_id=? AND source_version=? AND source_revision=?`, current.Version, p.Revision, bound, "orca:"+id, old.Version, before.revision)
 	return err
 }
 

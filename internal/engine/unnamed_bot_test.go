@@ -80,43 +80,7 @@ func TestUnnamedBotAfterThrottledTurn(t *testing.T) {
 				}
 				return err
 			}
-			httpProvider(t, e, func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); _, _ = w.Write([]byte(usageReply)) })
-			zero := int64(0)
-			p := event("first", "")
-			p.Project = "C:/fixture/project"
-			p.Observation = &eventObservation{Scope: "account"}
-			p.ProtectionEpoch = &zero
-			call[accepted](t, e, "event.submit", p)
-			eventually(t, func() bool { return latest(t, e).Status == "candidate" })
-			req := claimRequest{p.Agent, p.SessionID, "", p.Revision}
-			c, err := e.claimScoped(ctx, req, "account")
-			if err != nil || c.Candidate == nil {
-				t.Fatal(c, err)
-			}
-			id, token := c.Candidate.ID, c.Candidate.WriteToken
-			if auth, err := e.authorizeNativeWrite(ctx, scopedClaimRequest{claimRequest: req, ID: id, SourceScope: "account", WriteToken: token}); err != nil || auth.Status != "authorized" {
-				t.Fatal(auth, err)
-			}
-			if ack, err := e.ackScoped(ctx, ackRequest{p.Agent, p.SessionID, id, goodTitle}, "account", token); err != nil || ack.SyncStatus != "unbound" {
-				t.Fatal(ack, err)
-			}
-			p.CurrentTitle = goodTitle
-			p.Revision = "followup"
-			p.Turns = append(p.Turns, turn{"user", "follow up"}, turn{"assistant", "ok"})
-			obs, err := observationState(ctx, e.db, p.Agent, p.SessionID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			p.Observation = &obs
-			call[accepted](t, e, "event.submit", p)
-			if r := revisionRecord(t, e, p.Revision); r.Status != "kept" || r.Reason != decisionThrottle {
-				t.Fatalf("not throttled: %+v", r)
-			}
-			proof, err := e.UnboundAppliedTitle(ctx, p.Agent, p.SessionID, p.Revision)
-			if err != nil || proof.ID != id {
-				t.Fatal(proof, err)
-			}
-			proof.OrcaID, proof.NativeHandle, proof.Kind, proof.Origin, proof.ReadbackOnly = "chat", p.SessionID, "bot", "auto", true
+			proof := throttledBotProof(t, e, &calls)
 			mutations := map[string]string{
 				"readback missing": "UPDATE title_operations SET readback_confirmed=0",
 				"not committed":    "UPDATE title_operations SET claim_state='failed'",
@@ -132,6 +96,7 @@ func TestUnnamedBotAfterThrottledTurn(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			var err error
 			for range 2 {
 				if mode == "no proof" {
 					err = e.AttachBinding(ctx, proof)
@@ -210,4 +175,47 @@ func TestUnnamedBotAfterThrottledTurn(t *testing.T) {
 			}
 		})
 	}
+}
+
+func throttledBotProof(t *testing.T, e *Engine, calls *atomic.Int32) ConfirmedBinding {
+	t.Helper()
+	ctx := t.Context()
+	httpProvider(t, e, func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); _, _ = w.Write([]byte(usageReply)) })
+	zero := int64(0)
+	p := event("first", "")
+	p.Project = "C:/fixture/project"
+	p.Observation = &eventObservation{Scope: "account"}
+	p.ProtectionEpoch = &zero
+	call[accepted](t, e, "event.submit", p)
+	eventually(t, func() bool { return latest(t, e).Status == "candidate" })
+	req := claimRequest{p.Agent, p.SessionID, "", p.Revision}
+	c, err := e.claimScoped(ctx, req, "account")
+	if err != nil || c.Candidate == nil {
+		t.Fatal(c, err)
+	}
+	id, token := c.Candidate.ID, c.Candidate.WriteToken
+	if auth, err := e.authorizeNativeWrite(ctx, scopedClaimRequest{claimRequest: req, ID: id, SourceScope: "account", WriteToken: token}); err != nil || auth.Status != "authorized" {
+		t.Fatal(auth, err)
+	}
+	if ack, err := e.ackScoped(ctx, ackRequest{p.Agent, p.SessionID, id, goodTitle}, "account", token); err != nil || ack.SyncStatus != "unbound" {
+		t.Fatal(ack, err)
+	}
+	p.CurrentTitle = goodTitle
+	p.Revision = "followup"
+	p.Turns = append(p.Turns, turn{"user", "follow up"}, turn{"assistant", "ok"})
+	obs, err := observationState(ctx, e.db, p.Agent, p.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Observation = &obs
+	call[accepted](t, e, "event.submit", p)
+	if r := revisionRecord(t, e, p.Revision); r.Status != "kept" || r.Reason != decisionThrottle {
+		t.Fatalf("not throttled: %+v", r)
+	}
+	proof, err := e.UnboundAppliedTitle(ctx, p.Agent, p.SessionID, p.Revision)
+	if err != nil || proof.ID != id {
+		t.Fatal(proof, err)
+	}
+	proof.OrcaID, proof.NativeHandle, proof.Kind, proof.Origin, proof.ReadbackOnly = "chat", p.SessionID, "bot", "auto", true
+	return proof
 }

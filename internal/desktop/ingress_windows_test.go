@@ -35,7 +35,7 @@ func TestBridgeChecksEnabledAgentAndQueuesBinding(t *testing.T) {
 				close(known)
 				select {
 				case <-release:
-					return orcasync.Binding{ID: "orca", Handle: "native", Title: "宿主读取的标题", Origin: "manual"}, true
+					return orcasync.Binding{ID: "orca", Handle: "native", Title: "宿主读取的标题", Origin: "manual", Kind: "bot", TargetIdentity: "owner-A"}, true
 				case <-ctx.Done():
 					return orcasync.Binding{}, false
 				}
@@ -142,7 +142,7 @@ func assertBinding(t *testing.T, received <-chan json.RawMessage) {
 		if err := json.Unmarshal(raw, &fields); err != nil {
 			t.Fatal(err)
 		}
-		if fieldString(fields, "orcaNativeHandle") != "native" || fieldString(fields, "orcaTitleOrigin") != "manual" ||
+		if fieldString(fields, "sessionKind") != "bot" || fieldString(fields, "orcaNativeHandle") != "native" || fieldString(fields, "orcaTitleOrigin") != "manual" ||
 			fieldString(fields, "orcaTitle") != "宿主读取的标题" || fieldString(fields, "orcaSessionId") != "orca" {
 			t.Fatalf("unsanitized binding: %s", raw)
 		}

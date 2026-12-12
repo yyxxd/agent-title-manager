@@ -275,8 +275,8 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 				return accepted{}, err
 			}
 		}
-		if p.Agent == "codex" && !p.NativeOnly && !observed.manual && before.orcaID != "" && current.Scope != "" &&
-			p.OrcaID == "" && p.OrcaTitle == nil && p.OrcaOrigin != "manual" && before.title == p.CurrentTitle {
+		if p.Agent == "codex" && !p.NativeOnly && !observed.manual && before.orcaID != "" &&
+			current.Scope != "" && before.title == p.CurrentTitle {
 			if err := advanceKeptBot(ctx, tx, p, before, current); err != nil {
 				return accepted{}, err
 			}
