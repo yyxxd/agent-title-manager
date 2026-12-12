@@ -59,6 +59,10 @@ func (e *Engine) testProvider(ctx context.Context, p providerTest) (testResult, 
 		return testResult{}, err
 	}
 	if s.Provider == "api" {
+		s.setLiveDraft(saved, p.APIKey != nil)
+		if p.APIKey != nil && p.APIEffort == nil {
+			s.APIEffort = ""
+		}
 		secret, err = draftAPIKey(saved, s.APIBaseURL, secret, p.APIKey)
 		if err != nil {
 			return testResult{}, err
@@ -126,8 +130,11 @@ func (e *Engine) runProvider(ctx context.Context, req attemptRequest, start func
 		s := req.settings
 		var capability ReasoningCapability
 		if s.APIEffort != "" {
-			index, _ := e.reasoningSnapshot()
-			capability = index.resolve(s.APIProtocol, s.APIBaseURL, s.APIModel)
+			key, err := credential(req.secret, true)
+			if err == nil {
+				capability = e.reasoningLookup().resolveLive(s.APIProtocol, s.APIBaseURL, s.APIModel, e.reasoningForProfile(s, key))
+				clear(key)
+			}
 		}
 		return runAPI(ctx, s, req.secret, policy, prompt, start, capability)
 	case "claude":

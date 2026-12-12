@@ -92,7 +92,7 @@ func mapResponsesReasoning(payload map[string]any, effort string, mode Reasoning
 }
 
 func mapAnthropicReasoning(payload map[string]any, effort string, mode ReasoningMode) {
-	if mode == reasoningToggle {
+	if mode == reasoningToggle || effort == "none" {
 		kind := "disabled"
 		if effort == "on" {
 			kind = "adaptive"

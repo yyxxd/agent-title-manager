@@ -38,13 +38,13 @@ func TestReasoningCatalogMatching(t *testing.T) {
 	}{
 		{"official", protocolChat, "https://API.OPENAI.COM:443/v1/chat/completions/", "GPT-5", reasoningEffort, confidenceExact, []string{"minimal", "low", "medium", "high"}, []string{"openai"}, "medium"},
 		{"known relay", protocolChat, "https://relay.test/api/v1/", "gpt-5", reasoningEffort, confidenceExact, []string{"low", "high", "xhigh"}, []string{"relay"}, "high"},
-		{"safe intersection", protocolChat, "https://unknown.test/", "gpt-5", reasoningEffort, confidenceConflict, []string{"low", "high"}, []string{"openai", "relay"}, ""},
-		{"protocol filter", protocolResponses, "https://unknown.test/", "gpt-5", reasoningEffort, confidenceProtocolModel, []string{"minimal", "low", "medium", "high"}, []string{"openai"}, "medium"},
+		{"maker before resellers", protocolChat, "https://unknown.test/", "gpt-5", reasoningEffort, confidenceInferred, []string{"minimal", "low", "medium", "high"}, []string{"openai"}, ""},
+		{"borrowed Responses", protocolResponses, "https://unknown.test/", "gpt-5", reasoningEffort, confidenceInferred, []string{"minimal", "low", "medium", "high"}, []string{"openai"}, ""},
 		{"known wrong protocol", protocolResponses, "https://relay.test/api/v1", "gpt-5", reasoningNone, confidenceNone, nil, nil, ""},
 		{"provider prefix", protocolChat, "https://api.openai.com/v1", "openai/gpt-5", reasoningEffort, confidenceExact, []string{"minimal", "low", "medium", "high"}, []string{"openai"}, "medium"},
-		{"explicit ID before alias", protocolChat, "https://unknown.test", "openai/fixture", reasoningEffort, confidenceProtocolModel, []string{"custom_level"}, []string{"relay"}, ""},
-		{"unqualified alias", protocolChat, "https://unknown.test", "fixture", reasoningEffort, confidenceProtocolModel, []string{"custom_level"}, []string{"relay"}, ""},
-		{"do not strip arbitrary prefix", protocolChat, "https://unknown.test", "wrong/gpt-5", reasoningNone, confidenceNone, nil, nil, ""},
+		{"explicit ID before alias", protocolChat, "https://unknown.test", "openai/fixture", reasoningEffort, confidenceInferred, []string{"custom_level"}, []string{"relay"}, ""},
+		{"unqualified alias", protocolChat, "https://unknown.test", "fixture", reasoningEffort, confidenceInferred, []string{"custom_level"}, []string{"relay"}, ""},
+		{"borrow from slashed ID", protocolChat, "https://unknown.test", "wrong/gpt-5", reasoningEffort, confidenceInferred, []string{"minimal", "low", "medium", "high"}, []string{"openai"}, ""},
 		{"explicit none", protocolChat, "https://api.openai.com", "plain", reasoningNone, confidenceExact, nil, []string{"openai"}, ""},
 		{"budget only", protocolGemini, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent", "gemini-2.5-pro", reasoningBudget, confidenceExact, nil, []string{"google"}, ""},
 		{"toggle", protocolChat, "https://api.openai.com", "gpt-5.2", reasoningToggle, confidenceExact, []string{"off"}, []string{"openai"}, ""},
@@ -54,7 +54,7 @@ func TestReasoningCatalogMatching(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := index.resolve(tc.protocol, tc.base, tc.model)
-			if c.Mode != tc.mode || c.Confidence != tc.confidence || c.Conflict != (tc.confidence == confidenceConflict) || !slices.Equal(c.Efforts, tc.efforts) || !slices.Equal(c.Sources, tc.sources) || c.DefaultEffort != tc.defaultEffort {
+			if c.Mode != tc.mode || c.Confidence != tc.confidence || c.Conflict || !slices.Equal(c.Efforts, tc.efforts) || !slices.Equal(c.Sources, tc.sources) || c.DefaultEffort != tc.defaultEffort {
 				t.Fatalf("%+v", c)
 			}
 		})
@@ -120,7 +120,7 @@ func TestReasoningRPCAndModelList(t *testing.T) {
 	lookup := call[reasoningResponse](t, e, "providers.reasoning", map[string]any{
 		"apiProtocol": "chat", "apiBaseUrl": server.URL, "apiModel": "gpt-5", "refresh": true,
 	})
-	if lookup.Catalog.Source != "models.dev" || lookup.Reasoning.Confidence != confidenceConflict {
+	if lookup.Catalog.Source != "models.dev" || lookup.Reasoning.Confidence != confidenceInferred {
 		t.Fatalf("%+v", lookup)
 	}
 	list := call[modelCatalog](t, e, "providers.models", modelsRequest{APIProtocol: protocolChat, APIBaseURL: server.URL})

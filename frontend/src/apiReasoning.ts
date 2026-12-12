@@ -27,7 +27,7 @@ export const NONE_REASONING: ReasoningCapability = {
 };
 
 export function formatReasoningValue(value: string): string {
-  if (value === 'off') return '关闭';
+  if (value === 'off' || value === 'none') return '关闭';
   if (value === 'on') return '开启';
   return value;
 }
@@ -47,7 +47,7 @@ export function buildReasoningOptions(reasoning?: ReasoningCapability | null): R
   for (const effort of reasoning.efforts) {
     options.push({
       value: effort,
-      label: reasoning.mode === 'toggle' ? formatReasoningValue(effort) : effort,
+      label: reasoning.mode === 'toggle' || effort === 'none' ? formatReasoningValue(effort) : effort,
       badge: reasoning.defaultEffort && effort === reasoning.defaultEffort ? '默认' : undefined,
     });
   }
@@ -74,6 +74,8 @@ export function useApiReasoning({
   apiProtocol,
   apiBaseUrl,
   apiModel,
+  apiKey,
+  credentialRevision = 0,
   models,
   skipQuery = false,
   refreshRevision = 0,
@@ -81,6 +83,8 @@ export function useApiReasoning({
   apiProtocol: ApiProtocol;
   apiBaseUrl: string;
   apiModel: string;
+  apiKey?: string;
+  credentialRevision?: number;
   models?: ApiModel[];
   skipQuery?: boolean;
   refreshRevision?: number;
@@ -94,7 +98,9 @@ export function useApiReasoning({
   const trimmedBase = apiBaseUrl.trim();
   const cached = lookupModelReasoning(models, trimmedModel);
   const needsRemote = trimmedModel !== '' && cached === undefined && !skipQuery;
-  const queryKey = needsRemote ? JSON.stringify([apiProtocol, trimmedBase, trimmedModel, refreshRevision]) : '';
+  const queryKey = needsRemote
+    ? JSON.stringify([apiProtocol, trimmedBase, trimmedModel, refreshRevision, credentialRevision])
+    : '';
 
   const [remote, setRemote] = useState<{
     key: string;
@@ -116,6 +122,7 @@ export function useApiReasoning({
           apiProtocol,
           apiBaseUrl: trimmedBase,
           apiModel: trimmedModel,
+          apiKey,
         },
         { signal: controller.signal },
       ).then(
@@ -136,7 +143,7 @@ export function useApiReasoning({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [apiProtocol, needsRemote, queryKey, trimmedBase, trimmedModel]);
+  }, [apiKey, apiProtocol, needsRemote, queryKey, trimmedBase, trimmedModel]);
 
   if (!trimmedModel) {
     return { reasoning: NONE_REASONING, loading: false, settled: true };

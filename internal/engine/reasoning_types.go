@@ -18,11 +18,11 @@ const (
 type ReasoningConfidence string
 
 const (
-	confidenceExact         ReasoningConfidence = "exact"
-	confidenceProtocolModel ReasoningConfidence = "protocol_model"
-	confidenceBuiltin       ReasoningConfidence = "fallback_builtin"
-	confidenceConflict      ReasoningConfidence = "conflict"
-	confidenceNone          ReasoningConfidence = "none"
+	confidenceExact    ReasoningConfidence = "exact"
+	confidenceLive     ReasoningConfidence = "upstream"
+	confidenceInferred ReasoningConfidence = "inferred"
+	confidenceBuiltin  ReasoningConfidence = "fallback_builtin"
+	confidenceNone     ReasoningConfidence = "none"
 )
 
 type ReasoningCapability struct {
@@ -44,8 +44,9 @@ const (
 )
 
 var effortToken = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+var apiEffortToken = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`)
 
-func validEffort(value string) bool { return value == "" || effortToken.MatchString(value) }
+func validEffort(value string) bool { return value == "" || apiEffortToken.MatchString(value) }
 
 func (c ReasoningCapability) allows(value string) bool {
 	return value != "" && validEffort(value) && (c.Mode == reasoningEffort || c.Mode == reasoningToggle) && slices.Contains(c.Efforts, value)

@@ -35,6 +35,9 @@ func TestReasoningFallbackHTTP(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
 					t.Error(err)
 				}
+				if data["model"] != "Org/group/hy4-flash" {
+					t.Errorf("request %d changed the API model ID: %+v", hit, data)
+				}
 				_, exists := data["reasoning_effort"]
 				if exists != (hit == 1 && tc.effort != "") {
 					t.Errorf("request %d: %v", hit, data)
@@ -48,8 +51,8 @@ func TestReasoningFallbackHTTP(t *testing.T) {
 			}))
 			defer server.Close()
 			count := 0
-			s := Settings{APIProtocol: protocolChat, APIBaseURL: server.URL, APIModel: "gpt-5", APIEffort: tc.effort}
-			cap := builtinReasoning.resolve(s.APIProtocol, s.APIBaseURL, s.APIModel)
+			s := Settings{APIProtocol: protocolChat, APIBaseURL: server.URL, APIModel: "Org/group/hy4-flash", APIEffort: tc.effort}
+			cap := newReasoningLookup(nil).resolveLive(s.APIProtocol, s.APIBaseURL, s.APIModel, liveReasoning{Levels: []string{"high"}})
 			result := runAPI(context.Background(), s, nil, "p", nil, func() error { count++; return nil }, cap)
 			wantHits := int32(1)
 			wantStatus := "failed"

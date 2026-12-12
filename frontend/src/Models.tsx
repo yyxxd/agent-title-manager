@@ -101,7 +101,11 @@ function ModelForm({
     ) {
       setTestFallback(null);
     }
-    setSettings((old) => ({ ...old, [field]: value }));
+    setSettings((old) => {
+      const changedTarget = old[field] !== value &&
+        (field === 'apiProtocol' || field === 'apiBaseUrl' || field === 'apiModel');
+      return { ...old, [field]: value, ...(changedTarget ? { apiEffort: '' } : {}) };
+    });
   };
 
   const handleAutoFallbackEffort = useCallback((next: string) => {
@@ -111,6 +115,7 @@ function ModelForm({
   function setKey(value: string) {
     actions.reset();
     setTestFallback(null);
+    handleAutoFallbackEffort('');
     setDraftKey({ address: settings.apiBaseUrl, value });
     setCredentialRevision((r) => r + 1);
   }
@@ -118,6 +123,7 @@ function ModelForm({
   function handleSetRemoveKey(enabled: boolean) {
     actions.reset();
     setTestFallback(null);
+    handleAutoFallbackEffort('');
     setRemoveKey(enabled);
     setCredentialRevision((r) => r + 1);
   }

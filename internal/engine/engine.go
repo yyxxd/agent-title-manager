@@ -34,6 +34,7 @@ type Engine struct {
 	catalogSequence     uint64
 	catalogSnapshots    map[string]subscriptionSnapshot
 	reasoningCatalog    reasoningCatalogCache
+	liveModels          liveModelCache
 	syncer              func(context.Context, string, string, string) error
 	isEnabled           func(context.Context, string) bool
 	clock               atomic.Pointer[func() time.Time]

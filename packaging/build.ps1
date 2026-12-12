@@ -50,6 +50,7 @@ try {
     Copy-Item -LiteralPath "$node\LICENSE" -Destination "$stage\plugins\NODE-LICENSE.txt"
     Copy-Item -LiteralPath 'LICENSE' -Destination "$stage\LICENSE.txt"
     Copy-Item -LiteralPath 'internal\engine\LICENSE.naming' -Destination "$stage\OIL-CODEX-TITLE-LICENSE.txt"
+    Copy-Item -LiteralPath 'internal\engine\LICENSE.magpie' -Destination "$stage\MAGPIE-LICENSE.txt"
     Copy-Item -LiteralPath 'plugins\THIRD_PARTY_NOTICES.md' -Destination "$stage\plugins\THIRD_PARTY_NOTICES.md"
     if (-not $NoInstaller) {
         $installer = Join-Path $root "out\AgentTitleManager-$Version-windows-x64-setup.exe"
