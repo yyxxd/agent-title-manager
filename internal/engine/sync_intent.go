@@ -28,8 +28,9 @@ type syncIntent struct {
 }
 
 type endpointEvidence struct {
-	target, origin   string
-	started, receipt bool
+	target, origin    string
+	revision, version string
+	started, receipt  bool
 }
 
 func getSyncIntent(ctx context.Context) *syncIntent {
@@ -53,7 +54,7 @@ func (i *syncIntent) withEndpoint(ctx context.Context, target string, verify fun
 		if err != nil {
 			return err
 		}
-		var e endpointEvidence
+		e := endpointEvidence{revision: job.revision, version: job.version}
 		var same bool
 		err = tx.QueryRowContext(ctx, `SELECT host_target,before_origin,write_started,write_receipt,
 			claim_state='claimed' AND before_title_digest=? AND after_title=? AND source_revision=?
@@ -71,6 +72,29 @@ func (i *syncIntent) withEndpoint(ctx context.Context, target string, verify fun
 	})
 }
 
+type syncReadKey struct{}
+type syncRead struct {
+	intent            *syncIntent
+	revision, version string
+}
+
+// BeginSyncRead snapshots the pinned generation before any external lookup.
+// The transaction ends before the caller contacts the host. Only inspection
+// consumes this evidence: a real write receipt survives intervening echoes.
+func BeginSyncRead(ctx context.Context) (context.Context, error) {
+	i := getSyncIntent(ctx)
+	if i == nil || !i.job.unnamedBot {
+		return ctx, nil
+	}
+	job, err := transact(ctx, i.engine.db, func(tx *sql.Tx) (syncJob, error) {
+		return i.job.checkedGeneration(ctx, tx)
+	})
+	if err != nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, syncReadKey{}, syncRead{i, job.revision, job.version}), nil
+}
+
 // InspectSyncEndpoint pins the verified physical destination and classifies a
 // read. A matching title without our receipt cannot establish ownership.
 func InspectSyncEndpoint(ctx context.Context, target, title, origin string) error {
@@ -82,6 +106,15 @@ func InspectSyncEndpoint(ctx context.Context, target, title, origin string) erro
 		return err
 	}
 	return i.withEndpoint(ctx, target, func(tx *sql.Tx, e endpointEvidence) error {
+		if i.job.unnamedBot {
+			read, _ := ctx.Value(syncReadKey{}).(syncRead)
+			if read.intent != i {
+				return ErrSyncStale
+			}
+			if read.revision != e.revision || read.version != e.version {
+				return ErrSyncReadPending
+			}
+		}
 		switch {
 		case title == i.job.title:
 			if !e.started {

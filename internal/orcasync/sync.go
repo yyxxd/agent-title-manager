@@ -193,6 +193,10 @@ func syncTitleChecked(ctx context.Context, run runCLI, id, expected, title strin
 	defer cancel()
 	_, durable := engine.SyncIntentScope(ctx)
 	durable = durable && endpoint != nil
+	ctx, err := engine.BeginSyncRead(ctx)
+	if err != nil {
+		return err
+	}
 	before, err := observeForAgent(ctx, run, rawID, "")
 	if err != nil {
 		if durable && errors.Is(err, ErrUnavailable) {
@@ -250,6 +254,10 @@ func syncTitleChecked(ctx context.Context, run runCLI, id, expected, title strin
 		if err := engine.RecordSyncReceipt(ctx, target); err != nil {
 			return err
 		}
+	}
+	ctx, err = engine.BeginSyncRead(ctx)
+	if err != nil {
+		return err
 	}
 	after, readErr := observeForAgent(ctx, run, rawID, before.Agent)
 	if durable {

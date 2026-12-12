@@ -60,7 +60,7 @@ func submitBotObservation(t *testing.T, e *Engine, revision, variant string) {
 
 func TestBotEchoReconciliation(t *testing.T) {
 	for _, mode := range []string{
-		"before receipt", "before readback", "before finish", "mixed",
+		"before receipt", "before readback", "before finish", "mixed", "during read", "during read new owner",
 		"restart receipt", "restart unknown", "restart history mismatch", "owner changed", "before write",
 		"handle", "id", "kind", "unknown", "manual change", "version gap", "scope change", "epoch change",
 	} {
@@ -79,7 +79,10 @@ func TestBotEchoReconciliation(t *testing.T) {
 				t.Fatal(job, err)
 			}
 			run := context.WithValue(ctx, syncTargetKey{}, syncTargetState{intent: &syncIntent{engine: e, job: *job}, check: func(ctx context.Context, _, _ string) error { return job.checkLive(ctx, e.db) }})
-			if err := InspectSyncEndpoint(run, target, "", "auto"); err != nil {
+			if err := InspectSyncEndpoint(run, target, goodTitle, "manual"); !errors.Is(err, ErrSyncStale) {
+				t.Fatal("missing snapshot", err)
+			}
+			if err := inspectFreshEndpoint(run, target, "", "auto"); err != nil {
 				t.Fatal(err)
 			}
 			if mode == "before write" {
@@ -117,7 +120,7 @@ func TestBotEchoReconciliation(t *testing.T) {
 					}
 				}
 				submitBotObservation(t, e, "invalid", mode)
-				if err := InspectSyncEndpoint(run, target, goodTitle, "manual"); !errors.Is(err, ErrSyncStale) {
+				if err := inspectFreshEndpoint(run, target, goodTitle, "manual"); !errors.Is(err, ErrSyncStale) {
 					t.Fatalf("unsafe echo: %v", err)
 				}
 				if mode == "manual change" {
@@ -134,7 +137,8 @@ func TestBotEchoReconciliation(t *testing.T) {
 				submitBotObservation(t, e, "echo-2", "auto")
 			}
 			restart := mode == "restart receipt" || mode == "restart unknown" || mode == "restart history mismatch"
-			late := mode == "before finish" || mode == "mixed" || mode == "owner changed"
+			during := mode == "during read" || mode == "during read new owner"
+			late := during || mode == "before finish" || mode == "mixed" || mode == "owner changed"
 			if restart {
 				if err := e.Close(); err != nil {
 					t.Fatal(err)
@@ -146,38 +150,74 @@ func TestBotEchoReconciliation(t *testing.T) {
 					}
 				}
 			} else {
-				if err := InspectSyncEndpoint(run, target, goodTitle, "manual"); err != nil {
-					t.Fatal("readback", err)
+				readCtx, readErr := BeginSyncRead(run)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				observed := target
+				if during {
+					submitBotObservation(t, e, "during", "manual")
+				}
+				readErr = InspectSyncEndpoint(readCtx, observed, goodTitle, "manual")
+				if during {
+					var confirmed, receipt bool
+					if err := e.db.QueryRow("SELECT readback_confirmed,write_receipt FROM title_operations WHERE op_id=?", job.operationID()).Scan(&confirmed, &receipt); err != nil || confirmed || !receipt || !errors.Is(readErr, ErrSyncReadPending) {
+						t.Fatalf("old observation accepted: confirmed=%v receipt=%v readErr=%v err=%v", confirmed, receipt, readErr, err)
+					}
+				} else if readErr != nil {
+					t.Fatal("readback", readErr)
 				}
 				if late {
-					submitBotObservation(t, e, "echo-3", "manual")
+					if !during {
+						submitBotObservation(t, e, "echo-3", "manual")
+					}
 					if mode == "mixed" {
 						submitBotObservation(t, e, "unbound-2", "unbound")
 					}
 					e.setSyncRetryDelays([]time.Duration{0})
 				}
-				if _, err := e.finishSync(ctx, *job, nil); err != nil {
+				if _, err := e.finishSync(ctx, *job, readErr); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if restart || late {
+				raceAgain := mode == "restart receipt" || mode == "during read new owner"
+				if raceAgain {
+					e.setSyncRetryDelays([]time.Duration{0, 0})
+					e.syncer = func(run context.Context, _, _, title string) error {
+						read, err := BeginSyncRead(run)
+						if err != nil {
+							return err
+						}
+						submitBotObservation(t, e, "retry-echo", "manual")
+						return InspectSyncEndpoint(read, target, title, "manual")
+					}
+					if worked, err := e.processSync(); err != nil || !worked {
+						t.Fatal(worked, err)
+					}
+					var managed string
+					var confirmed, receipt bool
+					if err := e.db.QueryRow("SELECT orca_managed,readback_confirmed,write_receipt FROM sessions JOIN title_operations USING(agent,session_id) WHERE op_id=?", job.operationID()).Scan(&managed, &confirmed, &receipt); err != nil || confirmed || !receipt || managed != "" || revisionRecord(t, e, "first").SyncStatus != "pending" {
+						t.Fatal("stale read after retry", managed, confirmed, receipt, err)
+					}
+				}
 				e.syncer = func(run context.Context, _, _, title string) error {
 					endpoint := target
-					if mode == "owner changed" {
+					if mode == "during read new owner" || mode == "owner changed" {
 						endpoint = DigestTitle("owner B")
 					}
 					if err := BeginSyncWrite(run, target); err == nil {
 						writes++
 						t.Error("echo permitted a second write")
 					}
-					return InspectSyncEndpoint(run, endpoint, title, "manual")
+					return inspectFreshEndpoint(run, endpoint, title, "manual")
 				}
 				if worked, err := e.processSync(); err != nil || !worked {
 					t.Fatalf("expected endpoint reconciliation: %v %v", worked, err)
 				}
 			}
 			want := "synced"
-			if mode == "owner changed" || mode == "restart history mismatch" {
+			if mode == "during read new owner" || mode == "owner changed" || mode == "restart history mismatch" {
 				want = "stale"
 			}
 			if mode == "restart unknown" {

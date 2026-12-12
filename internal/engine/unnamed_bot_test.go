@@ -41,9 +41,9 @@ func TestUnnamedBotAfterThrottledTurn(t *testing.T) {
 					endpoint = DigestTitle("owner B")
 				}
 				if mode == "restart confirmed" || mode == "restart unknown" {
-					return InspectSyncEndpoint(ctx, endpoint, title, "auto")
+					return inspectFreshEndpoint(ctx, endpoint, title, "auto")
 				}
-				if err := InspectSyncEndpoint(ctx, endpoint, "", "auto"); err != nil {
+				if err := inspectFreshEndpoint(ctx, endpoint, "", "auto"); err != nil {
 					return err
 				}
 				if mode == "new receipt" {
@@ -74,7 +74,7 @@ func TestUnnamedBotAfterThrottledTurn(t *testing.T) {
 				if mode == "kept before readback" {
 					submitKept("before-readback")
 				}
-				err := InspectSyncEndpoint(ctx, endpoint, title, "auto")
+				err := inspectFreshEndpoint(ctx, endpoint, title, "auto")
 				if mode == "kept before finish" {
 					submitKept("before-finish")
 				}
