@@ -247,8 +247,8 @@ func syncTitleChecked(ctx context.Context, run runCLI, id, expected, title strin
 		writeArgs = []string{"terminal", "rename", "--terminal", before.Handle, "--title", title}
 	}
 	if durable {
-		// Orca has no conditional rename. Recheck the exact mapped Bot after
-		// endpoint inspection, immediately before the durable write permit.
+		// Orca has no conditional rename. Recheck the pinned endpoint and
+		// origin via CheckSyncTarget immediately before the write permit.
 		if engine.IsUnnamedBotSync(ctx) || engine.IsManualRetry(ctx) {
 			if engine.IsUnnamedBotSync(ctx) && !before.unnamedBot {
 				return ErrSkipped

@@ -108,6 +108,11 @@ func (e *Engine) processSync() (bool, error) {
 				target: SyncTarget{job.agent, job.sessionID, job.nativeHandle, job.title},
 				intent: &intent,
 				check: func(ctx context.Context, liveTitle, liveOrigin string) error {
+					// A manual recovery can write only over the exact auto baseline.
+					// A read of the desired title still needs the receipt checks in InspectSyncEndpoint.
+					if job.manualRetry && liveTitle != job.title && (liveTitle != job.expected || liveOrigin != "auto") {
+						return ErrSyncSkipped
+					}
 					if liveTitle != job.title && job.origin == "auto" && liveOrigin == "manual" &&
 						(job.managed == "" || job.managed != job.expected) {
 						return ErrSyncSkipped
