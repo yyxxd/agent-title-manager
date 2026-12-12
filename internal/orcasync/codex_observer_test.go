@@ -161,7 +161,7 @@ func TestCodexSettlementsGiveEachConversationItsOwnLatestNativeTurn(t *testing.T
 		t.Fatal(err)
 	}
 	defer bots.Close()
-	if _, err = bots.Exec(`CREATE TABLE bot_conversation_acts_for(session_id TEXT PRIMARY KEY,bot_id TEXT)`); err != nil {
+	if _, err = bots.Exec(`CREATE TABLE bot_conversation_acts_for(session_id TEXT PRIMARY KEY,acts_for TEXT,triggered_by TEXT,created_at INTEGER,list_holder TEXT)`); err != nil {
 		t.Fatal(err)
 	}
 	for _, item := range []struct {
@@ -193,7 +193,7 @@ func TestCodexSettlementsGiveEachConversationItsOwnLatestNativeTurn(t *testing.T
 			t.Fatal(err)
 		}
 		if item.kind == "bot" {
-			if _, err := bots.Exec(`INSERT INTO bot_conversation_acts_for VALUES(?,'same-bot')`, item.id); err != nil {
+			if _, err := bots.Exec(`INSERT INTO bot_conversation_acts_for VALUES(?,'delegate-123456789','fixture',1,NULL)`, item.id); err != nil {
 				t.Fatal(err)
 			}
 		}

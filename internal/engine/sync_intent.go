@@ -28,8 +28,9 @@ type syncIntent struct {
 }
 
 type endpointEvidence struct {
-	target, origin   string
-	started, receipt bool
+	target, origin    string
+	revision, version string
+	started, receipt  bool
 }
 
 func getSyncIntent(ctx context.Context) *syncIntent {
@@ -49,16 +50,17 @@ func (i *syncIntent) withEndpoint(ctx context.Context, target string, verify fun
 		return ErrSyncReadPending
 	}
 	return transactVoid(ctx, i.engine.db, func(tx *sql.Tx) error {
-		if err := i.job.check(ctx, tx); err != nil {
+		job, err := i.job.checkedGeneration(ctx, tx)
+		if err != nil {
 			return err
 		}
-		var e endpointEvidence
+		e := endpointEvidence{revision: job.revision, version: job.version}
 		var same bool
-		err := tx.QueryRowContext(ctx, `SELECT host_target,before_origin,write_started,write_receipt,
+		err = tx.QueryRowContext(ctx, `SELECT host_target,before_origin,write_started,write_receipt,
 			claim_state='claimed' AND before_title_digest=? AND after_title=? AND source_revision=?
 			AND source_version=? AND source_scope=? AND protection_epoch=? AND expires_at>?
-			FROM title_operations WHERE op_id=?`, DigestTitle(i.job.expected), i.job.title, i.job.revision,
-			i.job.version, i.job.scope, i.job.protectionEpoch, i.engine.now().UnixMilli(), i.job.operationID()).
+			FROM title_operations WHERE op_id=?`, DigestTitle(i.job.expected), i.job.title, job.revision,
+			job.version, i.job.scope, i.job.protectionEpoch, i.engine.now().UnixMilli(), i.job.operationID()).
 			Scan(&e.target, &e.origin, &e.started, &e.receipt, &same)
 		if err != nil {
 			return err
@@ -68,6 +70,29 @@ func (i *syncIntent) withEndpoint(ctx context.Context, target string, verify fun
 		}
 		return verify(tx, e)
 	})
+}
+
+type syncReadKey struct{}
+type syncRead struct {
+	intent            *syncIntent
+	revision, version string
+}
+
+// BeginSyncRead snapshots the pinned generation before any external lookup.
+// The transaction ends before the caller contacts the host. Only inspection
+// consumes this evidence: a real write receipt survives intervening echoes.
+func BeginSyncRead(ctx context.Context) (context.Context, error) {
+	i := getSyncIntent(ctx)
+	if i == nil || !i.job.unnamedBot {
+		return ctx, nil
+	}
+	job, err := transact(ctx, i.engine.db, func(tx *sql.Tx) (syncJob, error) {
+		return i.job.checkedGeneration(ctx, tx)
+	})
+	if err != nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, syncReadKey{}, syncRead{i, job.revision, job.version}), nil
 }
 
 // InspectSyncEndpoint pins the verified physical destination and classifies a
@@ -81,6 +106,15 @@ func InspectSyncEndpoint(ctx context.Context, target, title, origin string) erro
 		return err
 	}
 	return i.withEndpoint(ctx, target, func(tx *sql.Tx, e endpointEvidence) error {
+		if i.job.unnamedBot {
+			read, _ := ctx.Value(syncReadKey{}).(syncRead)
+			if read.intent != i {
+				return ErrSyncStale
+			}
+			if read.revision != e.revision || read.version != e.version {
+				return ErrSyncReadPending
+			}
+		}
 		switch {
 		case title == i.job.title:
 			if !e.started {
@@ -91,6 +125,9 @@ func InspectSyncEndpoint(ctx context.Context, target, title, origin string) erro
 			}
 			_, err := tx.ExecContext(ctx, "UPDATE title_operations SET readback_confirmed=1 WHERE op_id=?", i.job.operationID())
 			return err
+		case i.job.unnamedBot && e.started && title == i.job.expected:
+			// An old null after a timeout is not evidence that the write failed.
+			return ErrSyncReadPending
 		case title != i.job.expected || e.target != "" && e.origin != origin:
 			return ErrSyncSkipped
 		default:
@@ -109,6 +146,9 @@ func BeginSyncWrite(ctx context.Context, target string) error {
 	return i.withEndpoint(ctx, target, func(tx *sql.Tx, e endpointEvidence) error {
 		if e.target == "" {
 			return ErrSyncStale
+		}
+		if i.job.unnamedBot && e.started {
+			return ErrSyncReadPending
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE title_operations SET write_started=1,write_receipt=0,readback_confirmed=0
 			WHERE op_id=?`, i.job.operationID())

@@ -60,7 +60,7 @@ func (e *Engine) nextSync() (*syncJob, error) {
 		err = tx.QueryRowContext(ctx, `SELECT e.id,e.agent,e.session_id,e.orca_id,e.orca_base,e.title,e.native_handle,
 			CASE WHEN o.claim_state='claimed' THEN o.source_revision ELSE s.revision END,
 			CASE WHEN o.claim_state='claimed' THEN o.protection_epoch ELSE s.protection_epoch END,
-			s.manual,e.orca_origin,s.orca_managed,
+			s.manual,e.orca_origin,s.orca_managed,coalesce(o.policy_id='orca_unnamed_bot',0),
 			CASE WHEN o.claim_state='claimed' THEN o.source_version ELSE coalesce(src.version,'') END,
 			CASE WHEN o.claim_state='claimed' THEN o.source_scope ELSE coalesce(src.scope,'') END,
 			CASE WHEN o.claim_state='claimed' THEN o.attempts ELSE 0 END,
@@ -71,7 +71,7 @@ func (e *Engine) nextSync() (*syncJob, error) {
 			WHERE e.sync_status='pending' AND coalesce(o.next_attempt_at,0)<=?
 			ORDER BY e.updated,e.rowid LIMIT 1`, now).
 			Scan(&job.id, &job.agent, &job.sessionID, &job.orcaID, &job.expected, &job.title, &job.nativeHandle,
-				&job.revision, &job.protectionEpoch, &job.manual, &job.origin, &job.managed, &job.version, &job.scope, &claimed, &expired)
+				&job.revision, &job.protectionEpoch, &job.manual, &job.origin, &job.managed, &job.unnamedBot, &job.version, &job.scope, &claimed, &expired)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -103,7 +103,7 @@ func (e *Engine) processSync() (bool, error) {
 	case !e.now().Before(time.UnixMilli(job.expires)):
 		err = ErrSyncReadPending
 	default:
-		if err = job.check(run, e.db); err == nil {
+		if err = job.checkLive(run, e.db); err == nil {
 			state := syncTargetState{
 				target: SyncTarget{job.agent, job.sessionID, job.nativeHandle, job.title},
 				intent: &intent,
@@ -112,7 +112,7 @@ func (e *Engine) processSync() (bool, error) {
 						(job.managed == "" || job.managed != job.expected) {
 						return ErrSyncSkipped
 					}
-					return job.check(ctx, e.db)
+					return job.checkLive(ctx, e.db)
 				},
 			}
 			err = e.syncer(context.WithValue(run, syncTargetKey{}, state), job.orcaID, job.expected, job.title)
@@ -134,7 +134,7 @@ func (e *Engine) finishSync(ctx context.Context, job syncJob, syncErr error) (bo
 	ended := false
 	err := transactVoid(ctx, e.db, func(tx *sql.Tx) error {
 		now := e.now().UnixMilli()
-		if err := job.check(ctx, tx); err != nil {
+		if _, err := job.checkedGeneration(ctx, tx); err != nil {
 			if !errors.Is(err, ErrSyncStale) {
 				return err
 			}

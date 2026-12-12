@@ -19,6 +19,7 @@ type Binding struct {
 	ID, Title, Origin, Handle, Kind string
 	Surface                         string
 	TargetIdentity                  string
+	unnamedBot                      bool
 }
 
 func supportsAgent(agent string) bool {

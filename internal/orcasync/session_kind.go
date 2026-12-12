@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/yyxxd/agent-title-manager/internal/engine"
 )
 
 func botTitlePlace(ctx context.Context, run runCLI, at place) (place, error) {
@@ -20,9 +22,20 @@ func botTitlePlace(ctx context.Context, run runCLI, at place) (place, error) {
 	if !isFolder {
 		return at, nil
 	}
+	if inspectingBot(ctx) {
+		run = completeRosterCLI(run)
+	}
 	chats, complete := localBotChats(ctx, run, func(candidate string) bool { return candidate == id })
 	if match, found := chats[id]; found {
-		// 名册里找到会话即已确定归属；其它 Bot 读取失败不影响这条记录。
+		// 已有标题可独立展示。未命名话题的写入和回读都要求全名册可核对。
+		if engine.IsUnnamedBotSync(ctx) && !complete {
+			return place{}, ErrUnavailable
+		}
+		if match.explicitNull && complete && inspectingBot(ctx) && at.Agent == "codex" && at.HostID == "local" && match.name != "" && sessionID.MatchString(match.owner) && unnamedFolder(ctx, id) {
+			at.Title = new(string)
+			at.Bot, at.BotOwner, at.unnamedBot = true, match.owner, true
+			return at, nil
+		}
 		if match.name == "" || match.title == nil || !validObservedTitle(*match.title) {
 			return place{}, errors.Join(ErrUnavailable, errors.New("无法核对 Bot 话题标题"))
 		}
