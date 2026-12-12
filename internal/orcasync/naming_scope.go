@@ -27,15 +27,31 @@ func nativeScopeDigest(path string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func BindingMatchesScope(ctx context.Context, agent, session string, binding Binding, scope string) bool {
+func (i *Integration) BindingMatchesScope(ctx context.Context, agent, session string, binding Binding, scope string) bool {
 	if scope == "" {
 		return true
 	}
 	if agent == "pi" {
 		return nativeScopeDigest(binding.Handle) == scope
 	}
+	if binding.Surface == "terminal" {
+		_, err := i.readScopedTerminal(ctx, agent, session, binding.Handle, scope)
+		return err == nil
+	}
 	account, err := NativeNamingScope(ctx, agent, session, binding)
 	return err == nil && nativeScopeDigest(account) == scope
+}
+
+func (i *Integration) readScopedTerminal(ctx context.Context, agent, session, handle, scope string) (string, error) {
+	if i.ReadNativeInScope == nil || !nativeID.MatchString(session) || scope == "" ||
+		!validLocator(ctx, i.Validate, agent, session, handle) {
+		return "", ErrNativePending
+	}
+	title, err := i.ReadNativeInScope(ctx, agent, session, handle, scope)
+	if err != nil || !validObservedTitle(title) {
+		return "", ErrNativePending
+	}
+	return title, nil
 }
 
 // NativeNamingScope returns the local account for an independently verified

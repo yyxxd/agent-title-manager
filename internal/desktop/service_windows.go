@@ -26,6 +26,7 @@ type Backend struct {
 	OrcaEnabled                func(context.Context, string) bool
 	ResolveTitleOrigin         func(context.Context, string, string, string, string) (orcasync.Binding, bool)
 	RetryBinding               func(context.Context, string, string, string, string) (orcasync.Binding, bool)
+	BindingMatchesScope        func(context.Context, string, string, orcasync.Binding, string) bool
 	NativeTitleMatches         func(context.Context, string, string, string, string) (bool, error)
 	ReadProtectionTitles       func(context.Context, string, string, string, string) (string, *string, error)
 	ReadScopedProtectionTitles func(context.Context, string, string, string, string, string) (string, *string, error)

@@ -32,7 +32,7 @@ func (i *Integration) handleACP(ctx context.Context, id, method string, fields m
 		}
 		if wire := fields["observation"]; wire != nil {
 			if json.Unmarshal(wire, &observation) != nil || observation.Scope == "" ||
-				!BindingMatchesScope(ctx, agent, session, bound, observation.Scope) {
+				!i.BindingMatchesScope(ctx, agent, session, bound, observation.Scope) {
 				return map[string]bool{"accepted": false}, nil
 			}
 		}

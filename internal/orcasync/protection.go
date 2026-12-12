@@ -43,7 +43,21 @@ func (i *Integration) readBoundProtection(ctx context.Context, agent, session, h
 		return "", nil, errProtectionBinding
 	}
 	binding, verified := i.resolve(ctx, agent, session, handle, id, "", []time.Duration{0})
-	if !verified || binding.ID != id || !BindingMatchesScope(ctx, agent, session, binding, scope) {
+	if !verified || binding.ID != id {
+		return "", nil, errProtectionBinding
+	}
+	if binding.Surface == "terminal" && scope != "" {
+		native, err := i.readScopedTerminal(ctx, agent, session, binding.Handle, scope)
+		if err != nil {
+			return "", nil, errProtectionNative
+		}
+		refreshed, verified := i.resolve(ctx, agent, session, handle, id, binding.Surface, []time.Duration{0})
+		if !verified || refreshed != binding {
+			return "", nil, errProtectionBinding
+		}
+		return native, &refreshed.Title, nil
+	}
+	if !i.BindingMatchesScope(ctx, agent, session, binding, scope) {
 		return "", nil, errProtectionBinding
 	}
 	account, err := NativeNamingScope(ctx, agent, session, binding)
@@ -63,7 +77,7 @@ func (i *Integration) readBoundProtection(ctx context.Context, agent, session, h
 	}
 	// 原生读取期间，Orca 的会话绑定、账户或标题可能已经变化。
 	refreshed, verified := i.resolve(ctx, agent, session, handle, id, binding.Surface, []time.Duration{0})
-	if !verified || refreshed != binding || !BindingMatchesScope(ctx, agent, session, refreshed, scope) {
+	if !verified || refreshed != binding || !i.BindingMatchesScope(ctx, agent, session, refreshed, scope) {
 		return "", nil, errProtectionBinding
 	}
 	current, err := NativeNamingScope(ctx, agent, session, refreshed)

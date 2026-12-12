@@ -79,6 +79,7 @@ func run() error {
 			AutoUpdateBuiltins: func(ctx context.Context) (any, error) { return plugins.AutoUpdateBuiltins(ctx) },
 			OrcaEnabled:        orca.Active, ResolveTitleOrigin: orca.ResolveTitleOrigin,
 			RetryBinding: orca.RetryBinding, NativeTitleMatches: orca.NativeTitleMatches,
+			BindingMatchesScope:        orca.BindingMatchesScope,
 			ReadProtectionTitles:       orca.ReadProtectionTitles,
 			ReadScopedProtectionTitles: orca.ReadScopedProtectionTitles,
 			RecordNames:                orca.RecordNames,

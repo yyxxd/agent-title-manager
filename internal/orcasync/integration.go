@@ -165,8 +165,9 @@ func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, age
 	}
 	return syncWithChecks(ctx, i.command(agent), id, expected, title, agent, session, handle, syncChecks{
 		validate: i.Validate, read: i.ReadNative, readAt: i.ReadNativeAt, origin: i.titleOrigin, matchManaged: i.MatchManaged,
+		scope: scope, readScoped: i.readScopedTerminal,
 		account: func(ctx context.Context, at place) (string, error) {
-			if scope == "" {
+			if scope == "" || at.Kind == "terminal" {
 				return "", nil
 			}
 			binding := Binding{ID: strings.TrimPrefix(at.ID, idPrefix), Surface: at.Kind, Handle: handle}

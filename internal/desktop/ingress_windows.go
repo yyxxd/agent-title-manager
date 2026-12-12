@@ -218,7 +218,7 @@ func (event pendingEvent) forward(ctx context.Context, backend Backend, late *la
 		}
 		bindingCtx, cancel := context.WithTimeout(ctx, timeout)
 		binding, approved := resolve(bindingCtx, agent, event.key.session, event.handle(), event.hint())
-		bound = approved && orcasync.BindingMatchesScope(bindingCtx, agent, event.key.session, binding, event.sourceScope())
+		bound = approved && backend.bindingMatchesScope(bindingCtx, agent, event.key.session, binding, event.sourceScope())
 		cancel()
 		bound = bound && backend.orcaEnabled(ctx, agent)
 		if bound {
@@ -252,6 +252,9 @@ func (event pendingEvent) forward(ctx context.Context, backend Backend, late *la
 		late.remember(event, event.probe && !bound && backend.orcaEnabled(ctx, agent))
 	}
 	return err
+}
+func (backend Backend) bindingMatchesScope(ctx context.Context, agent, session string, binding orcasync.Binding, scope string) bool {
+	return scope == "" || backend.BindingMatchesScope != nil && backend.BindingMatchesScope(ctx, agent, session, binding, scope)
 }
 func (event pendingEvent) handle() string { return fieldString(event.fields, "nativeHandle") }
 func (event pendingEvent) sourceScope() string {

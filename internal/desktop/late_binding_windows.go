@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/yyxxd/agent-title-manager/internal/engine"
-	"github.com/yyxxd/agent-title-manager/internal/orcasync"
 )
 
 type eventBindingKey struct{ agent, session, revision, scope string }
@@ -144,7 +143,7 @@ func (l *lateBindings) retry(ctx context.Context, backend Backend, job lateBindi
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	binding, ok := backend.RetryBinding(ctx, job.agent, job.session, job.handle, job.hint)
-	if !ok || !orcasync.BindingMatchesScope(ctx, job.agent, job.session, binding, job.scope) || !backend.orcaEnabled(ctx, job.agent) {
+	if !ok || !backend.bindingMatchesScope(ctx, job.agent, job.session, binding, job.scope) || !backend.orcaEnabled(ctx, job.agent) {
 		return false
 	}
 	if err := backend.AttachBinding(ctx, engine.ConfirmedBinding{

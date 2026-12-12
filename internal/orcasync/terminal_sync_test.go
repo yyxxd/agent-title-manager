@@ -1,10 +1,35 @@
 package orcasync
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
 )
+
+func TestTerminalBindingMatchesSelectedNativeScope(t *testing.T) {
+	for _, agent := range []string{"antigravity", "claude", "codex"} {
+		t.Run(agent, func(t *testing.T) {
+			i := Integration{ReadNativeInScope: func(_ context.Context, gotAgent, session, handle, scope string) (string, error) {
+				if gotAgent != agent || session != nativeFixture || handle != session || scope != "own-account" {
+					return "", ErrNativePending
+				}
+				return "", nil
+			}}
+			binding := Binding{ID: "terminal_chat", Surface: "terminal", Handle: nativeFixture}
+			if !i.BindingMatchesScope(t.Context(), agent, nativeFixture, binding, "own-account") {
+				t.Fatal("matching terminal scope was rejected")
+			}
+			if i.BindingMatchesScope(t.Context(), agent, nativeFixture, binding, "other-account") {
+				t.Fatal("scope from a different native account was accepted")
+			}
+			binding.Handle = "another-session"
+			if i.BindingMatchesScope(t.Context(), agent, nativeFixture, binding, "own-account") {
+				t.Fatal("scope from another native session was accepted")
+			}
+		})
+	}
+}
 
 func TestTerminalTitleRequiresOneReadableExactTab(t *testing.T) {
 	pane := `"panes":{"type":"terminal","handle":"term-fixture","leafId":"leaf"}`

@@ -55,6 +55,8 @@ type syncChecks struct {
 	read         NativeTitleReader
 	readChat     NativeTitleReader
 	readAt       NativeTitleReader
+	readScoped   func(context.Context, string, string, string, string) (string, error)
+	scope        string
 	account      func(context.Context, place) (string, error)
 	origin       func(context.Context, string, string, string) string
 	matchManaged func(context.Context, string, string, string, string) (bool, error)
@@ -96,7 +98,16 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 			}
 			reader, locator = checks.readAt, account
 		}
-		observed, err := reader(ctx, agent, session, locator)
+		var observed string
+		var err error
+		if at.Kind == "terminal" && checks.scope != "" {
+			if checks.readScoped == nil {
+				return ErrNativePending
+			}
+			observed, err = checks.readScoped(ctx, agent, session, locator, checks.scope)
+		} else {
+			observed, err = reader(ctx, agent, session, locator)
+		}
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrNativePending, err)
 		}
@@ -142,7 +153,7 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 			}
 		}
 		identity := engine.DigestTitle(strings.Join([]string{at.HostID, at.Kind, strings.TrimPrefix(at.ID, idPrefix),
-			at.BotOwner, at.PaneKey, at.Handle, agent, session, handle, nativeScopeDigest(account)}, "\x00"))
+			at.BotOwner, at.PaneKey, at.Handle, agent, session, handle, nativeScopeDigest(account), checks.scope}, "\x00"))
 		return identity, syncPlaceOrigin(ctx, at, checks), nil
 	})
 }
