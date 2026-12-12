@@ -105,7 +105,7 @@ test("writeTitleOfficial sends protocol and csrf headers", async t => {
 
 test("observeSettlements retries unhandled rows and records handled rows", async () => {
   let calls = 0;
-  const observer = observeSettlements({ started: Date.now(), read: async () => [{ native: "n", revision: "r" }],
+  const observer = observeSettlements({ started: Date.now(), read: async () => ({ rows: [{ native: "n", revision: "r" }], next: "" }),
     change: row => row.revision, match: row => ({ identified: {}, state: { revision: row.revision } }),
     process: async () => ++calls > 1 });
   await observer.scan();

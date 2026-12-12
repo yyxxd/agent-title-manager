@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ack, bridge, readInput, readRuntime, hostSessionHint, submitEvent, submitNative, validCandidate, waitCandidate } from "./client.mjs";
+import { ack, authorizeWrite, bridge, readInput, readRuntime, hostSessionHint, requestCandidate, sourceScope, submitEvent, submitNative, validCandidate, waitCandidate } from "./client.mjs";
 import { diagnostic } from "./diagnostics.mjs";
 import { completedTurn, identify, originalGoal, readObservedTitle, snapshot, waitSnapshot } from "./transcript.mjs";
 import { writeTitle, writeTitleOfficial } from "./annotations.mjs";
@@ -31,7 +31,7 @@ function backgroundPayload(mode, payload) {
 }
 
 function diagnosedRPC(rpc) {
-  const stages = { "event.submit": "submit", "title.claim": "claim", "title.ack": "ack" };
+  const stages = { "event.eligibility": "eligibility", "event.submit": "submit", "title.claim": "claim", "title.ack": "ack" };
   return async (method, params, signal) => {
     const stage = stages[method];
     try { return await rpc(method, params, signal); }
@@ -46,30 +46,35 @@ function diagnosedRPC(rpc) {
 export async function processTurn(input, identified, state, rpc, options = {}) {
   const { signal } = options;
   rpc = diagnosedRPC(rpc);
+  state = { ...state, sourceScope: sourceScope(identified.appDataDir), originalGoal: originalGoal(identified) };
   const fresh = () => completedTurn(identified)?.revision === state.revision && readObservedTitle(identified) === state.currentTitle;
-  const submitted = await submitEvent(rpc, { ...state, originalGoal: originalGoal(identified) }, { fresh, signal });
+  const refresh = () => submitEvent(rpc, state, { fresh, signal });
+  const submitted = await refresh();
   if (!submitted || submitted.accepted === false) return false;
   diagnostic("submit.accepted");
   const result = options.waitCandidate
-    ? await options.waitCandidate(rpc, state, { fresh, signal })
-    : await waitCandidate(rpc, state, { fresh, signal });
+    ? await options.waitCandidate(rpc, state, { fresh, signal, refresh })
+    : await waitCandidate(rpc, state, { fresh, signal, refresh });
   if (result?.candidate) {
     diagnostic("claim.ready");
     return await confirm(input, identified, state, result.candidate, rpc, options);
   } else {
     diagnostic(result?.status === "pending" ? "claim.pending" : "claim.no_candidate");
-    return ["applied", "kept", "failed", "locked", "disabled"].includes(result?.status);
+    return ["applied", "kept", "failed", "locked", "disabled", "upgrade_required"].includes(result?.status);
   }
 }
 
-async function waitWorkerCandidate(rpc, state, { fresh, signal }) {
+async function waitWorkerCandidate(rpc, state, { fresh, signal, refresh }) {
   const deadline = Date.now() + 65_000;
+  let refreshed = false;
   while (!signal?.aborted && Date.now() < deadline && fresh()) {
-    const result = await rpc("title.claim", {
-      agent: state.agent, sessionId: state.sessionId, revision: state.revision, currentTitle: state.currentTitle,
-    }, signal);
+    const result = await requestCandidate(rpc, state, signal);
     if (validCandidate(result?.candidate, state)) return result;
-    if (["applied", "kept", "failed", "locked", "disabled", "stale", "needs_review"].includes(result?.status)) return result;
+    if (result?.status === "stale" && !refreshed && refresh) {
+      refreshed = true;
+      if ((await refresh())?.accepted) continue;
+    }
+    if (["applied", "kept", "failed", "locked", "disabled", "stale", "needs_review", "upgrade_required"].includes(result?.status)) return result;
     await delay(450, undefined, { signal });
   }
   return { status: "pending" };
@@ -82,6 +87,7 @@ async function confirm(input, identified, state, candidate, rpc, { signal, canWr
     return false;
   }
   if (signal?.aborted) return false;
+  if (!await authorizeWrite(rpc, state, candidate, signal) || signal?.aborted) return false;
   const latest = snapshot(identified, input);
   if (latest?.revision !== state.revision || latest.currentTitle !== state.currentTitle) {
     diagnostic("readback.stale");
@@ -154,10 +160,11 @@ export async function handleAntigravity(mode, input, rpc, runBackground = backgr
     return {};
   }
   if (!["start", "prompt", "confirm"].includes(mode)) return {};
-  const state = snapshot(identified, input);
+  const native = snapshot(identified, input);
+  const state = native && { ...native, sourceScope: sourceScope(identified.appDataDir) };
   if (!state?.revision) return {};
   rpc = diagnosedRPC(rpc);
-  const result = await rpc("title.claim", { agent: state.agent, sessionId: state.sessionId, revision: state.revision, currentTitle: state.currentTitle });
+  const result = await requestCandidate(rpc, state);
   const candidate = result?.candidate;
   if (mode === "confirm") {
     if (candidate?.id === input.id && candidate?.revision === input.revision) await confirm(input, identified, state, candidate, rpc);

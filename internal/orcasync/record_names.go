@@ -59,6 +59,7 @@ func (i *Integration) RecordNames(ctx context.Context, identities []engine.Recor
 type botChat struct {
 	name  string
 	title *string
+	owner string
 }
 
 func localBotChats(ctx context.Context, run runCLI, allowed func(string) bool) (map[string]botChat, bool) {
@@ -71,7 +72,7 @@ func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(str
 			ID, Name string
 		}
 	}
-	if call(ctx, run, &roster, "bot", "list") != nil || len(roster.Bots) > 12 {
+	if call(ctx, run, &roster, "bot", "list") != nil || roster.Bots == nil || len(roster.Bots) > 12 {
 		return nil, false
 	}
 	var namesMu sync.Mutex
@@ -104,7 +105,7 @@ func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(str
 					Title *string
 				}
 			}
-			if call(ctx, run, &history, "bot", "chats", "--bot", bot.ID, "--all") != nil {
+			if call(ctx, run, &history, "bot", "chats", "--bot", bot.ID, "--all") != nil || history.Chats == nil {
 				namesMu.Lock()
 				complete = false
 				namesMu.Unlock()
@@ -120,7 +121,7 @@ func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(str
 				if _, found := chats[id]; found {
 					chats[id] = botChat{}
 				} else {
-					chats[id] = botChat{name: bot.Name, title: chat.Title}
+					chats[id] = botChat{name: bot.Name, title: chat.Title, owner: bot.ID}
 				}
 			}
 		})
@@ -137,14 +138,18 @@ func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(str
 					Title *string
 				}
 			}
-			if call(ctx, run, &history, "bot", "chats", "--bot", bot.ID, "--all") != nil {
+			if call(ctx, run, &history, "bot", "chats", "--bot", bot.ID, "--all") != nil || history.Chats == nil {
 				complete = false
 				continue
 			}
 			for _, chat := range history.Chats {
 				id := strings.TrimPrefix(chat.ID, idPrefix)
 				if allowed(id) {
-					chats[id] = botChat{name: bot.Name, title: chat.Title}
+					if _, found := chats[id]; found {
+						chats[id] = botChat{}
+					} else {
+						chats[id] = botChat{name: bot.Name, title: chat.Title, owner: bot.ID}
+					}
 				}
 			}
 		}

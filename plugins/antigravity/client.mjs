@@ -1,15 +1,23 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 
 const exec = promisify(execFile);
-const terminalStatuses = new Set(["kept", "failed", "interrupted", "stale", "applied", "disabled", "locked", "needs_review"]);
+const terminalStatuses = new Set(["kept", "failed", "interrupted", "stale", "applied", "disabled", "locked", "needs_review", "upgrade_required"]);
+const nativeWriteProtocol = 1;
 const confirmationTexts = new Set(["好", "好的", "可以", "收到", "谢谢", "继续", "ok", "okay", "thanks", "thank you", "continue", "嗯嗯"]);
 export const safeID = value => typeof value === "string" && /^[A-Za-z0-9_-]{1,120}$/.test(value);
 export const fingerprint = (...values) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
+export function sourceScope(path) {
+  if (typeof path !== "string" || !isAbsolute(path)) return;
+  let canonical = resolve(path);
+  try { canonical = realpathSync.native(canonical); }
+  catch (error) { if (error.code !== "ENOENT") return; }
+  return createHash("sha256").update(process.platform === "win32" ? canonical.toLowerCase() : canonical).digest("hex");
+}
 export const nativeOrigin = title => title ? "unknown" : "auto";
 
 export function readRuntime(entry) {
@@ -52,11 +60,25 @@ export function bridge({ bridgePath }, timeout = 1000) {
   };
 }
 
-export async function submitEvent(rpc, snapshot, { signal, fresh = () => true, pause = delay } = {}) {
+export async function submitEvent(rpc, snapshot, { signal, fresh, pause = delay } = {}) {
   const intervals = [250, 750, 2000];
   for (let attempt = 0; ; attempt++) {
-    if (signal?.aborted || !(await fresh())) return;
-    try { return await rpc("event.submit", snapshot, signal); }
+    if (signal?.aborted) return;
+    try {
+      let payload = snapshot;
+      if (fresh && snapshot.sourceScope && !snapshot.nativeTitleOnly) {
+        const { agent, sessionId, revision, sourceScope, protectionEpoch } = snapshot;
+        const state = await rpc("event.eligibility", { agent, sessionId, revision }, signal);
+        if (state?.locked || (protectionEpoch != null && state?.epoch != null && state.epoch !== protectionEpoch)) return;
+        if (typeof state?.observationVersion === "string" && Number.isSafeInteger(state.epoch)) {
+          payload = { ...snapshot, protectionEpoch: state.epoch,
+            observation: { version: state.observationVersion, scope: sourceScope } };
+        }
+      }
+      if (signal?.aborted || (fresh && !(await fresh()))) return;
+      const result = await rpc("event.submit", payload, signal);
+      if (result?.status !== "stale_observation" || attempt >= intervals.length) return result;
+    }
     catch (error) {
       if (error.code !== "ingress_busy" || attempt >= intervals.length) throw error;
       await pause(intervals[attempt], undefined, { signal });
@@ -110,16 +132,20 @@ export function validCandidate(candidate, snapshot) {
 }
 
 export async function waitCandidate(rpc, snapshot, options = {}) {
-  const { fresh = () => true, signal, resume = false, now = Date.now, pause = delay } = options;
-  const { agent, sessionId, revision, currentTitle } = snapshot;
+  const { fresh = () => true, signal, resume = false, now = Date.now, pause = delay, refresh } = options;
   const started = now();
   const deadline = started + 8 * 60_000;
   let interval = 1000;
+  let refreshed = false;
   while (!signal?.aborted && fresh()) {
-    const result = await rpc("title.claim", { agent, sessionId, revision, currentTitle }, signal);
+    const result = await requestCandidate(rpc, snapshot, signal);
     const status = result?.status;
     if (validCandidate(result?.candidate, snapshot)) return { candidate: result.candidate, status };
     if (result?.candidate) return { status: "stale" };
+    if (status === "stale" && !resume && refresh && !refreshed) {
+      refreshed = true;
+      if ((await refresh())?.accepted) continue;
+    }
     if (terminalStatuses.has(status)) return { status };
     const elapsed = now();
     if (resume && (status === "none" || !status)) return { status };
@@ -130,8 +156,23 @@ export async function waitCandidate(rpc, snapshot, options = {}) {
   return { status: "stale" };
 }
 
+export function requestCandidate(rpc, { agent, sessionId, revision, currentTitle, sourceScope }, signal) {
+  return rpc("title.claim", { agent, sessionId, revision, currentTitle, nativeWriteProtocol, ...(sourceScope && { sourceScope }) }, signal);
+}
+
+export async function authorizeWrite(rpc, snapshot, candidate, signal) {
+  const { agent, sessionId, revision, currentTitle, sourceScope } = snapshot;
+  if (typeof candidate.writeToken !== "string" || !candidate.writeToken || !sourceScope) return false;
+  const result = await rpc("title.claim", {
+    agent, sessionId, revision, currentTitle, sourceScope, nativeWriteProtocol, id: candidate.id, writeToken: candidate.writeToken,
+  }, signal);
+  return result?.status === "authorized";
+}
+
 export async function ack(rpc, snapshot, candidate, observedTitle) {
-  const params = { agent: snapshot.agent, sessionId: snapshot.sessionId, id: candidate.id, observedTitle };
+  const { agent, sessionId, sourceScope } = snapshot;
+  const params = { agent, sessionId, id: candidate.id, observedTitle, ...(sourceScope && { sourceScope }),
+    ...(candidate.writeToken && { writeToken: candidate.writeToken }) };
   for (let attempt = 1; ; attempt++) {
     try { return await rpc("title.ack", params); }
     catch (error) {

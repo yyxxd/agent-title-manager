@@ -75,7 +75,8 @@ func TestAntigravityIsolatedCmdHookRoundTripWithRealBridge(t *testing.T) {
 	serverDone := make(chan error, 1)
 	acknowledged := make(chan struct{}, 1)
 	var mu sync.Mutex
-	var revision string
+	var revision, scopeProof string
+	var authorized bool
 	go func() {
 		serverDone <- ipc.Serve(ctx, listener, func(_ context.Context, method string, body json.RawMessage) (any, error) {
 			mu.Lock()
@@ -85,19 +86,31 @@ func TestAntigravityIsolatedCmdHookRoundTripWithRealBridge(t *testing.T) {
 				return nil, errors.New("unexpected fixture request")
 			}
 			switch method {
+			case "event.eligibility":
+				return map[string]any{"epoch": 0, "observationVersion": "fixture-current"}, nil
 			case "event.submit":
 				revision, _ = request["revision"].(string)
-				if revision == "" || !strings.Contains(string(body), private) {
+				observation, _ := request["observation"].(map[string]any)
+				scopeProof, _ = observation["scope"].(string)
+				if revision == "" || len(scopeProof) != 64 || observation["version"] != "fixture-current" ||
+					!strings.Contains(string(body), private) {
 					return nil, errors.New("snapshot missing")
 				}
 				return map[string]bool{"accepted": true}, nil
 			case "title.claim":
-				if revision == "" || request["revision"] != revision || request["currentTitle"] != "" {
+				if revision == "" || request["revision"] != revision || request["currentTitle"] != "" || request["sourceScope"] != scopeProof ||
+					request["nativeWriteProtocol"] != float64(1) {
 					return nil, errors.New("incorrect candidate claim")
 				}
-				return map[string]any{"candidate": map[string]string{"id": "fixture", "title": title, "baseTitle": "", "revision": revision}}, nil
+				if request["writeToken"] == "fixture-permit" && request["id"] == "fixture" {
+					authorized = true
+					return map[string]string{"status": "authorized"}, nil
+				}
+				return map[string]any{"candidate": map[string]string{"id": "fixture", "title": title,
+					"baseTitle": "", "revision": revision, "writeToken": "fixture-permit"}}, nil
 			case "title.ack":
-				if request["id"] != "fixture" || request["observedTitle"] != title {
+				if !authorized || request["id"] != "fixture" || request["observedTitle"] != title ||
+					request["sourceScope"] != scopeProof || request["writeToken"] != "fixture-permit" {
 					return nil, errors.New("incorrect title readback")
 				}
 				acknowledged <- struct{}{}

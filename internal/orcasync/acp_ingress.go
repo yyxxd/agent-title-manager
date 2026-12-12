@@ -1,0 +1,66 @@
+package orcasync
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"time"
+)
+
+func (i *Integration) handleACP(ctx context.Context, id, method string, fields map[string]json.RawMessage, engine Handler) (any, error) {
+	var agent, session string
+	if json.Unmarshal(fields["agent"], &agent) != nil || agent != "antigravity" ||
+		json.Unmarshal(fields["sessionId"], &session) != nil || !nativeID.MatchString(session) || !i.Active(ctx, agent) {
+		return nil, ErrSkipped
+	}
+	ctx, cancel := context.WithTimeout(ctx, acpBindingTimeout)
+	defer cancel()
+	switch method {
+	case "event.submit":
+		bound, ok := i.resolve(ctx, agent, session, session, id, "chat", []time.Duration{0})
+		if !ok {
+			if ctx.Err() != nil {
+				log.Print("ACP 绑定解析失败: orca_binding_timeout")
+			} else {
+				log.Print("ACP 绑定解析失败: orca_binding_unavailable")
+			}
+			return map[string]bool{"accepted": false}, nil
+		}
+		var observation struct {
+			Scope string `json:"scope"`
+		}
+		if wire := fields["observation"]; wire != nil {
+			if json.Unmarshal(wire, &observation) != nil || observation.Scope == "" ||
+				!BindingMatchesScope(ctx, agent, session, bound, observation.Scope) {
+				return map[string]bool{"accepted": false}, nil
+			}
+		}
+		if bound.Origin == titleManual {
+			if i.MatchManaged == nil {
+				return map[string]bool{"accepted": false}, nil
+			}
+			managed, matchErr := i.MatchManaged(ctx, agent, session, "orca", bound.Title)
+			if matchErr != nil || !managed {
+				return map[string]bool{"accepted": false}, nil
+			}
+			bound.Origin = titleAuto
+		}
+		for key, value := range map[string]string{"orcaSessionId": bound.ID, "orcaNativeHandle": bound.Handle, "orcaTitle": bound.Title, "orcaTitleOrigin": bound.Origin} {
+			fields[key], _ = json.Marshal(value)
+		}
+	case "event.eligibility":
+		if _, err := acpRoot(ctx, id, session); err != nil {
+			return nil, err
+		}
+	case "title.claim", "title.ack":
+	default:
+		return nil, errors.New("Orca Chat 观察器方法无效")
+	}
+	delete(fields, "ingressKey")
+	params, err := json.Marshal(fields)
+	if err != nil {
+		return nil, err
+	}
+	return engine(ctx, method, params)
+}

@@ -30,12 +30,15 @@ func checkEngineSync(t *testing.T, action string, changed bool) {
 	path, write := piTitleFile(t, target)
 	var fixtureLock sync.Mutex
 	fixture := &cliFixture{t: t, agent: "pi", title: original, write: true}
-	var temporarilyUnreadable atomic.Bool
-	temporarilyUnreadable.Store(action == "sync.retry")
+	var preflightFailed atomic.Bool
+	preflightFailed.Store(action == "sync.retry")
 	callback := func(ctx context.Context, raw, expected, candidate string) error {
 		fixtureLock.Lock()
 		defer fixtureLock.Unlock()
-		return verifiedPiCallback(ctx, fixture, path, write, &temporarilyUnreadable, raw, expected, candidate)
+		if preflightFailed.Load() {
+			return errors.New("fixture failed before reaching the host")
+		}
+		return verifiedPiCallback(ctx, fixture, path, write, raw, expected, candidate)
 	}
 	core, err := engine.Open(t.TempDir(), callback)
 	if err != nil {
@@ -55,7 +58,7 @@ func checkEngineSync(t *testing.T, action string, changed bool) {
 	if changed {
 		write(manual)
 	}
-	temporarilyUnreadable.Store(false)
+	preflightFailed.Store(false)
 	var accepted struct{ Accepted bool }
 	engineRPC(t, core, action, map[string]string{"id": recordID}, &accepted)
 	if !accepted.Accepted {
@@ -70,7 +73,7 @@ func checkEngineSync(t *testing.T, action string, changed bool) {
 	assertPiSyncTitles(t, &fixtureLock, fixture, path, original, manual, 0)
 }
 
-func verifiedPiCallback(ctx context.Context, fixture *cliFixture, path string, write func(string), unreadable *atomic.Bool, raw, expected, candidate string) error {
+func verifiedPiCallback(ctx context.Context, fixture *cliFixture, path string, write func(string), raw, expected, candidate string) error {
 	target, ok := engine.SyncTargetFromContext(ctx)
 	if !ok || target.ExpectedTitle != candidate {
 		return ErrNativePending
@@ -85,9 +88,6 @@ func verifiedPiCallback(ctx context.Context, fixture *cliFixture, path string, w
 		return fixture.run(ctx, args...)
 	}
 	reader := func(ctx context.Context, _, id, handle string) (string, error) {
-		if unreadable.Load() {
-			return "", ErrNativePending
-		}
 		return pluginmgr.ReadPiTitle(ctx, id, handle)
 	}
 	err := syncWithChecks(ctx, run, raw, expected, candidate, target.Agent, target.SessionID, target.NativeHandle, syncChecks{read: reader, validate: (&pluginmgr.Manager{}).ValidateNativeHandle, origin: databaseOrigin})

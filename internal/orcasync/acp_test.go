@@ -30,6 +30,45 @@ func TestACPObserverUsesRecordedGeminiHome(t *testing.T) {
 	testACPObserver(t, t.TempDir(), filepath.Join(t.TempDir(), "gemini"))
 }
 
+func TestACPSettlementPagesRecoverUnreadableAccount(t *testing.T) {
+	home, profile := t.TempDir(), t.TempDir()
+	t.Setenv("ORCA_USER_DATA_PATH", home)
+	db := makeACPDatabase(t, home)
+	now := time.Now()
+	cursor, err := openSettlementCursor(profile, "acp", orcaDatabase(), now.Add(-48*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	good, unavailable := filepath.Join(home, "good"), filepath.Join(home, "unavailable")
+	at := now.Add(-24 * time.Hour)
+	putACPFixture(t, db, filepath.Join(good, "antigravity-cli"), unavailable, acpChat, acpNative, "", at)
+	putACPFixture(t, db, filepath.Join(good, "antigravity-cli"), good, manualChat, manualNative, "", at)
+	i := Integration{Enabled: alwaysEnabled}
+	first, err := i.readACPSettlementPage(t.Context(), settlementQuery{Since: cursor.start, Limit: 1})
+	if err != nil || len(first.Rows) != 0 || first.Next != acpChat {
+		t.Fatalf("unreadable account blocked cursor: %+v, %v", first, err)
+	}
+	if err := cursor.advance(first.Next); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := openSettlementCursor(profile, "acp", orcaDatabase(), now)
+	if err != nil || restarted.start != cursor.start || restarted.after != first.Next {
+		t.Fatalf("lost checkpoint across restart: %+v, %v", restarted, err)
+	}
+	second, err := i.readACPSettlementPage(t.Context(), settlementQuery{Since: restarted.start, After: restarted.after, Limit: 1})
+	if err != nil || len(second.Rows) != 1 || second.Rows[0].Orca != manualChat {
+		t.Fatalf("same-time session missing: %+v, %v", second, err)
+	}
+	if err := os.MkdirAll(filepath.Join(unavailable, "antigravity-cli"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	first, err = i.readACPSettlementPage(t.Context(), settlementQuery{Since: restarted.start, Limit: 1})
+	if err != nil || len(first.Rows) != 1 || first.Rows[0].Native != acpNative ||
+		!samePath(first.Rows[0].Root, filepath.Join(unavailable, "antigravity-cli")) {
+		t.Fatalf("account did not recover on next pass: %+v, %v", first, err)
+	}
+}
+
 func testACPObserver(t *testing.T, home, account string) {
 	t.Helper()
 	node, err := exec.LookPath("node.exe")
@@ -59,6 +98,11 @@ func testACPObserver(t *testing.T, home, account string) {
 	putACPFixture(t, db, data, account, acpChat, acpNative, "", now)
 	putACPFixture(t, db, data, account, manualChat, manualNative, "user", now)
 	putACPFixture(t, db, data, filepath.Join(home, "other-account"), "e139bb8d-a50a-4de6-8bef-6fa674f005c3", "b68b5391-bfed-45ae-948e-259bb4abf014", "", now)
+	const staleChat = "e139bb8d-a50a-4de6-8bef-6fa674f005c0"
+	putACPFixture(t, db, data, account, staleChat, "b68b5391-bfed-45ae-948e-259bb4abf010", "", now.Add(-time.Minute))
+	if _, err := db.Exec("UPDATE agent_session_records SET record_json=json_set(record_json,'$.lastTurn.at',?) WHERE session_id=?", now.UnixMilli(), staleChat); err != nil {
+		t.Fatal(err)
+	}
 
 	title, writes := "Antigravity Chat", 0
 	const target = "fixture result"
@@ -71,6 +115,10 @@ func testACPObserver(t *testing.T, home, account string) {
 		wire, err := os.ReadFile(filepath.Join(root, "annotations", id+".pbtxt"))
 		return strings.Trim(strings.TrimSpace(strings.TrimPrefix(string(wire), "title:")), "\""), err
 	}}
+	i.ObserverProfile = t.TempDir()
+	if _, err := settlementStart(i.ObserverProfile, "acp", orcaDatabase(), now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	i.run = func(_ context.Context, args ...string) ([]byte, error) {
 		at := place{ID: acpChat, Agent: "antigravity", Kind: "chat", HostID: "local", Title: &title}
 		switch strings.Join(args[:2], " ") {
@@ -96,29 +144,55 @@ func testACPObserver(t *testing.T, home, account string) {
 		}
 	}
 	rows, err := i.readACPSettlements(t.Context(), now.Add(-time.Second).UnixMilli())
-	if err != nil || len(rows) != 1 || rows[0].Orca != acpChat || !samePath(rows[0].Root, data) {
+	if err != nil || len(rows) != 2 || rows[1].Orca != acpChat || !samePath(rows[1].Root, data) {
 		t.Fatalf("wrong scoped ACP settlement: %+v, %v", rows, err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 7*time.Second)
 	defer cancel()
 	var revision string
 	var observed error
+	var unrelated int
+	var authorized bool
 	engine := func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 		var fields map[string]string
 		_ = json.Unmarshal(raw, &fields)
 		if fields["sessionId"] != acpNative {
+			unrelated++
 			return nil, fmt.Errorf("observer admitted unrelated session %s", fields["sessionId"])
 		}
 		switch method {
+		case "event.eligibility":
+			return map[string]any{"epoch": 0, "observationVersion": "fixture-current"}, nil
 		case "event.submit":
 			if fields["orcaSessionId"] != acpChat || fields["orcaTitleOrigin"] != "auto" {
 				return nil, fmt.Errorf("unverified ACP observation: %s", raw)
 			}
+			var proof struct {
+				Observation struct{ Version, Scope string }
+			}
+			if err := json.Unmarshal(raw, &proof); err != nil || proof.Observation.Version != "fixture-current" ||
+				proof.Observation.Scope != nativeScopeDigest(data) {
+				return nil, fmt.Errorf("unverified ACP source observation")
+			}
 			revision = fields["revision"]
 			return map[string]bool{"accepted": true}, nil
 		case "title.claim":
-			return map[string]any{"candidate": map[string]string{"id": "record", "title": target, "revision": revision, "baseTitle": ""}}, nil
+			var protocol struct{ NativeWriteProtocol int }
+			if err := json.Unmarshal(raw, &protocol); err != nil || protocol.NativeWriteProtocol != 1 ||
+				fields["sourceScope"] != nativeScopeDigest(data) || fields["revision"] != revision {
+				return nil, fmt.Errorf("unverified native claim")
+			}
+			if fields["id"] == "record" && fields["writeToken"] == "fixture-permit" {
+				authorized = true
+				return map[string]string{"status": "authorized"}, nil
+			}
+			return map[string]any{"candidate": map[string]string{
+				"id": "record", "title": target, "revision": revision, "baseTitle": "", "writeToken": "fixture-permit",
+			}}, nil
 		case "title.ack":
+			if !authorized || fields["writeToken"] != "fixture-permit" {
+				return nil, fmt.Errorf("unverified native receipt")
+			}
 			observed = i.SyncVerified(ctx, acpChat, "Antigravity Chat", fields["observedTitle"], "antigravity", acpNative, acpNative)
 			cancel()
 			return map[string]bool{"accepted": true}, observed
@@ -133,8 +207,8 @@ func testACPObserver(t *testing.T, home, account string) {
 	if err := i.RunACPObserver(ctx, plugin, launch, engine); ctx.Err() == nil || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		t.Fatalf("observer did not complete: %v; rename: %v; writes=%d", err, observed, writes)
 	}
-	if observed != nil || writes != 1 || title != target {
-		t.Fatalf("sync: %v; %d writes; %q", observed, writes, title)
+	if observed != nil || writes != 1 || title != target || unrelated != 0 {
+		t.Fatalf("sync: %v; %d writes; %q; %d unrelated calls", observed, writes, title, unrelated)
 	}
 	if _, err := os.Stat(filepath.Join(data, "annotations", manualNative+".pbtxt")); !os.IsNotExist(err) {
 		t.Fatalf("observer touched manual name: %v", err)

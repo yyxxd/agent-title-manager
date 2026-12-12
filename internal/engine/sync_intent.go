@@ -1,0 +1,131 @@
+package engine
+
+import (
+	"context"
+	"database/sql"
+)
+
+func (job syncJob) operationID() string { return "orca:" + job.id }
+
+func (job syncJob) persist(ctx context.Context, tx *sql.Tx, now int64) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO title_operations(
+		op_id,agent,session_id,surface,policy_id,ownership_state,before_title_digest,after_title,
+		claim_state,created_at,updated_at,source_revision,source_version,source_scope,protection_epoch,expires_at)
+		VALUES(?,?,?,'orca','orca_sync','atm_owned',?,?,'claimed',?,?,?,?,?,?,?)
+		ON CONFLICT(op_id) DO UPDATE SET claim_state='claimed', attempts=0, next_attempt_at=0,
+		updated_at=excluded.updated_at, error_code='', source_revision=excluded.source_revision,
+		source_version=excluded.source_version,source_scope=excluded.source_scope,
+		protection_epoch=excluded.protection_epoch,expires_at=excluded.expires_at
+		WHERE title_operations.claim_state='failed' AND title_operations.write_started=0`,
+		job.operationID(), job.agent, job.sessionID, DigestTitle(job.expected), job.title,
+		now, now, job.revision, job.version, job.scope, job.protectionEpoch, job.expires)
+	return err
+}
+
+type syncIntent struct {
+	engine *Engine
+	job    syncJob
+}
+
+type endpointEvidence struct {
+	target, origin   string
+	started, receipt bool
+}
+
+func getSyncIntent(ctx context.Context) *syncIntent {
+	state, _ := ctx.Value(syncTargetKey{}).(syncTargetState)
+	return state.intent
+}
+
+func SyncIntentScope(ctx context.Context) (string, bool) {
+	if intent := getSyncIntent(ctx); intent != nil {
+		return intent.job.scope, true
+	}
+	return "", false
+}
+
+func (i *syncIntent) withEndpoint(ctx context.Context, target string, verify func(*sql.Tx, endpointEvidence) error) error {
+	if target == "" {
+		return ErrSyncReadPending
+	}
+	return transactVoid(ctx, i.engine.db, func(tx *sql.Tx) error {
+		if err := i.job.check(ctx, tx); err != nil {
+			return err
+		}
+		var e endpointEvidence
+		var same bool
+		err := tx.QueryRowContext(ctx, `SELECT host_target,before_origin,write_started,write_receipt,
+			claim_state='claimed' AND before_title_digest=? AND after_title=? AND source_revision=?
+			AND source_version=? AND source_scope=? AND protection_epoch=? AND expires_at>?
+			FROM title_operations WHERE op_id=?`, DigestTitle(i.job.expected), i.job.title, i.job.revision,
+			i.job.version, i.job.scope, i.job.protectionEpoch, i.engine.now().UnixMilli(), i.job.operationID()).
+			Scan(&e.target, &e.origin, &e.started, &e.receipt, &same)
+		if err != nil {
+			return err
+		}
+		if !same || e.target != "" && e.target != target {
+			return ErrSyncStale
+		}
+		return verify(tx, e)
+	})
+}
+
+// InspectSyncEndpoint pins the verified physical destination and classifies a
+// read. A matching title without our receipt cannot establish ownership.
+func InspectSyncEndpoint(ctx context.Context, target, title, origin string) error {
+	i := getSyncIntent(ctx)
+	if i == nil {
+		return ErrSyncStale
+	}
+	if err := CheckSyncTarget(ctx, title, origin); err != nil {
+		return err
+	}
+	return i.withEndpoint(ctx, target, func(tx *sql.Tx, e endpointEvidence) error {
+		switch {
+		case title == i.job.title:
+			if !e.started {
+				return ErrSyncAlreadyPresent
+			}
+			if !e.receipt {
+				return ErrSyncReadPending
+			}
+			_, err := tx.ExecContext(ctx, "UPDATE title_operations SET readback_confirmed=1 WHERE op_id=?", i.job.operationID())
+			return err
+		case title != i.job.expected || e.target != "" && e.origin != origin:
+			return ErrSyncSkipped
+		default:
+			_, err := tx.ExecContext(ctx, `UPDATE title_operations SET host_target=?,before_origin=?
+				WHERE op_id=? AND host_target=''`, target, origin, i.job.operationID())
+			return err
+		}
+	})
+}
+
+func BeginSyncWrite(ctx context.Context, target string) error {
+	i := getSyncIntent(ctx)
+	if i == nil {
+		return ErrSyncStale
+	}
+	return i.withEndpoint(ctx, target, func(tx *sql.Tx, e endpointEvidence) error {
+		if e.target == "" {
+			return ErrSyncStale
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE title_operations SET write_started=1,write_receipt=0,readback_confirmed=0
+			WHERE op_id=?`, i.job.operationID())
+		return err
+	})
+}
+
+func RecordSyncReceipt(ctx context.Context, target string) error {
+	i := getSyncIntent(ctx)
+	if i == nil {
+		return ErrSyncStale
+	}
+	return i.withEndpoint(ctx, target, func(tx *sql.Tx, e endpointEvidence) error {
+		if e.target == "" || !e.started {
+			return ErrSyncStale
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE title_operations SET write_receipt=1 WHERE op_id=?", i.job.operationID())
+		return err
+	})
+}

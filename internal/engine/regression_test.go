@@ -117,10 +117,10 @@ func TestQueuedAndRecoveredDisabledJobsNeverCallModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Close()
-	started, release := make(chan struct{}, 1), make(chan struct{})
+	started, release := make(chan struct{}, modelWorkers), make(chan struct{})
 	var activity atomic.Int32
 	httpProvider(t, e, func(w http.ResponseWriter, _ *http.Request) {
-		if activity.Add(1) == 1 {
+		if activity.Add(1) <= modelWorkers {
 			started <- struct{}{}
 			<-release
 		}
@@ -133,11 +133,13 @@ func TestQueuedAndRecoveredDisabledJobsNeverCallModel(t *testing.T) {
 			close(release)
 		}
 	}()
-	call[accepted](t, e, "event.submit", event("a", ""))
-	select {
-	case <-started:
-	case <-time.After(6 * time.Second):
-		t.Fatal("A 未开始")
+	for i := range modelWorkers {
+		busy := event("a", "")
+		busy.SessionID = fmt.Sprintf("busy-%d", i)
+		call[accepted](t, e, "event.submit", busy)
+	}
+	for range modelWorkers {
+		waitNamingSignal(t, started)
 	}
 	b := event("b", "")
 	b.Agent = "pi"
@@ -150,7 +152,7 @@ func TestQueuedAndRecoveredDisabledJobsNeverCallModel(t *testing.T) {
 	eventually(t, func() bool {
 		return call[claimResponse](t, e, "title.claim", claimRequest{"pi", b.SessionID, "", "b"}).Status == "disabled"
 	})
-	if activity.Load() != 1 {
+	if activity.Load() != modelWorkers {
 		t.Fatal(activity.Load())
 	}
 	if err = e.Close(); err != nil {
@@ -165,7 +167,7 @@ func TestQueuedAndRecoveredDisabledJobsNeverCallModel(t *testing.T) {
 	eventually(t, func() bool {
 		return call[claimResponse](t, next, "title.claim", claimRequest{"pi", "queued-session", "", "queued-r"}).Status == "disabled"
 	})
-	if activity.Load() != 1 {
+	if activity.Load() != modelWorkers {
 		t.Fatal(activity.Load())
 	}
 }

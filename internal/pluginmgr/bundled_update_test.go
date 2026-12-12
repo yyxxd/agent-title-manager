@@ -2,10 +2,91 @@ package pluginmgr
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestNativePermitBundleUpgradeAfterPackageFailure(t *testing.T) {
+	m, host := testManager(t)
+	oldBundle := os.Getenv("ATM_TEST_V083_PLUGINS")
+	previous := map[string]string{"antigravity": "0.4.2", "claude": "0.2.1", "codex": "0.2.4", "pi": "0.2.1"}
+	next := map[string]string{"antigravity": "0.4.3", "claude": "0.2.2", "codex": "0.2.5", "pi": "0.2.2"}
+	commands := make(map[string]string)
+	for _, id := range builtinOrder {
+		if oldBundle == "" {
+			packageFixture(t, filepath.Join(m.bundled, id), id, id, previous[id])
+		} else {
+			dir := filepath.Join(m.bundled, id)
+			if err := os.Remove(filepath.Join(dir, "test-entry.mjs")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(dir, manifestName)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.CopyFS(dir, os.DirFS(filepath.Join(oldBundle, id))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if item := mustInvoke(t, m, "enable", request{ID: id}); item.Version != previous[id] || !item.Enabled {
+			t.Fatalf("incorrect release installed for %s: %+v", id, item)
+		}
+		staged := filepath.Join(filepath.Dir(m.bundled), "next-plugins", id)
+		if err := os.CopyFS(staged, os.DirFS(filepath.Join("..", "..", "plugins", id))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state, err := m.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range builtinOrder {
+		commands[id] = filepath.Join(m.packageDir(state.Items[id].release), state.Items[id].Manifest.Entry)
+	}
+	oldSettings := filepath.Join(host["claude"], "settings.json")
+	writeFixture(t, oldSettings, strings.Replace(readFixture(t, oldSettings), "{", `{"keepUserSetting":true,`, 1))
+	before := readFixture(t, oldSettings)
+	bundle := m.bundled
+	m.bundled = filepath.Join(filepath.Dir(bundle), "next-plugins")
+	writeFixture(t, filepath.Join(m.bundled, "node.exe"), "never invoked")
+	bad := filepath.Join(m.bundled, "claude", runtimeName)
+	writeFixture(t, bad, "{}")
+	first, err := m.AutoUpdateBuiltins(t.Context())
+	if err != nil || len(first.Failed) != 1 || first.Failed[0].ID != "claude" || len(first.Upgraded) != 3 {
+		t.Fatalf("upgrade failure did not isolate Claude: %+v, %v", first, err)
+	}
+	if readFixture(t, oldSettings) != before {
+		t.Fatal("failed update changed Claude registration or user settings")
+	}
+	state, err = m.load()
+	if err != nil || state.Pending != nil || !state.Items["claude"].Enabled || state.Items["claude"].Manifest.Version != previous["claude"] {
+		t.Fatalf("failed package changed Claude registry: %+v, %v", state.Items["claude"], err)
+	}
+	if err := os.Remove(bad); err != nil {
+		t.Fatal(err)
+	}
+	recovery, err := m.AutoUpdateBuiltins(t.Context())
+	if err != nil || len(recovery.Failed) != 0 || len(recovery.Upgraded) != 1 || recovery.Upgraded[0].ID != "claude" {
+		t.Fatalf("upgrade retry did not recover: %+v, %v", recovery, err)
+	}
+	state, err = m.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range builtinOrder {
+		got := m.item(state, id)
+		if got.Version != next[id] || !got.Enabled {
+			t.Fatalf("unexpected upgrade state for %s: %+v", id, got)
+		}
+		if _, err := os.Stat(commands[id]); err != nil {
+			t.Fatalf("old package entry removed during upgrade for %s: %v", id, err)
+		}
+	}
+	if got := readFixture(t, oldSettings); !strings.Contains(got, `"keepUserSetting": true`) {
+		t.Fatal("upgrade retry lost user settings")
+	}
+}
 
 func TestEnabledBuiltinDiscoversAndAppliesBundledUpdate(t *testing.T) {
 	m, host := testManager(t)

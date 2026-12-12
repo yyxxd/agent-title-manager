@@ -7,6 +7,48 @@ import (
 	"testing"
 )
 
+func TestVerifiedOrcaManualTitleInvalidatesNativeCandidate(t *testing.T) {
+	e := engineAt(t, t.TempDir(), nil)
+	e.generate = func(_ context.Context, _ attemptRequest, start func() error) modelResult {
+		if err := start(); err != nil {
+			t.Error(err)
+		}
+		return modelResult{status: "completed", decision: decision{Action: "rename", Title: goodTitle}}
+	}
+	p := event("first", "")
+	title := "Codex Chat"
+	p.OrcaID, p.OrcaTitle, p.OrcaOrigin, p.OrcaNativeHandle = "verified-chat", &title, "auto", p.SessionID
+	zero := int64(0)
+	p.Observation, p.ProtectionEpoch = &eventObservation{Scope: "account"}, &zero
+	call[accepted](t, e, "event.submit", p)
+	eventually(t, func() bool { return revisionRecord(t, e, p.Revision).Status == "candidate" })
+	original, err := e.claimScoped(t.Context(), claimRequest{p.Agent, p.SessionID, "", p.Revision}, "account")
+	if err != nil || original.Candidate == nil {
+		t.Fatalf("expected initial claim: %+v, %v", original, err)
+	}
+	p.Revision, p.OrcaOrigin = "latest", "manual"
+	manual := "Owner edited in Orca"
+	p.OrcaTitle = &manual
+	proof, err := observationState(t.Context(), e.db, p.Agent, p.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	echo := p
+	echo.Revision, echo.OrcaTitle, echo.Observation = "first", &original.Candidate.Title, &proof
+	call[accepted](t, e, "event.submit", echo)
+	if state, err := loadSession(t.Context(), e.db, p.Agent, p.SessionID); err != nil || state.manual {
+		t.Fatalf("claimed write echo was classified as a manual edit: %+v, %v", state, err)
+	}
+	submitProtectionSnapshot(t, e, p, "account")
+	state, err := loadSession(t.Context(), e.db, p.Agent, p.SessionID)
+	if err != nil || state.protectionReason != decisionManual || state.protectionEpoch != 1 {
+		t.Fatalf("group protection = %+v, %v", state, err)
+	}
+	if reply, err := e.ackScoped(t.Context(), ackRequest{p.Agent, p.SessionID, original.Candidate.ID, goodTitle}, "account", original.Candidate.WriteToken); err != nil || reply.Accepted {
+		t.Fatal("old native candidate survived the verified manual rename")
+	}
+}
+
 func TestProtectedPiAndAntigravityResumeNamingAfterRelease(t *testing.T) {
 	for _, tc := range []struct{ name, agent, orcaID, wantSync string }{
 		{"standalone Pi", "pi", "", "unbound"},

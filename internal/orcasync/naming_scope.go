@@ -2,9 +2,41 @@ package orcasync
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 )
+
+func nativeScopeDigest(path string) string {
+	if !filepath.IsAbs(path) {
+		return ""
+	}
+	path = filepath.Clean(path)
+	if canonical, err := filepath.EvalSymlinks(path); err == nil {
+		path = canonical
+	} else if !os.IsNotExist(err) {
+		return ""
+	}
+	if runtime.GOOS == "windows" {
+		path = strings.ToLower(path)
+	}
+	sum := sha256.Sum256([]byte(path))
+	return hex.EncodeToString(sum[:])
+}
+
+func BindingMatchesScope(ctx context.Context, agent, session string, binding Binding, scope string) bool {
+	if scope == "" {
+		return true
+	}
+	if agent == "pi" {
+		return nativeScopeDigest(binding.Handle) == scope
+	}
+	account, err := NativeNamingScope(ctx, agent, session, binding)
+	return err == nil && nativeScopeDigest(account) == scope
+}
 
 // NativeNamingScope returns the local account for an independently verified
 // chat binding. A terminal uses the configured adapter's own native locator.

@@ -1,6 +1,29 @@
 package orcasync
 
-import "testing"
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+)
+
+func TestTerminalTitleRequiresOneReadableExactTab(t *testing.T) {
+	pane := `"panes":{"type":"terminal","handle":"term-fixture","leafId":"leaf"}`
+	tab := `{"tabId":"tab","title":"",` + pane + `}`
+	for _, tc := range []struct {
+		tabs string
+		want bool
+	}{
+		{tab, true},
+		{`{"tabId":"tab",` + pane + `}`, false},
+		{`{"tabId":"tab","title":null,` + pane + `}`, false},
+		{fmt.Sprintf("%s,%s", tab, tab), false},
+	} {
+		title, _, ok := findVisualTab(json.RawMessage(`{"tabs":[`+tc.tabs+`]}`), "tab", "leaf", "term-fixture")
+		if ok != tc.want || ok && title != "" {
+			t.Errorf("layout %s returned %q, readable=%t", tc.tabs, title, ok)
+		}
+	}
+}
 
 func TestAntigravityTerminalOriginDefaults(t *testing.T) {
 	for _, c := range []struct{ tab, pane, want string }{

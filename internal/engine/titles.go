@@ -14,10 +14,11 @@ type claimRequest struct {
 	Revision     string `json:"revision"`
 }
 type candidate struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	BaseTitle string `json:"baseTitle"`
-	Revision  string `json:"revision"`
+	ID         string `json:"id"`
+	Title      string `json:"title"`
+	BaseTitle  string `json:"baseTitle"`
+	Revision   string `json:"revision"`
+	WriteToken string `json:"writeToken,omitempty"`
 }
 type claimResponse struct {
 	Candidate *candidate `json:"candidate"`
@@ -30,7 +31,15 @@ type ackRequest struct {
 	ObservedTitle string `json:"observedTitle"`
 }
 
-func (e *Engine) claim(ctx context.Context, p claimRequest) (claimResponse, error) {
+type scopedClaimRequest struct {
+	claimRequest
+	SourceScope         string `json:"sourceScope"`
+	ID                  string `json:"id"`
+	WriteToken          string `json:"writeToken"`
+	NativeWriteProtocol int    `json:"nativeWriteProtocol"`
+}
+
+func (e *Engine) claimScoped(ctx context.Context, p claimRequest, scope string) (claimResponse, error) {
 	if !validKey(p.Agent, p.SessionID) || !validString(p.CurrentTitle, 2048) || !validString(p.Revision, 512) {
 		return claimResponse{}, errors.New("会话键、版本或标题无效")
 	}
@@ -38,6 +47,10 @@ func (e *Engine) claim(ctx context.Context, p claimRequest) (claimResponse, erro
 	defer e.activeMu.Unlock()
 	manual, changed := false, false
 	result, err := transact(ctx, e.db, func(tx *sql.Tx) (claimResponse, error) {
+		source, err := observationState(ctx, tx, p.Agent, p.SessionID)
+		if err != nil || source.Scope != "" && source.Scope != scope {
+			return claimResponse{Status: "locked"}, err
+		}
 		s, err := loadSession(ctx, tx, p.Agent, p.SessionID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return claimResponse{Status: "none"}, nil
@@ -48,12 +61,19 @@ func (e *Engine) claim(ctx context.Context, p claimRequest) (claimResponse, erro
 		if s.protectionReason == decisionManual {
 			return claimResponse{Status: "locked"}, nil
 		}
+		if scope != "" && source.Scope == "" {
+			return claimResponse{Status: "stale"}, nil
+		}
 		revision := p.Revision
 		if revision == "" {
 			revision = s.revision
 		}
 		if revision != s.revision {
 			return claimResponse{Status: "stale"}, nil
+		}
+		now := e.now()
+		if err := expireInitialClaims(ctx, tx, now.Add(-initialClaimWindow).UnixMilli(), now.UnixMilli()); err != nil {
+			return claimResponse{}, err
 		}
 		var c candidate
 		var status string
@@ -76,7 +96,7 @@ func (e *Engine) claim(ctx context.Context, p claimRequest) (claimResponse, erro
 			return claimResponse{Status: status}, err
 		}
 		if status != "candidate" && status != "claimed" && !s.manual && s.title == "" {
-			initial, active, err := initialClaim(ctx, tx, p.Agent, p.SessionID)
+			initial, active, err := initialClaim(ctx, tx, p.Agent, p.SessionID, revision)
 			if err != nil {
 				return claimResponse{}, err
 			}
@@ -99,7 +119,7 @@ func (e *Engine) claim(ctx context.Context, p claimRequest) (claimResponse, erro
 			e.notifyChange("title.claim")
 		}
 		if manual {
-			e.cancelSuperseded(p.Agent, p.SessionID, false)
+			e.cancelSuperseded(p.Agent, p.SessionID)
 		}
 		if result.Status == "kept" {
 			signal(e.modelWake)
@@ -108,13 +128,14 @@ func (e *Engine) claim(ctx context.Context, p claimRequest) (claimResponse, erro
 	return result, err
 }
 
-func initialClaim(ctx context.Context, tx *sql.Tx, agent, sessionID string) (candidate, string, error) {
+func initialClaim(ctx context.Context, tx *sql.Tx, agent, sessionID, revision string) (candidate, string, error) {
 	var c candidate
 	var status string
 	err := tx.QueryRowContext(ctx, `SELECT id,title,base,revision,status FROM events
 		WHERE agent=? AND session_id=? AND native_only=0 AND base=''
+		  AND (agent<>'pi' OR revision=?)
 		  AND status IN ('candidate','claimed','running')
-		ORDER BY CASE WHEN status='running' THEN 1 ELSE 0 END, rowid LIMIT 1`, agent, sessionID).
+		ORDER BY CASE WHEN status='running' THEN 1 ELSE 0 END, rowid LIMIT 1`, agent, sessionID, revision).
 		Scan(&c.ID, &c.Title, &c.BaseTitle, &c.Revision, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return candidate{}, "", nil
@@ -123,9 +144,6 @@ func initialClaim(ctx context.Context, tx *sql.Tx, agent, sessionID string) (can
 }
 
 func (e *Engine) issueClaim(ctx context.Context, tx *sql.Tx, c candidate, status string) (claimResponse, error) {
-	if status == "claimed" {
-		return claimResponse{Candidate: &c, Status: "claimed"}, nil
-	}
 	now := e.now().UnixMilli()
 	conflict, err := titleConflict(ctx, tx, c.ID, c.Title)
 	if err != nil {
@@ -136,13 +154,16 @@ func (e *Engine) issueClaim(ctx context.Context, tx *sql.Tx, c candidate, status
 			now, now, decisionCollision, c.ID)
 		return claimResponse{Status: "kept"}, err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE events SET status='claimed',updated=? WHERE id=?`, now, c.ID)
-	if err == nil {
-		var agent, session, surface, revision string
-		if err = tx.QueryRowContext(ctx, `SELECT agent,session_id,revision FROM events WHERE id=?`, c.ID).Scan(&agent, &session, &revision); err == nil && agent == "antigravity" {
-			surface = "native"
-			_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO title_operations(op_id,agent,session_id,surface,policy_id,ownership_state,turn_id,before_title_digest,claim_state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, "event:"+c.ID, agent, session, surface, "agy_first_turn_takeover_v1", OwnershipATM, 0, DigestTitle(c.BaseTitle), Claimed, now, now)
-		}
+	c.WriteToken, err = e.reserveNativeClaim(ctx, tx, c)
+	if errors.Is(err, sql.ErrNoRows) {
+		_, err = tx.ExecContext(ctx, `UPDATE events SET status='stale',updated=? WHERE id=?`, now, c.ID)
+		return claimResponse{Status: "stale"}, err
+	}
+	if err != nil {
+		return claimResponse{}, err
+	}
+	if status != "claimed" {
+		_, err = tx.ExecContext(ctx, `UPDATE events SET status='claimed',updated=? WHERE id=?`, now, c.ID)
 	}
 	return claimResponse{Candidate: &c, Status: "claimed"}, err
 }
@@ -163,8 +184,11 @@ func (e *Engine) observeChangedTitle(ctx context.Context, tx *sql.Tx, p claimReq
 			return "", err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET manual=1,title=? WHERE agent=? AND session_id=?`,
-		p.CurrentTitle, p.Agent, p.SessionID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET manual=1,title=?,protection_reason=? WHERE agent=? AND session_id=?`,
+		p.CurrentTitle, decisionProtected, p.Agent, p.SessionID); err != nil {
+		return "", err
+	}
+	if err := advanceObservation(ctx, tx, p.Agent, p.SessionID, ""); err != nil {
 		return "", err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE events SET status='stale',payload=NULL,updated=?,decision_reason=?
@@ -173,14 +197,32 @@ func (e *Engine) observeChangedTitle(ctx context.Context, tx *sql.Tx, p claimReq
 	return "stale", err
 }
 
-func (e *Engine) ack(ctx context.Context, p ackRequest) (accepted, error) {
+type scopedAckRequest struct {
+	ackRequest
+	SourceScope string `json:"sourceScope"`
+	WriteToken  string `json:"writeToken"`
+}
+
+func (e *Engine) ackScoped(ctx context.Context, p ackRequest, scope string, tokens ...string) (accepted, error) {
 	if !validKey(p.Agent, p.SessionID) || p.ID == "" || !validString(p.ID, 128) || !validString(p.ObservedTitle, 2048) {
 		return accepted{}, errors.New("回执无效")
 	}
 	result, err := transact(ctx, e.db, func(tx *sql.Tx) (accepted, error) {
+		token := ""
+		if len(tokens) != 0 {
+			token = tokens[0]
+		}
+		source, err := observationState(ctx, tx, p.Agent, p.SessionID)
+		if err != nil || source.Scope != "" && source.Scope != scope {
+			return accepted{}, err
+		}
+		now := e.now()
+		if err := expireInitialClaims(ctx, tx, now.Add(-initialClaimWindow).UnixMilli(), now.UnixMilli()); err != nil {
+			return accepted{}, err
+		}
 		var status, base, title, revision, orcaID, origin string
 		var orcaBase *string
-		err := tx.QueryRowContext(ctx, `SELECT status,base,title,revision,orca_id,orca_base,orca_origin
+		err = tx.QueryRowContext(ctx, `SELECT status,base,title,revision,orca_id,orca_base,orca_origin
 			FROM events WHERE id=? AND agent=? AND session_id=?`, p.ID, p.Agent, p.SessionID).
 			Scan(&status, &base, &title, &revision, &orcaID, &orcaBase, &origin)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -209,6 +251,9 @@ func (e *Engine) ack(ctx context.Context, p ackRequest) (accepted, error) {
 		if s.manual || (s.title != title && (s.title != base || s.revision != revision && base != "")) {
 			return accepted{}, nil
 		}
+		if ok, err := verifyNativeReceipt(ctx, tx, p, source, s, base, token, now.UnixMilli()); err != nil || !ok {
+			return accepted{}, err
+		}
 		syncStatus := syncPolicy(orcaID, orcaBase, origin, s.orcaManaged, title)
 		if s.orcaUnlockedBase != nil && orcaBase != nil && *orcaBase != title {
 			syncStatus = "blocked"
@@ -234,6 +279,9 @@ func (e *Engine) applyAck(ctx context.Context, tx *sql.Tx, p ackRequest, title, 
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET title=? WHERE agent=? AND session_id=?`,
 		title, p.Agent, p.SessionID); err != nil {
+		return err
+	}
+	if err := advanceObservation(ctx, tx, p.Agent, p.SessionID, ""); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE events SET status='stale',payload=NULL,updated=?

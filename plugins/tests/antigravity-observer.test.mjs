@@ -6,12 +6,108 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { readTitle, writeTitle } from "../antigravity/annotations.mjs";
 import { createObserver, readDesktopSettlements } from "../antigravity/observe.mjs";
+import { observeSettlements, settlementCursor, settlementStart } from "../antigravity/settlements.mjs";
+import { sourceScope } from "../antigravity/client.mjs";
 import { roots, safeStat, transcriptPath } from "../antigravity/paths.mjs";
 import { identify, locateNative } from "../antigravity/transcript.mjs";
 
 const desktopId = "a68b5391-bfed-45ae-948e-259bb4abf011";
 const acpId = "b68b5391-bfed-45ae-948e-259bb4abf012";
 const manualId = "b68b5391-bfed-45ae-948e-259bb4abf013";
+
+test("settlement pages advance on a broken row and recover after a long interruption", async () => {
+  const floor = Date.now() - 86_400_000;
+  const rows = ["a", "b", "c"].map(native => ({ native, at: floor + 1000 }));
+  const seen = [];
+  let broken = true;
+  const observer = observeSettlements({
+    started: floor, pageSize: 2,
+    read: (since, after, limit) => {
+      const page = rows.filter(row => row.at > since && row.native > after).slice(0, limit);
+      return { rows: page, next: page.length === limit ? page.at(-1).native : "" };
+    },
+    current: row => row,
+    match: row => {
+      if (row.native === "a" && broken) throw new Error("temporarily unreadable");
+      return { identified: row, state: { revision: "same", currentTitle: "" } };
+    },
+    change: row => row.at,
+    process: async (row, _identified, _state, { canWrite }) => {
+      assert.equal(await canWrite(), true);
+      seen.push(row.native);
+      return true;
+    },
+  });
+  await Promise.all([observer.scan(), observer.scan()]);
+  await observer.scan();
+  assert.deepEqual(seen, ["b", "c"]);
+  broken = false;
+  await observer.scan();
+  assert.deepEqual(seen, ["b", "c", "a"]);
+  observer.stop();
+});
+
+test("activation checkpoint survives restart and keeps a bounded path across equal times", async t => {
+  const { temp, desktop } = await isolated(t);
+  await mkdir(desktop.dir, { recursive: true });
+  const partition = `agy-desktop-${sourceScope(desktop.dir)}`;
+  const floor = Date.now() - 86_400_000;
+  assert.equal(settlementStart(temp, partition, floor), floor);
+  assert.equal(settlementStart(temp, partition, floor + 90_000), floor);
+  assert.equal(settlementStart(temp, `agy-cli-${sourceScope(desktop.dir)}`, floor + 90_000), floor + 90_000);
+  const db = summaries(join(desktop.dir, "conversation_summaries.db"));
+  const insert = db.prepare("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?)");
+  const id = n => `a68b5391-bfed-45ae-948e-${String(n).padStart(12, "0")}`;
+  const add = (n, at) => insert.run(id(n), "", "", null, "CASCADE_RUN_STATUS_IDLE", 0, 7, new Date(at).toISOString(), 3);
+  add(0, floor - 1);
+  for (let n = 1; n <= 70; n++) add(n, floor + 60_000);
+  const found = [];
+  for (let after = ""; ; after = found.at(-1)) {
+    const rows = readDesktopSettlements(desktop, floor, after, 4);
+    assert.ok(rows.length <= 4);
+    found.push(...rows.map(row => row.native));
+    if (rows.length < 4) break;
+  }
+  assert.deepEqual(found, Array.from({ length: 70 }, (_, i) => id(i + 1)));
+  settlementCursor(temp, partition).advance(id(70));
+  const resumed = settlementCursor(temp, partition);
+  assert.equal(resumed.after, id(70));
+  assert.equal(resumed.started, floor);
+  add(71, floor + 1000);
+  assert.equal(readDesktopSettlements(desktop, resumed.started, resumed.after)[0].native, id(71));
+  resumed.advance("");
+  assert.equal(settlementCursor(temp, partition).after, "");
+  assert.deepEqual(readDesktopSettlements(desktop, Date.now()), []);
+  db.close();
+});
+
+test("a binding change while a job runs other scans leaves the old write blocked", async () => {
+  let row = { native: desktopId, root: "account-old", revision: "round-old" };
+  let proceed;
+  const gate = new Promise(resolve => { proceed = resolve; });
+  const writes = [];
+  const observer = observeSettlements({
+    started: 1,
+    read: () => ({ rows: [row], next: "" }),
+    current: () => row,
+    match: item => ({ identified: item, state: { revision: item.revision } }),
+    change: item => JSON.stringify([item.native, item.root, item.revision]),
+    process: async (item, _identified, _state, { canWrite }) => {
+      if (item.revision === "round-old") await gate;
+      if (await canWrite()) writes.push(item.revision);
+      return true;
+    },
+  });
+  await observer.scan();
+  row = { ...row, root: "account-new", revision: "round-new" };
+  await observer.scan();
+  proceed();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(writes, []);
+  await observer.scan();
+  assert.deepEqual(writes, ["round-new"]);
+  observer.stop();
+});
 
 async function isolated(t) {
   const temp = await mkdtemp(join(tmpdir(), "atm-antigravity-observe-"));
@@ -156,7 +252,7 @@ test("desktop observer processes only settled native desktop turns", async t => 
     if (method === "title.claim") return { candidate: { id: "fixture", title: "desktop title", baseTitle: "", revision: submitted.at(-1).revision } };
     return { accepted: true };
   };
-  const observer = createObserver(rpc, { started: now, process: async (_input, identified, state, _rpc, options) => {
+  const observer = createObserver(rpc, { started: now - 1000, process: async (_input, identified, state, _rpc, options) => {
     assert.equal(await options.canWrite(), true);
     jobs.push(state);
     await rpc("event.submit", state);

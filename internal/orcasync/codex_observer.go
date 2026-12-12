@@ -18,7 +18,7 @@ import (
 var codexTitleScript string
 
 const codexHookGrace = 8 * time.Second
-const codexObservationWindow = 3 * time.Minute
+const codexPageSize = 4
 
 type codexSettlement struct {
 	orcaID, nativeID, revision, account string
@@ -26,16 +26,17 @@ type codexSettlement struct {
 }
 
 type codexObservation struct {
-	tries int
-	at    int64
+	after string
+	done  map[codexSettlement]struct{}
 }
 
 var errCodexAckPending = errors.New("等待 Codex 原生回执")
 
 type codexBindingRecovery struct {
-	find   func(context.Context, string, string, string) (engine.ConfirmedBinding, error)
-	attach func(context.Context, engine.ConfirmedBinding) error
-	read   func(context.Context, codexSettlement) (string, error)
+	find    func(context.Context, string, string, string) (engine.ConfirmedBinding, error)
+	attach  func(context.Context, engine.ConfirmedBinding) error
+	read    func(context.Context, codexSettlement) (string, error)
+	current func(context.Context, codexSettlement) (bool, error)
 }
 
 func (i *Integration) RunCodexObserver(parent context.Context, dir string, node NodeCommand, core *engine.Engine) error {
@@ -50,64 +51,68 @@ func (i *Integration) RunCodexObserver(parent context.Context, dir string, node 
 	}
 	ctx, cancel := i.operation(parent, "codex")
 	defer cancel()
-	started := time.Now()
+	path := orcaDatabase()
+	cursor, err := openSettlementCursor(i.ObserverProfile, "codex", path, time.Now())
+	if err != nil {
+		return err
+	}
+	recover.current = func(ctx context.Context, row codexSettlement) (bool, error) {
+		page, _, err := readCodexSettlements(ctx, path, cursor.start, time.Now().Add(-codexHookGrace).UnixMilli(), "", row.orcaID, 1)
+		return err == nil && len(page) == 1 && page[0] == row, err
+	}
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
-	observed := make(map[[2]string]codexObservation)
+	observed := codexObservation{after: cursor.after, done: make(map[codexSettlement]struct{})}
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case now := <-tick.C:
-			i.observeCodexSettlements(ctx, recover, observed, started, now)
+			i.observeCodexSettlements(ctx, recover, &observed, path, cursor.start, now)
+			if err := cursor.advance(observed.after); err != nil {
+				log.Print("Orca Codex settlement checkpoint could not be saved")
+			}
 		}
 	}
 }
 
 func (i *Integration) observeCodexSettlements(ctx context.Context, recover codexBindingRecovery,
-	observed map[[2]string]codexObservation, started, now time.Time) {
-	since := max(started.UnixMilli(), now.Add(-codexObservationWindow).UnixMilli())
-	for key, item := range observed {
-		if item.at < since {
-			delete(observed, key)
+	observed *codexObservation, path string, since int64, now time.Time) {
+	rows, next, err := readCodexSettlements(ctx, path, since, now.Add(-codexHookGrace).UnixMilli(), observed.after, "", codexPageSize)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Print("Orca Codex settlement scan failed")
 		}
-	}
-	rows, err := readCodexSettlements(ctx, orcaDatabase(), since, now.Add(-codexHookGrace).UnixMilli())
-	if err != nil && ctx.Err() == nil {
-		log.Print("无法读取 Orca Codex 已完成回合")
 		return
 	}
+	observed.after = next
 	for _, row := range rows {
-		key := [2]string{row.nativeID, row.revision}
-		item := observed[key]
-		if item.tries >= 3 || !i.Active(ctx, "codex") {
+		if _, done := observed.done[row]; done || !i.Active(ctx, "codex") {
 			continue
 		}
-		item.at = row.at
 		done, err := i.recoverCodexBinding(ctx, recover, row)
-		if !errors.Is(err, errCodexAckPending) {
-			item.tries++
-			if err != nil && item.tries == 3 && ctx.Err() == nil {
-				log.Print("Orca Codex 回合未能确认并入库")
-			}
+		if err != nil && !errors.Is(err, errCodexAckPending) && ctx.Err() == nil {
+			log.Print("Orca Codex settlement still needs verification")
 		}
 		if done {
-			item.tries = 3
+			if len(observed.done) >= 256 {
+				clear(observed.done)
+			}
+			observed.done[row] = struct{}{}
 		}
-		observed[key] = item
 	}
 }
 
-func readCodexSettlements(ctx context.Context, path string, since, before int64) ([]codexSettlement, error) {
+func readCodexSettlements(ctx context.Context, path string, since, before int64, after, only string, limit int) ([]codexSettlement, string, error) {
 	if before < since {
-		return nil, nil
+		return nil, "", nil
 	}
 	db, err := openOrcaDatabase(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer db.Close()
 	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
@@ -116,9 +121,12 @@ func readCodexSettlements(ctx context.Context, path string, since, before int64)
 		SELECT r.session_id,json_extract(r.record_json,'$.providerHandleChain[#-1].handle.threadId'),
 			j.provider_turn_id,json_extract(r.record_json,'$.accountHome.path'),CAST(j.turn_completed_at AS INTEGER)
 		FROM journal_items j JOIN agent_session_records r ON r.session_id=j.session_id
-		WHERE j.kind='turn' AND j.lifecycle_state='completed' AND j.turn_completed_at BETWEEN ? AND ?
-		  AND j.turn_completed_at=(SELECT MAX(newer.turn_completed_at) FROM journal_items newer
-			    WHERE newer.session_id=j.session_id AND newer.kind='turn' AND newer.lifecycle_state='completed')
+		WHERE j.kind='turn' AND j.lifecycle_state='completed' AND j.turn_completed_at > ? AND j.turn_completed_at <= ?
+		  AND CASE WHEN json_valid(r.record_json) THEN (
+		  j.turn_completed_at=coalesce(
+		    CASE WHEN json_type(r.record_json,'$.lastTurn.at')='integer' THEN json_extract(r.record_json,'$.lastTurn.at') END,
+            (SELECT MAX(newer.turn_completed_at) FROM journal_items newer
+             WHERE newer.session_id=j.session_id AND newer.kind='turn' AND newer.lifecycle_state='completed'))
 		  AND json_extract(r.record_json,'$.schemaVersion')=2
 		  AND json_extract(r.record_json,'$.sessionId')=r.session_id
 		  AND json_extract(r.record_json,'$.provider')='codex'
@@ -129,17 +137,26 @@ func readCodexSettlements(ctx context.Context, path string, since, before int64)
 		  AND json_extract(r.record_json,'$.lastTurn.outcome')='success'
 		  AND (j.codex_thread_id IS NULL OR j.codex_thread_id=json_extract(r.record_json,'$.providerHandleChain[#-1].handle.threadId'))
 		  AND (j.codex_turn_id IS NULL OR j.codex_turn_id=j.provider_turn_id)
-		ORDER BY j.turn_completed_at DESC LIMIT 64`, since, before)
+		  ) ELSE 0 END
+		  AND r.session_id COLLATE BINARY > ? AND (? = '' OR r.session_id = ?)
+		  AND length(r.session_id)=36 AND r.session_id NOT GLOB '*[^a-fA-F0-9-]*'
+        GROUP BY r.session_id HAVING count(DISTINCT j.provider_turn_id)=1
+        ORDER BY r.session_id COLLATE BINARY LIMIT ?`, since, before, after, only, only, limit)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer rows.Close()
 	var result []codexSettlement
+	count, next := 0, ""
 	for rows.Next() {
 		var r codexSettlement
 		var native, revision, account sql.NullString
 		if err := rows.Scan(&r.orcaID, &native, &revision, &account, &r.at); err != nil {
-			return nil, err
+			return nil, "", err
+		}
+		count++
+		if count == limit {
+			next = r.orcaID
 		}
 		if nativeID.MatchString(r.orcaID) && nativeID.MatchString(native.String) && sessionID.MatchString(revision.String) &&
 			filepath.IsAbs(account.String) {
@@ -147,7 +164,7 @@ func readCodexSettlements(ctx context.Context, path string, since, before int64)
 			result = append(result, r)
 		}
 	}
-	return result, rows.Err()
+	return result, next, rows.Err()
 }
 
 func (i *Integration) recoverCodexBinding(ctx context.Context, recover codexBindingRecovery, row codexSettlement) (bool, error) {
@@ -157,6 +174,12 @@ func (i *Integration) recoverCodexBinding(ctx context.Context, recover codexBind
 	}
 	if applied.ID == "" {
 		return false, errCodexAckPending
+	}
+	if applied.SourceScope != "" && applied.SourceScope != nativeScopeDigest(row.account) {
+		return true, nil
+	}
+	if recover.current != nil && applied.SourceScope == "" {
+		return true, nil
 	}
 	info, err := os.Lstat(row.account)
 	if err != nil || !info.IsDir() || !unredirectedPath(row.account, info) {
@@ -172,6 +195,12 @@ func (i *Integration) recoverCodexBinding(ctx context.Context, recover codexBind
 	bound, ok := i.resolve(ctx, "codex", row.nativeID, row.nativeID, row.orcaID, "chat", []time.Duration{0})
 	if !ok {
 		return false, errors.New("无法确认 Codex 回合的 Orca 绑定")
+	}
+	if recover.current != nil {
+		current, err := recover.current(ctx, row)
+		if !current || err != nil {
+			return false, err
+		}
 	}
 	applied.OrcaID, applied.OrcaTitle, applied.Origin = bound.ID, bound.Title, bound.Origin
 	applied.NativeHandle, applied.Kind, applied.ReadbackOnly = bound.Handle, bound.Kind, true

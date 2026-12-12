@@ -8,14 +8,28 @@ import (
 )
 
 func (i *Integration) ReadProtectionTitles(ctx context.Context, agent, session, handle, id string) (string, *string, error) {
+	return i.ReadScopedProtectionTitles(ctx, agent, session, handle, id, "")
+}
+
+func (i *Integration) ReadScopedProtectionTitles(ctx context.Context, agent, session, handle, id, scope string) (string, *string, error) {
 	if id != "" {
-		return i.readBoundProtection(ctx, agent, session, handle, id)
+		return i.readBoundProtection(ctx, agent, session, handle, id, scope)
+	}
+	if scope != "" {
+		if i.ReadNativeInScope == nil {
+			return "", nil, errProtectionNative
+		}
+		title, err := i.ReadNativeInScope(ctx, agent, session, handle, scope)
+		if err != nil || !validObservedTitle(title) {
+			return "", nil, errProtectionNative
+		}
+		return title, nil, nil
 	}
 	if i.ReadNative == nil {
 		return "", nil, errProtectionNative
 	}
 	native, err := i.ReadNative(ctx, agent, session, handle)
-	if err != nil {
+	if err != nil || !validObservedTitle(native) {
 		return "", nil, errProtectionNative
 	}
 	return native, nil, nil
@@ -24,12 +38,12 @@ func (i *Integration) ReadProtectionTitles(ctx context.Context, agent, session, 
 var errProtectionNative = errors.New("无法读取原生标题，请打开对应会话后重试")
 var errProtectionBinding = errors.New("无法读取对应的 Orca 标题，请确认 Orca 和会话可用后重试")
 
-func (i *Integration) readBoundProtection(ctx context.Context, agent, session, handle, id string) (string, *string, error) {
+func (i *Integration) readBoundProtection(ctx context.Context, agent, session, handle, id, scope string) (string, *string, error) {
 	if agent == "antigravity" && handle != session {
 		return "", nil, errProtectionBinding
 	}
 	binding, verified := i.resolve(ctx, agent, session, handle, id, "", []time.Duration{0})
-	if !verified || binding.ID != id {
+	if !verified || binding.ID != id || !BindingMatchesScope(ctx, agent, session, binding, scope) {
 		return "", nil, errProtectionBinding
 	}
 	account, err := NativeNamingScope(ctx, agent, session, binding)
@@ -44,12 +58,12 @@ func (i *Integration) readBoundProtection(ctx context.Context, agent, session, h
 	} else {
 		return "", nil, errProtectionNative
 	}
-	if err != nil {
+	if err != nil || !validObservedTitle(native) {
 		return "", nil, errProtectionNative
 	}
 	// 原生读取期间，Orca 的会话绑定、账户或标题可能已经变化。
 	refreshed, verified := i.resolve(ctx, agent, session, handle, id, binding.Surface, []time.Duration{0})
-	if !verified || refreshed != binding {
+	if !verified || refreshed != binding || !BindingMatchesScope(ctx, agent, session, refreshed, scope) {
 		return "", nil, errProtectionBinding
 	}
 	current, err := NativeNamingScope(ctx, agent, session, refreshed)

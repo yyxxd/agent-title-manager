@@ -152,3 +152,31 @@ func TestBotTitlePlaceRejectsUnresolvedBotPlaceholder(t *testing.T) {
 		t.Fatalf("未核对的 Bot 占位名必须拒绝: %v", err)
 	}
 }
+
+func TestBotTitlePlaceUsesExactChatEvenWhenPositionLooksDefault(t *testing.T) {
+	folderBotFixture(t, "codex")
+	for _, tc := range []struct {
+		wire, want string
+		unreadable bool
+	}{
+		{`"Only this chat title"`, "Only this chat title", false},
+		{`""`, "", false},
+		{`null`, "", true},
+	} {
+		run := func(_ context.Context, args ...string) ([]byte, error) {
+			if args[1] == "list" {
+				return rosterEnvelope("Bot position"), nil
+			}
+			return []byte(fmt.Sprintf(`{"ok":true,"result":{"chats":[{"id":%q,"title":%s}]}}`, acpChat, tc.wire)), nil
+		}
+		position := "Codex Chat"
+		got, err := botTitlePlace(t.Context(), run, place{ID: acpChat, Agent: "codex", Kind: "chat", HostID: "local", Title: &position})
+		if tc.unreadable {
+			if !errors.Is(err, ErrUnavailable) {
+				t.Errorf("null title returned as readable: %+v, %v", got, err)
+			}
+		} else if err != nil || got.Title == nil || *got.Title != tc.want {
+			t.Errorf("bot title %s: %+v, %v", tc.wire, got, err)
+		}
+	}
+}

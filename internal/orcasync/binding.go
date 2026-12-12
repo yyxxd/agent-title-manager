@@ -18,6 +18,7 @@ type NativeHandleValidator func(context.Context, string, string, string) bool
 type Binding struct {
 	ID, Title, Origin, Handle, Kind string
 	Surface                         string
+	TargetIdentity                  string
 }
 
 func supportsAgent(agent string) bool {
@@ -47,11 +48,11 @@ func mappedPlace(ctx context.Context, run runCLI, agent, id string) (place, erro
 	if at.Kind == "terminal" {
 		return terminalLayout(ctx, run, id, at)
 	}
-	if at.Title == nil {
-		empty := ""
-		at.Title = &empty
+	observed, err := botTitlePlace(ctx, run, at)
+	if err == nil && !readablePlaceTitle(observed) {
+		err = ErrUnavailable
 	}
-	return botTitlePlace(ctx, run, at)
+	return observed, err
 }
 
 func discover(ctx context.Context, run runCLI, validate NativeHandleValidator, agent, session, handle, hint, kind string, delays []time.Duration) (place, bool) {

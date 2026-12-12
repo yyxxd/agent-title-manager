@@ -14,26 +14,21 @@ func botTitlePlace(ctx context.Context, run runCLI, at place) (place, error) {
 	if at.Kind != "chat" || !nativeID.MatchString(id) {
 		return at, nil
 	}
-	if at.Title != nil && *at.Title == defaultTitles[at.Agent] {
-		return at, nil
-	}
 	// The orchestration ledger intentionally does not contain every handoff or
 	// newly-created Bot chat. The local Bot roster is the authoritative fallback.
 	isFolder, inLedger := folderBotState(ctx, id, at.Agent)
 	if !isFolder {
 		return at, nil
 	}
-	chats, _ := localBotChatsForWorkspace(ctx, run, func(candidate string) bool { return candidate == id }, at.Workspace)
+	chats, complete := localBotChats(ctx, run, func(candidate string) bool { return candidate == id })
 	if match, found := chats[id]; found {
 		// 名册里找到会话即已确定归属；其它 Bot 读取失败不影响这条记录。
-		if match.name == "" {
+		if match.name == "" || match.title == nil || !validObservedTitle(*match.title) {
 			return place{}, errors.Join(ErrUnavailable, errors.New("无法核对 Bot 话题标题"))
 		}
 		at.Title = match.title
-		if at.Title == nil {
-			empty := ""
-			at.Title = &empty
-		}
+		at.Bot = true
+		at.BotOwner = match.owner
 		return at, nil
 	}
 	// 编排账本记录为 Bot 会话，或 Orca 仍在显示 Bot 工作区名时，必须经名册核对，
@@ -42,6 +37,7 @@ func botTitlePlace(ctx context.Context, run runCLI, at place) (place, error) {
 	if inLedger || placeholder {
 		return place{}, errors.Join(ErrUnavailable, errors.New("无法核对 Bot 话题标题"))
 	}
+	at.TitleUnverified = !complete
 	return at, nil
 }
 
@@ -54,17 +50,15 @@ func folderBotState(ctx context.Context, id, agent string) (isFolder, inLedger b
 		return false, false
 	}
 	defer records.Close()
-	if !folderSessionWithDB(ctx, records, id, agent) {
-		return false, false
-	}
+	isFolder = folderSessionWithDB(ctx, records, id, agent)
 	bots, err := openOrcaDatabase(filepath.Join(filepath.Dir(domain), "orchestration.db"))
 	if err != nil {
-		return true, false
+		return isFolder, false
 	}
 	defer bots.Close()
 	var owned bool
 	err = bots.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bot_conversation_acts_for WHERE session_id=? OR session_id=?)`, id, idPrefix+id).Scan(&owned)
-	return true, err == nil && owned
+	return isFolder || owned, err == nil && owned
 }
 
 func folderSessionWithDB(ctx context.Context, records *sql.DB, id, agent string) bool {

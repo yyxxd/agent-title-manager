@@ -59,8 +59,17 @@ test("Antigravity Stop submits, claims, writes, and acks", async t => {
   process.env.ANTIGRAVITY_DATA_DIR = f.root;
   t.after(() => delete process.env.ANTIGRAVITY_DATA_DIR);
   const calls = [];
-  const candidate = { id: "candidate-1", title: "新标题", baseTitle: "", revision: snapshot(f.identified).revision };
-  const rpc = async (method) => { calls.push(method); if (method === "title.claim") return { candidate, status: "ready" }; if (method === "title.ack") return { accepted: true, syncStatus: "unbound" }; return {}; };
+  const candidate = { id: "candidate-1", title: "新标题", baseTitle: "", revision: snapshot(f.identified).revision, writeToken: "fixture-token" };
+  const rpc = async (method, params) => {
+    calls.push(method);
+    if (method === "title.claim") {
+      assert.equal(params.nativeWriteProtocol, 1);
+      if (params.writeToken === candidate.writeToken) return { status: "authorized" };
+      return { candidate, status: "ready" };
+    }
+    if (method === "title.ack") return { accepted: true, syncStatus: "unbound" };
+    return {};
+  };
   const out = await handleAntigravity("stop", { ...f.input, conversationId: f.id, transcriptPath: f.path, hookEventName: "Stop" }, rpc, () => {}, async () => ({}));
   assert.deepEqual(out, { decision: "" });
   assert.equal(readTitle(f.root, f.id), "新标题");

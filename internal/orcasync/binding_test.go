@@ -16,6 +16,7 @@ func TestBindingUsesFinalDiagnosticAddress(t *testing.T) {
 		approved                       bool
 	}{
 		{"valid", "agent_provider_id", "real_chat.", "codex", "local", true},
+		{"missing title", "agent_provider_id", "real_chat.", "codex", "local", false},
 		{"earlier address does not count", "agent_provider_id", "other_chat.", "codex", "local", false},
 		{"invalid diagnostic", "not_found", "real_chat.", "codex", "local", false},
 		{"trailing ambiguous message", "agent_provider_id", "real_chat. Extra text", "codex", "local", false},
@@ -30,7 +31,11 @@ func TestBindingUsesFinalDiagnosticAddress(t *testing.T) {
 					}})
 					return wire, errors.New("CLI diagnostic")
 				}
-				at := place{ID: "real_chat", Kind: "chat", HostID: c.host, Agent: c.agent}
+				empty := ""
+				at := place{ID: "real_chat", Kind: "chat", HostID: c.host, Agent: c.agent, Title: &empty}
+				if c.name == "missing title" {
+					at.Title = nil
+				}
 				return json.Marshal(map[string]any{"ok": true, "result": map[string]any{
 					"orcaSessionId": at.ID, "kind": "chat", "places": []place{at},
 				}})

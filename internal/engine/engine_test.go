@@ -23,6 +23,19 @@ func call[T any](t *testing.T, e *Engine, method string, p any) T {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if method == "title.claim" {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(params, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, supplied := fields["nativeWriteProtocol"]; !supplied {
+			fields["nativeWriteProtocol"], _ = json.Marshal(nativeWriteProtocol)
+		}
+		params, err = json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	v, err := e.Handle(context.Background(), method, params)
 	if err != nil {
 		t.Fatalf("%s: %v", method, err)

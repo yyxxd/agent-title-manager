@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -38,7 +39,11 @@ func (i *Integration) RunACPObserver(ctx context.Context, dir string, node NodeC
 	}
 	ctx, cancel := i.operation(ctx, "antigravity")
 	defer cancel()
-	cmd, err := node(ctx, "--input-type=module", "-e", acpRPC+"\n"+acpObserver, dir)
+	cursor, err := openSettlementCursor(i.ObserverProfile, "acp", db, time.Now())
+	if err != nil {
+		return err
+	}
+	cmd, err := node(ctx, "--input-type=module", "-e", acpRPC+"\n"+acpObserver, dir, strconv.FormatInt(cursor.start, 10), cursor.after)
 	if err != nil {
 		return err
 	}
@@ -60,7 +65,7 @@ func (i *Integration) RunACPObserver(ctx context.Context, dir string, node NodeC
 	send := json.NewEncoder(stdin)
 	var loopErr error
 	for scanner.Scan() {
-		if loopErr = i.acpRequest(ctx, scanner.Bytes(), send, engine); loopErr != nil {
+		if loopErr = i.acpRequest(ctx, scanner.Bytes(), send, engine, &cursor); loopErr != nil {
 			cancel()
 			break
 		}
@@ -68,7 +73,7 @@ func (i *Integration) RunACPObserver(ctx context.Context, dir string, node NodeC
 	return errors.Join(loopErr, scanner.Err(), cmd.Wait())
 }
 
-func (i *Integration) acpRequest(ctx context.Context, wire []byte, send *json.Encoder, engine Handler) error {
+func (i *Integration) acpRequest(ctx context.Context, wire []byte, send *json.Encoder, engine Handler, cursor *settlementCursor) error {
 	var msg struct {
 		ID     int                        `json:"id"`
 		OrcaID string                     `json:"orcaSessionId"`
@@ -80,7 +85,22 @@ func (i *Integration) acpRequest(ctx context.Context, wire []byte, send *json.En
 	}
 	var result any
 	var err error
-	if msg.Method == "settlements.list" {
+	if msg.Method == "settlements.page" {
+		var q settlementQuery
+		wire, marshalErr := json.Marshal(msg.Params)
+		if marshalErr != nil || json.Unmarshal(wire, &q) != nil || q.Since < 0 || q.Limit < 1 || q.Limit > 4 ||
+			len(q.After) > 256 || q.Only != "" && !nativeID.MatchString(q.Only) {
+			return errors.New("invalid settlement page")
+		}
+		q.Since = max(q.Since, cursor.start)
+		page, readErr := i.readACPSettlementPage(ctx, q)
+		if readErr == nil && q.Only == "" {
+			if saveErr := cursor.advance(page.Next); saveErr != nil {
+				log.Print("Orca ACP settlement checkpoint could not be saved")
+			}
+		}
+		result, err = page, readErr
+	} else if msg.Method == "settlements.list" {
 		var since int64
 		if json.Unmarshal(msg.Params["since"], &since) != nil {
 			return errors.New("Orca Chat 观察器时间范围无效")
@@ -96,49 +116,6 @@ func (i *Integration) acpRequest(ctx context.Context, wire []byte, send *json.En
 		reply["error"] = err.Error()
 	}
 	return send.Encode(reply)
-}
-
-func (i *Integration) handleACP(ctx context.Context, id, method string, fields map[string]json.RawMessage, engine Handler) (any, error) {
-	var agent, session string
-	if json.Unmarshal(fields["agent"], &agent) != nil || agent != "antigravity" ||
-		json.Unmarshal(fields["sessionId"], &session) != nil || !nativeID.MatchString(session) || !i.Active(ctx, agent) {
-		return nil, ErrSkipped
-	}
-	ctx, cancel := context.WithTimeout(ctx, acpBindingTimeout)
-	defer cancel()
-	switch method {
-	case "event.submit":
-		bound, ok := i.resolve(ctx, agent, session, session, id, "chat", []time.Duration{0})
-		if !ok {
-			if ctx.Err() != nil {
-				log.Print("ACP 绑定解析失败: orca_binding_timeout")
-			} else {
-				log.Print("ACP 绑定解析失败: orca_binding_unavailable")
-			}
-			return map[string]bool{"accepted": false}, nil
-		}
-		if bound.Origin == titleManual {
-			if i.MatchManaged == nil {
-				return map[string]bool{"accepted": false}, nil
-			}
-			managed, matchErr := i.MatchManaged(ctx, agent, session, "orca", bound.Title)
-			if matchErr != nil || !managed {
-				return map[string]bool{"accepted": false}, nil
-			}
-			bound.Origin = titleAuto
-		}
-		for key, value := range map[string]string{"orcaSessionId": bound.ID, "orcaNativeHandle": bound.Handle, "orcaTitle": bound.Title, "orcaTitleOrigin": bound.Origin} {
-			fields[key], _ = json.Marshal(value)
-		}
-	case "title.claim", "title.ack":
-	default:
-		return nil, errors.New("Orca Chat 观察器方法无效")
-	}
-	params, err := json.Marshal(fields)
-	if err != nil {
-		return nil, err
-	}
-	return engine(ctx, method, params)
 }
 
 func acpRoot(ctx context.Context, id, session string) (string, error) {
@@ -193,8 +170,25 @@ type settlement struct {
 	At     int64  `json:"at"`
 }
 
+type settlementQuery struct {
+	Since int64
+	After string
+	Only  string
+	Limit int
+}
+
+type settlementPage struct {
+	Rows []settlement `json:"rows"`
+	Next string       `json:"next"`
+}
+
 func (i *Integration) readACPSettlements(ctx context.Context, since int64) ([]settlement, error) {
-	result := []settlement{}
+	page, err := i.readACPSettlementPage(ctx, settlementQuery{Since: max(since, time.Now().Add(-5*time.Minute).UnixMilli()), Limit: 64})
+	return page.Rows, err
+}
+
+func (i *Integration) readACPSettlementPage(ctx context.Context, q settlementQuery) (settlementPage, error) {
+	result := settlementPage{Rows: []settlement{}}
 	if !i.Active(ctx, "antigravity") {
 		return result, ErrSkipped
 	}
@@ -204,7 +198,7 @@ func (i *Integration) readACPSettlements(ctx context.Context, since int64) ([]se
 		return result, nil
 	}
 	if err != nil {
-		return nil, err
+		return result, err
 	}
 	defer db.Close()
 	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
@@ -214,7 +208,8 @@ func (i *Integration) readACPSettlements(ctx context.Context, since int64) ([]se
 		       json_extract(record_json, '$.lastTurn.at'), json_extract(record_json, '$.accountHome.path'),
 		       coalesce(json_extract(record_json, '$.conversationName'), ''), coalesce(json_extract(record_json, '$.conversationNameSource'), '')
 		FROM agent_session_records
-		WHERE json_extract(record_json, '$.schemaVersion') = 2
+		WHERE CASE WHEN json_valid(record_json) THEN (
+		  json_extract(record_json, '$.schemaVersion') = 2
 		  AND json_extract(record_json, '$.sessionId') = session_id
 		  AND json_extract(record_json, '$.provider') = 'antigravity'
 		  AND json_extract(record_json, '$.location.executionHostId') = 'local'
@@ -224,18 +219,25 @@ func (i *Integration) readACPSettlements(ctx context.Context, since int64) ([]se
 		  AND json_extract(record_json, '$.lastTurn.state') = 'settled'
 		  AND json_extract(record_json, '$.lastTurn.outcome') = 'success'
 		  AND json_type(record_json, '$.lastTurn.at') = 'integer'
-		  AND json_extract(record_json, '$.lastTurn.at') BETWEEN ? AND ?
-		ORDER BY json_extract(record_json, '$.lastTurn.at') DESC LIMIT 64`,
-		max(since, time.Now().Add(-5*time.Minute).UnixMilli()), time.Now().UnixMilli())
+		  AND json_extract(record_json, '$.lastTurn.at') > ?
+		) ELSE 0 END
+		  AND session_id COLLATE BINARY > ? AND (? = '' OR session_id = ?)
+		  AND length(session_id)=36 AND session_id NOT GLOB '*[^a-fA-F0-9-]*'
+		ORDER BY session_id COLLATE BINARY LIMIT ?`, q.Since, q.After, q.Only, q.Only, q.Limit)
 	if err != nil {
-		return nil, err
+		return result, err
 	}
 	defer rows.Close()
+	count := 0
 	for rows.Next() {
 		var item settlement
 		var native, account, name, source sql.NullString
 		if err := rows.Scan(&item.Orca, &native, &item.At, &account, &name, &source); err != nil {
-			return nil, err
+			return result, err
+		}
+		count++
+		if count == q.Limit {
+			result.Next = item.Orca
 		}
 		if !nativeID.MatchString(item.Orca) || !nativeID.MatchString(native.String) {
 			continue
@@ -252,7 +254,7 @@ func (i *Integration) readACPSettlements(ctx context.Context, since int64) ([]se
 		root, err := acpAccountRoot(path, account.String)
 		if err == nil {
 			item.Native, item.Root = native.String, root
-			result = append(result, item)
+			result.Rows = append(result.Rows, item)
 		}
 	}
 	return result, rows.Err()

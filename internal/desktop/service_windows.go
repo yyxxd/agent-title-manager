@@ -18,29 +18,31 @@ import (
 )
 
 type Backend struct {
-	Engine               ipc.Handler
-	Plugins              ipc.Handler
-	ObserveCodexHook     func(context.Context, json.RawMessage) (any, error)
-	AutoUpdateBuiltins   func(context.Context) (any, error)
-	Enabled              func(context.Context, string) (bool, error)
-	OrcaEnabled          func(context.Context, string) bool
-	ResolveTitleOrigin   func(context.Context, string, string, string, string) (orcasync.Binding, bool)
-	RetryBinding         func(context.Context, string, string, string, string) (orcasync.Binding, bool)
-	NativeTitleMatches   func(context.Context, string, string, string, string) (bool, error)
-	ReadProtectionTitles func(context.Context, string, string, string, string) (string, *string, error)
-	RecordNames          engine.RecordNameReader
-	RecordNameCache      *orcasync.RecordNameCache
-	OnChange             func(func(engine.ChangeEvent)) func()
-	AttachBinding        func(context.Context, engine.ConfirmedBinding) error
-	UnboundRetryTarget   func(context.Context, string) (engine.UnboundRetryTarget, error)
-	RetryUnbound         func(context.Context, engine.ConfirmedBinding) (string, error)
-	Observe              func(context.Context)
-	Close                func() error
-	InboxEnqueue         func(context.Context, string, string, string, any) (engine.InboxEntry, bool, error)
-	InboxRecover         func(context.Context) error
-	InboxClaimDue        func(context.Context, int) ([]engine.InboxEntry, error)
-	InboxUpdate          func(context.Context, string, string, string, bool) error
-	InboxRetry           func(context.Context, string, string, string, string, string) (string, error)
+	Engine                     ipc.Handler
+	Plugins                    ipc.Handler
+	ObserveCodexHook           func(context.Context, json.RawMessage) (any, error)
+	AutoUpdateBuiltins         func(context.Context) (any, error)
+	Enabled                    func(context.Context, string) (bool, error)
+	OrcaEnabled                func(context.Context, string) bool
+	ResolveTitleOrigin         func(context.Context, string, string, string, string) (orcasync.Binding, bool)
+	RetryBinding               func(context.Context, string, string, string, string) (orcasync.Binding, bool)
+	NativeTitleMatches         func(context.Context, string, string, string, string) (bool, error)
+	ReadProtectionTitles       func(context.Context, string, string, string, string) (string, *string, error)
+	ReadScopedProtectionTitles func(context.Context, string, string, string, string, string) (string, *string, error)
+	RecordNames                engine.RecordNameReader
+	RecordNameCache            *orcasync.RecordNameCache
+	OnChange                   func(func(engine.ChangeEvent)) func()
+	AttachBinding              func(context.Context, engine.ConfirmedBinding) error
+	UnboundRetryTarget         func(context.Context, string) (engine.UnboundRetryTarget, error)
+	RetryUnbound               func(context.Context, engine.ConfirmedBinding) (string, error)
+	Observe                    func(context.Context)
+	Close                      func() error
+	InboxEnqueue               func(context.Context, string, string, string, any) (engine.InboxEntry, bool, error)
+	InboxRecover               func(context.Context) error
+	InboxClaimDue              func(context.Context, int) ([]engine.InboxEntry, error)
+	InboxPending               func(context.Context, string, string, string) (bool, error)
+	InboxUpdate                func(context.Context, string, string, string, bool) error
+	InboxRetry                 func(context.Context, string, string, string, string, string) (string, error)
 }
 
 type Service struct {

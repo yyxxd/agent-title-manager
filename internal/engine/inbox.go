@@ -40,6 +40,23 @@ func InboxKey(agent, session, revision string, nativeOnly bool) string {
 	return hex.EncodeToString(d[:])
 }
 
+func observationInboxKey(agent, session, revision string, nativeOnly bool, observation *eventObservation, epoch *int64) string {
+	key := InboxKey(agent, session, revision, nativeOnly)
+	if observation == nil || nativeOnly || epoch == nil {
+		return key
+	}
+	return InboxKey(agent, session, fmt.Sprintf("%s\x00%s\x00%s\x00%d", key, observation.Version, observation.Scope, *epoch), false)
+}
+
+func SubmissionInboxKey(agent, session, revision string, nativeOnly bool, fields map[string]json.RawMessage) string {
+	var observation *eventObservation
+	var epoch *int64
+	if json.Unmarshal(fields["observation"], &observation) != nil || json.Unmarshal(fields["protectionEpoch"], &epoch) != nil {
+		return InboxKey(agent, session, revision, nativeOnly)
+	}
+	return observationInboxKey(agent, session, revision, nativeOnly, observation, epoch)
+}
+
 func (e *Engine) EnqueueInbox(ctx context.Context, key, agent, session string, payload any) (InboxEntry, bool, error) {
 	if key == "" || !validKey(agent, session) {
 		return InboxEntry{}, false, errors.New("inbox 参数无效")
@@ -52,8 +69,19 @@ func (e *Engine) EnqueueInbox(ctx context.Context, key, agent, session string, p
 	duplicate := false
 	entry, err := transact(ctx, e.db, func(tx *sql.Tx) (InboxEntry, error) {
 		var existing InboxEntry
-		err := tx.QueryRowContext(ctx, `SELECT id,idempotency_key,agent,session_id,payload_json,status,attempts,max_attempts,next_retry_at,error_code,observed_title,observed_origin,observed_version,created_at,updated_at FROM event_inbox WHERE idempotency_key=?`, key).
-			Scan(&existing.ID, &existing.IdempotencyKey, &existing.Agent, &existing.SessionID, &existing.PayloadJSON, &existing.Status, &existing.Attempts, &existing.MaxAttempts, &existing.NextRetryAt, &existing.ErrorCode, &existing.ObservedTitle, &existing.ObservedOrigin, &existing.ObservedVersion, &existing.CreatedAt, &existing.UpdatedAt)
+		var historical bool
+		read := func() error {
+			return tx.QueryRowContext(ctx, `SELECT id,idempotency_key,agent,session_id,payload_json,status,attempts,max_attempts,next_retry_at,error_code,observed_title,observed_origin,observed_version,created_at,updated_at,
+				id<=(SELECT last_inbox_id FROM ingress_cutover WHERE id=1) FROM event_inbox WHERE idempotency_key=?`, key).
+				Scan(&existing.ID, &existing.IdempotencyKey, &existing.Agent, &existing.SessionID, &existing.PayloadJSON, &existing.Status, &existing.Attempts, &existing.MaxAttempts, &existing.NextRetryAt, &existing.ErrorCode, &existing.ObservedTitle, &existing.ObservedOrigin, &existing.ObservedVersion, &existing.CreatedAt, &existing.UpdatedAt, &historical)
+		}
+		err := read()
+		if err == nil && historical && existing.Status != InboxApplied && existing.Status != InboxSkippedProtected {
+			// A live observation of the same revision must not inherit a
+			// historical retry deadline or overwrite its evidence.
+			key = "live:" + key
+			err = read()
+		}
 		if err == nil {
 			duplicate = true
 			return existing, nil
@@ -81,8 +109,12 @@ func (e *Engine) UpdateInbox(ctx context.Context, key, status, errorCode string,
 		_, err := e.MarkInboxRetry(ctx, key, errorCode, "", "", "")
 		return err
 	}
-	now := e.now().UnixMilli()
-	_, err := e.db.ExecContext(ctx, `UPDATE event_inbox SET status=?,next_retry_at=NULL,error_code=?,updated_at=? WHERE idempotency_key=?`, status, errorCode, now, key)
+	return updateInbox(ctx, e.db, key, status, errorCode, e.now().UnixMilli())
+}
+
+func updateInbox(ctx context.Context, q queryer, key, status, errorCode string, now int64) error {
+	_, err := q.ExecContext(ctx, `UPDATE event_inbox SET status=?,next_retry_at=NULL,error_code=?,updated_at=?
+		WHERE idempotency_key=? AND status IN ('received','queued','processing')`, status, errorCode, now, key)
 	return err
 }
 
@@ -94,12 +126,16 @@ func (e *Engine) MarkInboxRetry(ctx context.Context, key, errorCode, title, orig
 	var status string
 	err := transactVoid(ctx, e.db, func(tx *sql.Tx) error {
 		var attempts, max int
-		if err := tx.QueryRowContext(ctx, `SELECT attempts,max_attempts FROM event_inbox WHERE idempotency_key=?`, key).Scan(&attempts, &max); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT attempts,max_attempts,status FROM event_inbox WHERE idempotency_key=?`, key).Scan(&attempts, &max, &status); err != nil {
 			return err
+		}
+		if status != InboxReceived && status != InboxQueued && status != InboxProcessing && status != InboxRetryableFailed {
+			return nil
 		}
 		attempts++
 		status = InboxRetryableFailed
-		var next any = now + int64(time.Second)*int64(1<<min(attempts-1, 8))
+		delay := time.Second * time.Duration(1<<min(attempts-1, 8))
+		var next any = now + delay.Milliseconds()
 		if attempts >= max {
 			status, next = InboxTerminalFailed, nil
 		}
@@ -110,8 +146,19 @@ func (e *Engine) MarkInboxRetry(ctx context.Context, key, errorCode, title, orig
 }
 
 func (e *Engine) RecoverProcessingInbox(ctx context.Context) error {
-	_, err := e.db.ExecContext(ctx, `UPDATE event_inbox SET status='queued',updated_at=? WHERE status IN ('processing','received')`, e.now().UnixMilli())
+	_, err := e.db.ExecContext(ctx, `UPDATE event_inbox SET status='queued',updated_at=?
+		WHERE id>(SELECT last_inbox_id FROM ingress_cutover WHERE id=1) AND status IN ('processing','received')`, e.now().UnixMilli())
 	return err
+}
+
+func (e *Engine) InboxPending(ctx context.Context, agent, session, revision string) (bool, error) {
+	var pending bool
+	err := e.reader().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM event_inbox
+		WHERE agent=? AND session_id=? AND id>(SELECT last_inbox_id FROM ingress_cutover WHERE id=1)
+		AND status IN ('received','queued','processing','retryable_failed')
+		AND (?='' OR CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.revision') END=?))`,
+		agent, session, revision, revision).Scan(&pending)
+	return pending, err
 }
 
 func (e *Engine) ClaimDueInbox(ctx context.Context, limit int) ([]InboxEntry, error) {
@@ -120,7 +167,14 @@ func (e *Engine) ClaimDueInbox(ctx context.Context, limit int) ([]InboxEntry, er
 	}
 	now := e.now().UnixMilli()
 	return transact(ctx, e.db, func(tx *sql.Tx) ([]InboxEntry, error) {
-		rows, err := tx.QueryContext(ctx, `SELECT id,idempotency_key,agent,session_id,payload_json,status,attempts,max_attempts,next_retry_at,error_code,observed_title,observed_origin,observed_version,created_at,updated_at FROM event_inbox WHERE status IN ('received','queued','retryable_failed') AND (next_retry_at IS NULL OR next_retry_at<=?) ORDER BY created_at LIMIT ?`, now, limit)
+		_, err := tx.ExecContext(ctx, `UPDATE event_inbox SET status='terminal_failed',
+			error_code=CASE WHEN error_code='' THEN 'historical_snapshot_unverified' ELSE 'historical_snapshot_unverified:'||error_code END
+			WHERE id<=(SELECT last_inbox_id FROM ingress_cutover WHERE id=1)
+			AND status IN ('received','queued','processing','retryable_failed') AND (next_retry_at IS NULL OR next_retry_at<=?)`, now)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT id,idempotency_key,agent,session_id,payload_json,status,attempts,max_attempts,next_retry_at,error_code,observed_title,observed_origin,observed_version,created_at,updated_at FROM event_inbox WHERE status IN ('received','queued','retryable_failed') AND (next_retry_at IS NULL OR next_retry_at<=?) ORDER BY created_at,id LIMIT ?`, now, limit)
 		if err != nil {
 			return nil, err
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -12,27 +13,33 @@ import (
 )
 
 type submission struct {
-	Agent               string  `json:"agent"`
-	SessionID           string  `json:"sessionId"`
-	Revision            string  `json:"revision"`
-	CurrentTitle        string  `json:"currentTitle"`
-	TitleOrigin         string  `json:"titleOrigin"`
-	Project             string  `json:"project"`
-	OriginalGoal        string  `json:"originalGoal"`
-	ConfirmationOnly    bool    `json:"confirmationOnly"`
-	SubstantiveActivity bool    `json:"substantiveActivity"`
-	OrcaID              string  `json:"orcaSessionId"`
-	OrcaNativeHandle    string  `json:"orcaNativeHandle"`
-	OrcaTitle           *string `json:"orcaTitle"`
-	OrcaOrigin          string  `json:"orcaTitleOrigin"`
-	NativeOnly          bool    `json:"nativeTitleOnly"`
-	Turns               []turn  `json:"turns"`
-	ProtectionEpoch     *int64  `json:"protectionEpoch"`
-	SessionKind         string  `json:"sessionKind"`
-	TurnCount           int     `json:"turnCount"`
-	TurnID              *int    `json:"turnId"`
-	Surface             string  `json:"surface"`
-	ReviewOnly          bool    `json:"reviewOnly"`
+	Agent                string            `json:"agent"`
+	SessionID            string            `json:"sessionId"`
+	Revision             string            `json:"revision"`
+	CurrentTitle         string            `json:"currentTitle"`
+	TitleOrigin          string            `json:"titleOrigin"`
+	Project              string            `json:"project"`
+	OriginalGoal         string            `json:"originalGoal"`
+	ConfirmationOnly     bool              `json:"confirmationOnly"`
+	SubstantiveActivity  bool              `json:"substantiveActivity"`
+	OrcaID               string            `json:"orcaSessionId"`
+	OrcaNativeHandle     string            `json:"orcaNativeHandle"`
+	OrcaTitle            *string           `json:"orcaTitle"`
+	OrcaOrigin           string            `json:"orcaTitleOrigin"`
+	NativeOnly           bool              `json:"nativeTitleOnly"`
+	Turns                []turn            `json:"turns"`
+	ProtectionEpoch      *int64            `json:"protectionEpoch"`
+	Observation          *eventObservation `json:"observation,omitempty"`
+	IngressKey           string            `json:"ingressKey,omitempty"`
+	SourceScope          string            `json:"sourceScope,omitempty"`
+	SessionKind          string            `json:"sessionKind"`
+	TurnCount            int               `json:"turnCount"`
+	TurnID               json.RawMessage   `json:"turnId"`
+	Surface              string            `json:"surface"`
+	ReviewOnly           bool              `json:"reviewOnly"`
+	returning            bool
+	sourceChanged        bool
+	orcaManual, reassess bool
 }
 
 type turn struct {
@@ -47,12 +54,26 @@ type session struct {
 	priorTitle                              string
 	orcaUnlockedBase                        *string
 	protectionEpoch                         int64
+	queuePosition                           int64
 	manualChanged                           bool
 	manual                                  bool
-	supersedes, preserveInitial             bool
+	supersedes, abortNaming                 bool
 }
 
 var validAgent = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
+var validTurnUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func validTurnID(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	var legacy int
+	if json.Unmarshal(raw, &legacy) == nil {
+		return true // 保留历史整数及显式 null。
+	}
+	var uuid string
+	return json.Unmarshal(raw, &uuid) == nil && validTurnUUID.MatchString(uuid)
+}
 
 func validString(value string, max int) bool {
 	return len(value) <= max && !strings.ContainsFunc(value, unicode.IsControl)
@@ -77,7 +98,7 @@ func (p submission) validate() error {
 		(p.OrcaOrigin != "" && p.OrcaTitle == nil) || (p.OrcaNativeHandle != "" && p.OrcaID == "") {
 		return errors.New("标题来源或 Orca 绑定无效")
 	}
-	if p.TurnCount < 0 || !validString(p.Surface, 128) ||
+	if p.TurnCount < 0 || !validTurnID(p.TurnID) || !validString(p.Surface, 128) ||
 		(p.ProtectionEpoch != nil && *p.ProtectionEpoch < 0) ||
 		(p.SessionKind != "" && p.SessionKind != "project" && p.SessionKind != "bot") ||
 		p.ReviewOnly {
@@ -85,6 +106,10 @@ func (p submission) validate() error {
 	}
 	if p.NativeOnly && (strings.TrimSpace(p.CurrentTitle) == "" || len(p.Turns) > 0 || p.OrcaID == "" || p.OrcaTitle == nil) {
 		return errors.New("仅同步模式需要宿主已确认的会话标题及完整 Orca 绑定")
+	}
+	if !validString(p.SourceScope, 128) || p.Observation != nil && (p.NativeOnly || p.ProtectionEpoch == nil || p.Observation.Scope == "" ||
+		!validString(p.Observation.Scope, 128) || !validString(p.Observation.Version, 128)) {
+		return errors.New("invalid event observation")
 	}
 	if len(p.Turns) > 24 {
 		return errors.New("最近对话最多 24 条")
@@ -112,9 +137,14 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 	// Persist the external event before any downstream work. This makes the
 	// accepted response recoverable across process restarts and gives callers a
 	// stable idempotency boundary.
-	key := InboxKey(p.Agent, p.SessionID, p.Revision, p.NativeOnly)
-	if _, _, err := e.EnqueueInbox(ctx, key, p.Agent, p.SessionID, p); err != nil {
-		return accepted{}, err
+	key := p.IngressKey
+	if key == "" {
+		var err error
+		entry, _, err := e.EnqueueInbox(ctx, observationInboxKey(p.Agent, p.SessionID, p.Revision, p.NativeOnly, p.Observation, p.ProtectionEpoch), p.Agent, p.SessionID, p)
+		if err != nil {
+			return accepted{}, err
+		}
+		key = entry.IdempotencyKey
 	}
 	payload, err := makePrompt(p)
 	if err != nil {
@@ -124,13 +154,58 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 	defer e.activeMu.Unlock()
 	var observed session
 	result, err := transact(ctx, e.db, func(tx *sql.Tx) (accepted, error) {
-		state, err := e.titleEligibility(ctx, tx, sessionRequest{Agent: p.Agent, SessionID: p.SessionID})
+		finish := func(result accepted, status, code string) (accepted, error) {
+			return result, updateInbox(ctx, tx, key, status, code, e.now().UnixMilli())
+		}
+		var inboxStatus, inboxError string
+		if err := tx.QueryRowContext(ctx, `SELECT status,error_code FROM event_inbox WHERE idempotency_key=? AND agent=? AND session_id=?`,
+			key, p.Agent, p.SessionID).Scan(&inboxStatus, &inboxError); err != nil {
+			return accepted{}, err
+		}
+		if inboxStatus == InboxTerminalFailed || inboxStatus == InboxRetryableFailed {
+			return accepted{Status: inboxError}, nil
+		}
+		if inboxStatus == InboxSkippedProtected && inboxError != "" {
+			return accepted{Accepted: true, Status: InboxSkippedProtected}, nil
+		}
+		state, err := e.titleEligibility(ctx, tx, sessionRequest{Agent: p.Agent, SessionID: p.SessionID, Revision: p.Revision})
 		if err != nil {
 			return accepted{}, err
 		}
 		if (state.Locked && (!p.NativeOnly || p.TitleOrigin != "manual" || p.CurrentTitle == state.title)) ||
 			(p.ProtectionEpoch != nil && *p.ProtectionEpoch != state.Epoch) {
-			return accepted{Accepted: true}, nil
+			return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, "")
+		}
+		current, err := observationState(ctx, tx, p.Agent, p.SessionID)
+		if err != nil {
+			return accepted{}, err
+		}
+		scope := p.SourceScope
+		if !p.NativeOnly {
+			scope = ""
+			if p.Observation != nil {
+				scope = p.Observation.Scope
+			}
+		}
+		if current.Scope != "" && scope != current.Scope {
+			return finish(accepted{Status: "observation_scope_unverified"}, InboxTerminalFailed, "observation_scope_unverified")
+		}
+		p.sourceChanged = p.Observation != nil && current.Scope == ""
+		before, err := loadSession(ctx, tx, p.Agent, p.SessionID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return accepted{}, err
+		}
+		p.orcaManual, err = verifiedOrcaManual(ctx, tx, p, before)
+		if err != nil {
+			return accepted{}, err
+		}
+		if p.Observation != nil && p.Observation.Version != current.Version {
+			newProtectionEvidence := p.orcaManual || p.TitleOrigin == "manual" && p.CurrentTitle != before.title ||
+				p.TitleOrigin == "auto" && before.protection() == decisionProtected
+			if state.Seen && state.revision == p.Revision && !newProtectionEvidence {
+				return finish(accepted{Accepted: true, Status: "duplicate"}, InboxApplied, "")
+			}
+			return finish(accepted{Status: "stale_observation"}, InboxTerminalFailed, "stale_observation")
 		}
 		var exists bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events
@@ -139,11 +214,49 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 			return accepted{}, err
 		}
 		if exists {
+			p.reassess, err = reconsiderCurrentTitle(ctx, tx, p)
+			if err != nil {
+				return accepted{}, err
+			}
+			if p.reassess {
+				if err := archiveEvaluation(ctx, tx, p); err != nil {
+					return accepted{}, err
+				}
+				exists = false
+			}
+		}
+		if exists {
+			// A current native branch can return to an old revision. Invalidate
+			// other work, but do not attach a binding or replay its old result.
+			if p.Observation != nil {
+				prior, err := loadSession(ctx, tx, p.Agent, p.SessionID)
+				if err != nil {
+					return accepted{}, err
+				}
+				if prior.revision != p.Revision || p.sourceChanged || p.OrcaID != "" && p.OrcaID != prior.orcaID {
+					p.returning = prior.revision != p.Revision
+					observed, err = observeSubmission(ctx, tx, p, e.now().UnixMilli())
+					if err != nil {
+						return accepted{}, err
+					}
+					if err = advanceObservation(ctx, tx, p.Agent, p.SessionID, scope); err != nil {
+						return accepted{}, err
+					}
+					return finish(accepted{Accepted: true, Status: "duplicate"}, InboxApplied, "")
+				}
+			}
 			attached, err := e.attachDuplicateBinding(ctx, tx, p)
 			if err != nil {
 				return accepted{}, err
 			}
-			return accepted{Accepted: true, SyncStatus: attached}, nil
+			if p.Observation != nil {
+				// A verified duplicate consumed this observation. A future
+				// title read of the same turn must be able to get a new receipt.
+				if err := advanceObservation(ctx, tx, p.Agent, p.SessionID, scope); err != nil {
+					return accepted{}, err
+				}
+			}
+			return finish(accepted{Accepted: true, SyncStatus: attached}, InboxApplied, "")
 		}
 		observed, err = observeSubmission(ctx, tx, p, e.now().UnixMilli())
 		if err != nil {
@@ -151,6 +264,16 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 		}
 		if err := e.insertSubmission(ctx, tx, p, observed, payload); err != nil {
 			return accepted{}, err
+		}
+		if !p.NativeOnly && (payload != nil || observed.protectionReason == decisionManual) {
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET recheck_revision='' WHERE agent=? AND session_id=? AND recheck_revision<>''`, p.Agent, p.SessionID); err != nil {
+				return accepted{}, err
+			}
+		}
+		if !p.NativeOnly || observed.supersedes {
+			if err := advanceObservation(ctx, tx, p.Agent, p.SessionID, scope); err != nil {
+				return accepted{}, err
+			}
 		}
 		if !p.NativeOnly && !observed.manual && p.OrcaID != "" && p.OrcaTitle != nil && validOrigin(p.OrcaOrigin) && p.OrcaNativeHandle != "" && observed.title != "" && observed.title == p.CurrentTitle {
 			status := syncPolicy(p.OrcaID, p.OrcaTitle, p.OrcaOrigin, observed.orcaManaged, observed.title)
@@ -163,18 +286,14 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 				return accepted{}, err
 			}
 		}
-		return accepted{Accepted: true}, nil
+		if observed.protectionReason != "" {
+			return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, "")
+		}
+		return finish(accepted{Accepted: true}, InboxApplied, "")
 	})
 	if err == nil {
-		status := InboxApplied
-		if result.Accepted && observed.protectionReason != "" {
-			status = InboxSkippedProtected
-		}
-		if updateErr := e.UpdateInbox(ctx, key, status, "", false); updateErr != nil {
-			return accepted{}, updateErr
-		}
-		if observed.supersedes {
-			e.cancelSuperseded(p.Agent, p.SessionID, observed.preserveInitial)
+		if observed.abortNaming {
+			e.cancelSuperseded(p.Agent, p.SessionID)
 		}
 		signal(e.modelWake)
 		signal(e.syncWake)
@@ -189,7 +308,7 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 		return s, err
 	}
 	wasManual := s.manual
-	manual := p.TitleOrigin == "manual"
+	manual := p.TitleOrigin == "manual" || p.orcaManual
 	if !manual && !first {
 		manual, err = confirmedExternalCodexRename(ctx, tx, p, s)
 		if err != nil {
@@ -197,13 +316,15 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 		}
 	}
 	if manual {
-		s.manualChanged = !first && s.title != p.CurrentTitle
+		s.manualChanged = !first && (s.title != p.CurrentTitle || p.orcaManual)
 		s.priorTitle = s.title
 		if s.protectionReason != decisionManual {
 			s.protectionEpoch++
 		}
 		s.manual = true
 		s.protectionReason = decisionManual
+	} else if s.protection() == decisionProtected && p.Observation != nil && p.TitleOrigin == "auto" {
+		s.manual, s.protectionReason = false, ""
 	}
 	if first {
 		agyTakeover := p.Agent == "antigravity" && p.TurnCount == 1 && p.Revision != "" && !manual && p.TitleOrigin != "manual" && p.OrcaOrigin != "manual"
@@ -235,7 +356,7 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 		}
 	}
 	if s.orcaUnlockedBase != nil && p.OrcaID == s.orcaID && p.OrcaTitle != nil && *p.OrcaTitle != *s.orcaUnlockedBase {
-		s.manual = true
+		s.orcaUnlockedBase = nil
 	}
 	if p.Agent == "antigravity" && !wasManual && s.manual {
 		_, err = tx.ExecContext(ctx, `INSERT INTO title_operations(op_id,agent,session_id,surface,policy_id,ownership_state,claim_state,error_code,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, "user:"+rand.Text(), p.Agent, p.SessionID, p.Surface, "user_observed", OwnershipUser, Failed, decisionManual, now, now)
@@ -243,20 +364,31 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 			return s, err
 		}
 	}
-	s.supersedes = !p.NativeOnly || p.CurrentTitle != s.title || s.manual
-	s.preserveInitial = !p.NativeOnly && !s.manual && s.title == "" && p.CurrentTitle == ""
+	targetChanged := p.sourceChanged || p.returning || !first && p.OrcaID != "" && p.OrcaID != s.orcaID
+	s.abortNaming = targetChanged || p.CurrentTitle != s.title || s.manual
+	s.supersedes = !p.NativeOnly || s.abortNaming
+	preserveInitial := !s.abortNaming && s.title == "" && p.Agent != "pi"
 	if s.supersedes {
+		if !s.abortNaming {
+			err = tx.QueryRowContext(ctx, `SELECT coalesce(min(coalesce(queue_position,rowid)),0)
+				FROM events WHERE agent=? AND session_id=? AND status='queued' AND review_only=0`,
+				p.Agent, p.SessionID).Scan(&s.queuePosition)
+			if err != nil {
+				return s, err
+			}
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE events SET status='stale',payload=NULL,updated=?,decision_reason=?
 			WHERE agent=? AND session_id=? AND (status='queued' OR
-				(NOT (? AND base='') AND (status IN ('running','candidate') OR (status='claimed' AND (title<>? OR ?)))))`,
-			now, s.protection(), p.Agent, p.SessionID, s.preserveInitial, p.CurrentTitle, s.manual)
+				(status='running' AND ?) OR
+				(NOT (? AND base='') AND (status='candidate' OR (status='claimed' AND (title<>? OR ?)))))`,
+			now, s.protection(), p.Agent, p.SessionID, s.abortNaming, preserveInitial, p.CurrentTitle, s.manual || targetChanged)
 		if err != nil {
 			return s, err
 		}
 	}
 	if s.protectionReason == decisionManual {
 		_, err = tx.ExecContext(ctx, `UPDATE events SET sync_status='stale',updated=?
-			WHERE agent=? AND session_id=? AND sync_status IN ('pending','writing','failed','protected')`, now, p.Agent, p.SessionID)
+			WHERE agent=? AND session_id=? AND sync_status IN ('pending','writing','failed','protected','blocked','readback_required','recheck_required')`, now, p.Agent, p.SessionID)
 		if err != nil {
 			return s, err
 		}
@@ -305,9 +437,13 @@ func (e *Engine) insertSubmission(ctx context.Context, tx *sql.Tx, p submission,
 	reason := s.protection()
 	var finalized *int64
 	now := e.now().UnixMilli()
-	skips, err := confirmationSkips(ctx, tx, p, s)
-	if err != nil {
-		return err
+	var skips int
+	var err error
+	if !p.reassess {
+		skips, err = confirmationSkips(ctx, tx, p, s)
+		if err != nil {
+			return err
+		}
 	}
 	var throttled bool
 	var throttleSkip int
@@ -317,7 +453,7 @@ func (e *Engine) insertSubmission(ctx context.Context, tx *sql.Tx, p submission,
 		hashes = hashTurnWindow(p.Turns)
 		goalHash = hashText([]byte(p.OriginalGoal))
 	}
-	if payload != nil && skips == 0 {
+	if payload != nil && skips == 0 && !p.reassess {
 		throttled, throttleSkip, err = throttleNaming(ctx, tx, p, s, now, hashes, goalHash)
 		if err != nil {
 			return err
@@ -343,7 +479,11 @@ func (e *Engine) insertSubmission(ctx context.Context, tx *sql.Tx, p submission,
 		}
 	case p.NativeOnly:
 		status = "native"
-		syncStatus = syncPolicy(p.OrcaID, p.OrcaTitle, p.OrcaOrigin, s.orcaManaged, p.CurrentTitle)
+		if s.protectionReason == decisionManual {
+			syncStatus = "blocked"
+		} else {
+			syncStatus = syncPolicy(p.OrcaID, p.OrcaTitle, p.OrcaOrigin, s.orcaManaged, p.CurrentTitle)
+		}
 	case s.manual || payload == nil || skips > 0 || throttled:
 		status = "kept"
 		finalized = &now
@@ -355,11 +495,11 @@ func (e *Engine) insertSubmission(ctx context.Context, tx *sql.Tx, p submission,
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO events(id,agent,session_id,revision,native_only,base,title,status,payload,
 		orca_id,orca_base,orca_origin,sync_status,created,updated,finalized,turns_hash,turn_count,confirmation_skips,native_handle,throttle_skips,
-		turn_hashes,goal_hash,decision_reason)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		turn_hashes,goal_hash,decision_reason,queue_position)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,nullif(?,0))`,
 		rand.Text(), p.Agent, p.SessionID, p.Revision, p.NativeOnly, base, p.CurrentTitle,
 		status, payload, p.OrcaID, p.OrcaTitle, p.OrcaOrigin, syncStatus, now, now, finalized,
-		turnsHash(p.OriginalGoal, p.Turns), len(p.Turns), skips, p.OrcaNativeHandle, throttleSkip, strings.Join(hashes, ","), goalHash, reason)
+		turnsHash(p.OriginalGoal, p.Turns), len(p.Turns), skips, p.OrcaNativeHandle, throttleSkip, strings.Join(hashes, ","), goalHash, reason, s.queuePosition)
 	return err
 }
 

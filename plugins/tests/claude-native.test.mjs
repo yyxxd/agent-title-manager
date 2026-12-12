@@ -82,8 +82,9 @@ async function addBridgeFixture(root, cwd) {
     'const fs = require("node:fs");',
     'const input = JSON.parse(fs.readFileSync(0, "utf8"));',
     'fs.appendFileSync("bridge-methods", JSON.stringify(input) + "\\n");',
-    'const candidate = { id: "isolated-claim", title: ' + JSON.stringify(fixtureTitle) + ', baseTitle: "", revision: input.params.revision };',
-    'console.log(JSON.stringify({ ok: true, result: input.method === "title.claim" ? { candidate } : {} }));',
+    'const candidate = { id: "isolated-claim", title: ' + JSON.stringify(fixtureTitle) + ', baseTitle: "", revision: input.params.revision, writeToken: "fixture-token" };',
+    'const result = input.method !== "title.claim" ? { accepted: true } : input.params.writeToken === candidate.writeToken ? { status: "authorized" } : { candidate };',
+    'console.log(JSON.stringify({ ok: true, result }));',
   ].join("\n"));
   return join(packagePath, "index.mjs");
 }
@@ -102,7 +103,9 @@ test("真实 Claude Code 处理 UserPromptSubmit 并经原生读回发出 ack", 
     if (bridgeEvents.some(event => event.method === "title.ack")) break;
     await delay(150);
   } while (Date.now() < deadline);
-  assert.deepEqual(bridgeEvents.map(event => event.method), ["title.claim", "title.ack"]);
-  assert.equal(bridgeEvents[1].params.observedTitle, fixtureTitle);
+  assert.deepEqual(bridgeEvents.map(event => event.method), ["title.claim", "title.claim", "title.ack"]);
+  assert.equal(bridgeEvents[1].params.nativeWriteProtocol, 1);
+  assert.equal(bridgeEvents[2].params.observedTitle, fixtureTitle);
+  assert.equal(bridgeEvents[2].params.writeToken, "fixture-token");
   assert.ok((await readFile(transcript, "utf8")).includes(fixtureTitle));
 });

@@ -31,7 +31,7 @@ func TestSchemaV19EffortMigration(t *testing.T) {
 	e := engineAt(t, createV18(t), nil)
 	settings := call[Settings](t, e, "settings.get", nil)
 	var version int
-	if err := e.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 19 || settings.APIEffort != "" {
+	if err := e.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != schemaVersion || settings.APIEffort != "" {
 		t.Fatalf("version %d settings %+v err %v", version, settings, err)
 	}
 	history := call[recordList](t, e, "records.list", map[string]any{"includeTests": true})

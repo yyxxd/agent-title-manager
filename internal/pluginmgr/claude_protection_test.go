@@ -39,3 +39,35 @@ func TestClaudeProtectionReaderUsesExplicitAccount(t *testing.T) {
 		t.Fatalf("missing B fell back to A: %q %v", got, err)
 	}
 }
+
+func TestClaudeProtectionDistinguishesEmptyTitleFromReadError(t *testing.T) {
+	node, err := exec.LookPath("node.exe")
+	if err != nil {
+		node, err = exec.LookPath("node")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	plugin, err := filepath.Abs("../../plugins/claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "projects", "fixture", nativeFixture+".jsonl")
+	verified := `{"type":"user","sessionId":"` + nativeFixture + `"}` + "\n"
+	for _, tc := range []struct {
+		input string
+		valid bool
+	}{
+		{verified, true},
+		{verified + `{"type":"custom-title","customTitle":`, false},
+		{verified + `{"type":"custom-title","customTitle":null}` + "\n", false},
+		{`{"type":"user","sessionId":"other"}` + "\n", false},
+	} {
+		writeFixture(t, path, tc.input)
+		title, err := adapterTitle(t.Context(), node, "claude", nativeFixture, plugin, home)
+		if (err == nil) != tc.valid || title != "" {
+			t.Fatalf("input %q: title=%q, err=%v", tc.input, title, err)
+		}
+	}
+}

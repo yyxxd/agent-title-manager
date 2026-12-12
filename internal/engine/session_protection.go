@@ -14,10 +14,12 @@ type sessionRequest struct {
 }
 
 type titleEligibility struct {
-	Locked bool  `json:"locked"`
-	Epoch  int64 `json:"epoch"`
-	Seen   bool  `json:"seen"`
-	title  string
+	Locked             bool    `json:"locked"`
+	Epoch              int64   `json:"epoch"`
+	Seen               bool    `json:"seen"`
+	ObservationVersion *string `json:"observationVersion,omitempty"`
+	title              string
+	revision           string
 }
 
 func (e *Engine) titleEligibility(ctx context.Context, q queryer, p sessionRequest) (titleEligibility, error) {
@@ -25,10 +27,11 @@ func (e *Engine) titleEligibility(ctx context.Context, q queryer, p sessionReque
 		return titleEligibility{}, errors.New("会话 ID 无效")
 	}
 	var state titleEligibility
-	err := q.QueryRowContext(ctx, `SELECT protection_reason='manual_locked',protection_epoch,title,
+	err := q.QueryRowContext(ctx, `SELECT protection_reason='manual_locked',protection_epoch,title,revision,
+		(recheck_revision='' OR recheck_revision<>?) AND
 		EXISTS(SELECT 1 FROM events WHERE agent=s.agent AND session_id=s.session_id AND revision=? AND native_only=0)
-		FROM sessions s WHERE agent=? AND session_id=?`, p.Revision, p.Agent, p.SessionID).
-		Scan(&state.Locked, &state.Epoch, &state.title, &state.Seen)
+		FROM sessions s WHERE agent=? AND session_id=?`, p.Revision, p.Revision, p.Agent, p.SessionID).
+		Scan(&state.Locked, &state.Epoch, &state.title, &state.revision, &state.Seen)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -41,6 +44,7 @@ type ProtectionTarget struct {
 	Baseline                                         string
 	Locked                                           bool
 	OrcaBaseline                                     *string
+	SourceScope, ObservationVersion                  string
 }
 
 func (e *Engine) protectionTarget(ctx context.Context, p idRequest) (ProtectionTarget, error) {
@@ -53,10 +57,12 @@ func (e *Engine) protectionTarget(ctx context.Context, p idRequest) (ProtectionT
 			(SELECT CASE WHEN sync_status IN ('synced','unchanged') THEN title ELSE orca_base END
 				FROM events WHERE agent=s.agent AND session_id=s.session_id AND orca_id=s.orca_id
 				AND orca_id<>'' AND orca_base IS NOT NULL
-				ORDER BY CASE WHEN sync_status='synced' THEN updated ELSE created END DESC,rowid DESC LIMIT 1)
-		FROM sessions s JOIN events e USING(agent,session_id) WHERE e.id=? AND s.manual=1`, p.ID).
+				ORDER BY CASE WHEN sync_status='synced' THEN updated ELSE created END DESC,rowid DESC LIMIT 1),
+			coalesce(o.scope,''),coalesce(o.version,'')
+		FROM sessions s JOIN events e USING(agent,session_id) LEFT JOIN ingress_observations o USING(agent,session_id)
+		WHERE e.id=? AND s.manual=1`, p.ID).
 		Scan(&target.Agent, &target.SessionID, &target.OrcaID, &target.Revision, &target.Epoch, &target.Baseline, &target.Locked,
-			&target.NativeHandle, &target.OrcaBaseline)
+			&target.NativeHandle, &target.OrcaBaseline, &target.SourceScope, &target.ObservationVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = errors.New("会话保护状态已更新，请刷新记录")
 	}
@@ -78,8 +84,12 @@ func (e *Engine) releaseProtection(ctx context.Context, p protectionRelease) (ac
 	e.activeMu.Lock()
 	defer e.activeMu.Unlock()
 	result, err := transact(ctx, e.db, func(tx *sql.Tx) (accepted, error) {
+		source, err := observationState(ctx, tx, p.Agent, p.SessionID)
+		if err != nil || source != (eventObservation{Version: p.ObservationVersion, Scope: p.SourceScope}) {
+			return accepted{}, err
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE sessions SET title=?,orca_unlocked_base=?,manual=0,
-			protection_reason='',protection_epoch=protection_epoch+1 WHERE agent=? AND session_id=?
+			protection_reason='',protection_epoch=protection_epoch+1,recheck_revision=revision WHERE agent=? AND session_id=?
 			AND orca_id=? AND revision=? AND protection_epoch=? AND title=? AND manual=1
 			AND (protection_reason='manual_locked')=?`,
 			p.NativeTitle, p.OrcaTitle, p.Agent, p.SessionID, p.OrcaID, p.Revision, p.Epoch, p.Baseline, p.Locked)
@@ -103,15 +113,27 @@ func (e *Engine) releaseProtection(ctx context.Context, p protectionRelease) (ac
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE events SET
 			status=CASE WHEN status IN ('queued','running','candidate','claimed','needs_review') THEN 'stale' ELSE status END,
-			sync_status=CASE WHEN sync_status IN ('pending','writing','failed','protected','blocked') THEN 'stale' ELSE sync_status END,
+			sync_status=CASE WHEN sync_status IN ('pending','writing','failed','protected','blocked','recheck_required','readback_required') THEN 'stale' ELSE sync_status END,
 			payload=NULL,updated=?
 			WHERE agent=? AND session_id=? AND (status IN ('queued','running','candidate','claimed','needs_review')
-			    OR sync_status IN ('pending','writing','failed','protected','blocked'))`,
+			    OR sync_status IN ('pending','writing','failed','protected','blocked','recheck_required','readback_required'))`,
 			now, p.Agent, p.SessionID)
+		if err == nil {
+			_, err = tx.ExecContext(ctx, `UPDATE events SET sync_status='stale' WHERE agent=? AND session_id=? AND status='applied' AND sync_status='unbound'`,
+				p.Agent, p.SessionID)
+		}
+		if err == nil {
+			err = advanceObservation(ctx, tx, p.Agent, p.SessionID, "")
+		}
+		if err == nil {
+			_, err = tx.ExecContext(ctx, `UPDATE event_inbox SET status='skipped_protected',
+				error_code='superseded_by_unlock'||CASE WHEN error_code='' THEN '' ELSE ':'||error_code END,updated_at=?
+				WHERE agent=? AND session_id=? AND status IN ('received','queued','processing','retryable_failed')`, now, p.Agent, p.SessionID)
+		}
 		return accepted{Accepted: err == nil}, err
 	})
 	if err == nil && result.Accepted {
-		e.cancelSuperseded(p.Agent, p.SessionID, false)
+		e.cancelSuperseded(p.Agent, p.SessionID)
 	}
 	return result, err
 }

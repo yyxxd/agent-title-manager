@@ -51,22 +51,49 @@ type attemptRequest struct {
 	feedback *titleRetry
 }
 
-const currentModel = `s.title=e.base AND s.manual=0 AND (s.revision=e.revision OR e.base='')`
+// Pi revisions identify a leaf without proving ancestry. The host must not
+// receive a first-title candidate generated for a different leaf.
+const currentModel = `s.title=e.base AND s.manual=0 AND (s.revision=e.revision OR (e.base='' AND e.agent<>'pi'))`
+
+const (
+	modelWorkers       = 2
+	initialClaimWindow = 8 * time.Minute
+)
+
+type modelSession struct{ agent, id string }
 
 type activeModel struct {
 	job    *modelJob
 	cancel context.CancelFunc
 }
 
+func expireInitialClaims(ctx context.Context, tx *sql.Tx, cutoff, now int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE events SET status='stale',updated=?,decision_reason=?
+		WHERE base='' AND native_only=0 AND status IN ('candidate','claimed') AND updated<=?`,
+		now, "initial_claim_expired", cutoff)
+	return err
+}
+
 func (e *Engine) nextModel() (*modelJob, error) {
 	ctx := e.ctx
+	var active [modelWorkers]any
+	i := 0
+	for _, attempt := range e.activeModels {
+		active[i] = attempt.job.id
+		i++
+	}
 	return transact(ctx, e.db, func(tx *sql.Tx) (*modelJob, error) {
 		var job modelJob
+		now := e.now()
+		if err := expireInitialClaims(ctx, tx, now.Add(-initialClaimWindow).UnixMilli(), now.UnixMilli()); err != nil {
+			return nil, err
+		}
 		err := tx.QueryRowContext(ctx, `SELECT q.id,q.agent,q.session_id,q.base,q.payload FROM events q
 			WHERE q.status='queued' AND q.review_only=0 AND NOT EXISTS(SELECT 1 FROM events first
 				WHERE first.agent=q.agent AND first.session_id=q.session_id AND first.native_only=0
-				  AND first.base='' AND first.status IN ('candidate','claimed'))
-			ORDER BY q.created,q.rowid LIMIT 1`).Scan(&job.id, &job.agent, &job.sessionID, &job.base, &job.payload)
+				  AND (first.id IN (?,?) OR first.base='' AND first.status IN ('candidate','claimed')))
+			ORDER BY coalesce(q.queue_position,q.rowid),q.rowid LIMIT 1`, active[:]...).
+			Scan(&job.id, &job.agent, &job.sessionID, &job.base, &job.payload)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -90,13 +117,16 @@ func (e *Engine) processModel() (bool, error) {
 		return false, err
 	}
 	ctx, cancel := context.WithCancel(e.ctx)
-	e.activeModel = &activeModel{job, cancel}
+	key := modelSession{job.agent, job.sessionID}
+	e.activeModels[key] = &activeModel{job, cancel}
 	e.activeMu.Unlock()
+	signal(e.modelWake)
 	defer func() {
 		cancel()
 		e.activeMu.Lock()
-		e.activeModel = nil
+		delete(e.activeModels, key)
 		e.activeMu.Unlock()
+		signal(e.modelWake)
 	}()
 	result, err := e.runModelJob(ctx, job)
 	if ctx.Err() != nil && e.ctx.Err() == nil {
@@ -104,17 +134,14 @@ func (e *Engine) processModel() (bool, error) {
 		return true, errors.Join(err, e.finishModel(job, result))
 	}
 	if err != nil {
-		e.notifyChange("model.failed")
-		return true, err
+		return true, errors.Join(err, e.finishModel(job, modelResult{status: "failed"}))
 	}
 	return true, e.finishModel(job, result)
 }
 
 // 调用方持有 activeMu，事务提交与新任务登记之间才能准确取消旧请求。
-func (e *Engine) cancelSuperseded(agent, sessionID string, keepInitial bool) {
-	active := e.activeModel
-	if active != nil && active.job.agent == agent && active.job.sessionID == sessionID &&
-		(!keepInitial || active.job.base != "") {
+func (e *Engine) cancelSuperseded(agent, sessionID string) {
+	if active := e.activeModels[modelSession{agent, sessionID}]; active != nil {
 		active.cancel()
 	}
 }
@@ -127,6 +154,9 @@ func (e *Engine) runModelJob(ctx context.Context, job *modelJob) (modelResult, e
 		return result, err
 	}
 	if req.provider == "codex" && req.settings.FallbackEnabled && result.confirmed && apiReady(req.settings) {
+		if current, err := runningModelCurrent(ctx, e.db, job.id); err != nil || !current {
+			return result, err
+		}
 		req.provider = "api"
 		result, err = e.invoke(ctx, req)
 		if err != nil || ctx.Err() != nil {
@@ -134,9 +164,19 @@ func (e *Engine) runModelJob(ctx context.Context, job *modelJob) (modelResult, e
 		}
 	}
 	if req.feedback = correctionFeedback(result, job.base, job.settings.MaxTitleLength); req.feedback != nil {
+		if current, err := runningModelCurrent(ctx, e.db, job.id); err != nil || !current {
+			return result, err
+		}
 		return e.invoke(ctx, req)
 	}
 	return result, nil
+}
+
+func runningModelCurrent(ctx context.Context, q queryer, id string) (bool, error) {
+	var current bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e JOIN sessions s USING(agent,session_id)
+		WHERE e.id=? AND e.status='running' AND `+currentModel+`)`, id).Scan(&current)
+	return current, err
 }
 
 func apiReady(s Settings) bool { return s.APIBaseURL != "" && s.APIModel != "" }
@@ -250,11 +290,7 @@ func (e *Engine) attemptEnabled(ctx context.Context, req attemptRequest) bool {
 func (e *Engine) startAttempt(ctx context.Context, req attemptRequest) (int64, error) {
 	id, err := transact(ctx, e.db, func(tx *sql.Tx) (int64, error) {
 		if req.eventID != nil {
-			var current bool
-			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e JOIN sessions s
-				ON e.agent=s.agent AND e.session_id=s.session_id
-				WHERE e.id=? AND e.status='running' AND `+currentModel+`)`,
-				*req.eventID).Scan(&current)
+			current, err := runningModelCurrent(ctx, tx, *req.eventID)
 			if err != nil {
 				return 0, err
 			}

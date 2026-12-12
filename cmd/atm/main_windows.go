@@ -56,6 +56,7 @@ func run() error {
 		plugins := pluginmgr.New(dir, bundle)
 		plugins.SetBuildVersion(desktop.BuildVersion())
 		orca := orcaIntegration(plugins)
+		orca.ObserverProfile = dir
 		names := orcasync.NewRecordNameCache(orca.RecordNames, 60*time.Second, nil)
 		core, err := engine.Open(dir, syncer(orca), func(ctx context.Context, id string) bool {
 			enabled, err := plugins.Enabled(ctx, id)
@@ -72,15 +73,17 @@ func run() error {
 		return desktop.Backend{
 			Engine: core.Handle, Plugins: plugins.Handle, Enabled: plugins.Enabled,
 			OnChange:     func(callback func(engine.ChangeEvent)) func() { return core.OnChange(callback) },
-			InboxEnqueue: core.EnqueueInbox, InboxRecover: core.RecoverProcessingInbox, InboxClaimDue: core.ClaimDueInbox, InboxUpdate: core.UpdateInbox, InboxRetry: core.MarkInboxRetry,
+			InboxEnqueue: core.EnqueueInbox, InboxRecover: core.RecoverProcessingInbox, InboxClaimDue: core.ClaimDueInbox,
+			InboxPending: core.InboxPending, InboxUpdate: core.UpdateInbox, InboxRetry: core.MarkInboxRetry,
 			ObserveCodexHook:   plugins.ObserveCodexHook,
 			AutoUpdateBuiltins: func(ctx context.Context) (any, error) { return plugins.AutoUpdateBuiltins(ctx) },
 			OrcaEnabled:        orca.Active, ResolveTitleOrigin: orca.ResolveTitleOrigin,
 			RetryBinding: orca.RetryBinding, NativeTitleMatches: orca.NativeTitleMatches,
-			ReadProtectionTitles: orca.ReadProtectionTitles,
-			RecordNames:          orca.RecordNames,
-			RecordNameCache:      names,
-			AttachBinding:        core.AttachBinding, Close: core.Close,
+			ReadProtectionTitles:       orca.ReadProtectionTitles,
+			ReadScopedProtectionTitles: orca.ReadScopedProtectionTitles,
+			RecordNames:                orca.RecordNames,
+			RecordNameCache:            names,
+			AttachBinding:              core.AttachBinding, Close: core.Close,
 			UnboundRetryTarget: core.UnboundRetryTarget, RetryUnbound: core.RetryUnbound,
 			Observe: func(ctx context.Context) {
 				desktop.RunObservers(ctx, plugins.Changes,
@@ -127,6 +130,7 @@ func orcaIntegration(plugins *pluginmgr.Manager) *orcasync.Integration {
 		},
 		Changes: plugins.Changes, Validate: plugins.ValidateNativeHandle,
 		ReadNative: plugins.ReadNativeTitle, ReadNativeAt: plugins.ReadNativeTitleAt,
+		ReadNativeInScope: plugins.ReadNativeTitleInScope,
 	}
 }
 

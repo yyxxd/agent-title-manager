@@ -123,7 +123,7 @@ BEGIN
 END;
 PRAGMA user_version=12;`
 
-const schemaVersion = 19
+const schemaVersion = 23
 
 const schemaV13 = `
 ALTER TABLE events ADD COLUMN review_only INTEGER NOT NULL DEFAULT 0;
@@ -251,6 +251,26 @@ func initialize(db *sql.DB) error {
 			return err
 		}
 		fallthrough
+	case 19:
+		if _, err = tx.Exec(schemaV20); err != nil {
+			return err
+		}
+		fallthrough
+	case 20:
+		if _, err = tx.Exec(schemaV21); err != nil {
+			return err
+		}
+		fallthrough
+	case 21:
+		if _, err = tx.Exec(schemaV22); err != nil {
+			return err
+		}
+		fallthrough
+	case 22:
+		if _, err = tx.Exec(schemaV23); err != nil {
+			return err
+		}
+		fallthrough
 	case schemaVersion:
 	default:
 		return fmt.Errorf("无法读取数据库版本 %d", version)
@@ -264,7 +284,12 @@ func initialize(db *sql.DB) error {
 		"UPDATE attempts SET status='interrupted' WHERE status='running'",
 		"UPDATE events SET status='interrupted',payload=NULL WHERE review_only=1 AND status='queued'",
 		"UPDATE events SET status='interrupted',payload=NULL,updated=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE status='running'",
-		"UPDATE events SET sync_status='pending' WHERE sync_status='writing'",
+		`UPDATE events SET sync_status=CASE WHEN EXISTS (
+			SELECT 1 FROM title_operations WHERE op_id='orca:'||events.id AND claim_state='claimed' AND host_target<>''
+		) THEN 'pending' ELSE 'readback_required' END WHERE sync_status='writing'`,
+		`UPDATE events SET sync_status='readback_required' WHERE sync_status='pending' AND EXISTS (
+			SELECT 1 FROM title_operations WHERE op_id='orca:'||events.id AND claim_state='claimed' AND attempts>0 AND host_target=''
+		)`,
 	} {
 		if _, err = tx.Exec(recovery); err != nil {
 			return err
