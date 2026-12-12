@@ -144,7 +144,8 @@ func TestReasoningCacheStaleAndRefreshDedup(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	e := &Engine{dir: dir, now: func() time.Time { return now }, ctx: ctx}
+	e := &Engine{dir: dir, ctx: ctx}
+	e.setTestClock(func() time.Time { return now })
 	defer e.closeReasoningCatalog()
 	defer cancel()
 	var hits atomic.Int32

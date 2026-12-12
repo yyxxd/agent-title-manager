@@ -5,7 +5,15 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"time"
 )
+
+func (e *Engine) now() time.Time {
+	if clock := e.clock.Load(); clock != nil {
+		return (*clock)()
+	}
+	return time.Now()
+}
 
 // The adapter reads the version before checking its native snapshot. The
 // engine compares it in the same transaction that changes the session.

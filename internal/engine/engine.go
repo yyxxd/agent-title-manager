@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -35,7 +36,7 @@ type Engine struct {
 	reasoningCatalog    reasoningCatalogCache
 	syncer              func(context.Context, string, string, string) error
 	isEnabled           func(context.Context, string) bool
-	now                 func() time.Time
+	clock               atomic.Pointer[func() time.Time]
 	syncRetryDelays     []time.Duration
 	retryMu             sync.RWMutex
 	activeMu            sync.Mutex
@@ -93,7 +94,7 @@ func Open(dataDir string, syncer func(context.Context, string, string, string) e
 	}
 	readDB.SetMaxOpenConns(4)
 	ctx, cancel := context.WithCancel(context.Background())
-	e := &Engine{db: db, readDB: readDB, dir: dataDir, lock: lock, ctx: ctx, cancel: cancel, now: time.Now,
+	e := &Engine{db: db, readDB: readDB, dir: dataDir, lock: lock, ctx: ctx, cancel: cancel,
 		syncRetryDelays: []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second},
 		modelWake:       make(chan struct{}, 1), syncWake: make(chan struct{}, 1), syncer: syncer,
 		activeModels:     make(map[modelSession]*activeModel),

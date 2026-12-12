@@ -124,7 +124,8 @@ func TestLocalDayUsesAttemptStartAndSeparatesConfirmedWrites(t *testing.T) {
 	e := engineAt(t, t.TempDir(), nil)
 	local := time.FixedZone("test", 8*60*60)
 	midnight := time.Date(2026, 1, 11, 0, 0, 0, 0, local)
-	statsEngine := &Engine{db: e.db, now: func() time.Time { return midnight }}
+	statsEngine := &Engine{db: e.db}
+	statsEngine.setTestClock(func() time.Time { return midnight })
 	const useQuery = `INSERT INTO attempts(agent,provider,model,source,requested_tier,status,started,input_tokens,output_tokens,cached_tokens)
 		VALUES('pi','api','test-model','openai_compatible','default','completed',?,5,3,1)`
 	for _, ts := range []time.Time{midnight.Add(-time.Millisecond), midnight} {

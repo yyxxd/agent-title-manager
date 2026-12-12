@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 )
 
 func changeTestEngine(t *testing.T, status string) (*Engine, func() []ChangeEvent) {
@@ -16,7 +15,7 @@ func changeTestEngine(t *testing.T, status string) (*Engine, func() []ChangeEven
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	e := &Engine{db: db, ctx: ctx, cancel: cancel, now: time.Now}
+	e := &Engine{db: db, ctx: ctx, cancel: cancel}
 	t.Cleanup(func() {
 		if err := e.Close(); err != nil {
 			t.Error(err)

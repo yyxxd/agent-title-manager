@@ -16,7 +16,7 @@ func TestInboxRetryBackoff(t *testing.T) {
 	e.cancel()
 	e.wg.Wait()
 	now := time.Unix(1800000000, 0)
-	e.now = func() time.Time { return now }
+	e.setTestClock(func() time.Time { return now })
 	ctx := context.Background()
 
 	for _, tc := range []struct {

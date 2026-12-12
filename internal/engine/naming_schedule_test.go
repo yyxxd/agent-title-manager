@@ -220,7 +220,7 @@ func TestNamingThrottleCountsOnlyEligibleFollowUpsAndRespectsBypasses(t *testing
 	e := engineAt(t, dir, nil)
 	var clock atomic.Int64
 	clock.Store(time.Now().UnixMilli())
-	e.now = func() time.Time { return time.UnixMilli(clock.Load()) }
+	e.setTestClock(func() time.Time { return time.UnixMilli(clock.Load()) })
 	var calls atomic.Int32
 	httpProvider(t, e, func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
@@ -264,7 +264,7 @@ func TestNamingThrottleCountsOnlyEligibleFollowUpsAndRespectsBypasses(t *testing
 				t.Fatal(err)
 			}
 			e = engineAt(t, dir, nil)
-			e.now = func() time.Time { return time.UnixMilli(clock.Load()) }
+			e.setTestClock(func() time.Time { return time.UnixMilli(clock.Load()) })
 		}
 	}
 	clock.Add(recheckCooldown.Milliseconds())

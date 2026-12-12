@@ -90,7 +90,7 @@ func TestSyncIntentResumeRequiresSameEndpointAndReceipt(t *testing.T) {
 
 			after := engineAt(t, dir, nil)
 			if tc.expired {
-				after.now = func() time.Time { return time.UnixMilli(job.expires + 1) }
+				after.setTestClock(func() time.Time { return time.UnixMilli(job.expires + 1) })
 			}
 			writes, reads := 0, 0
 			after.syncer = func(ctx context.Context, _, _, desired string) error {
@@ -133,7 +133,7 @@ func TestNativeReceiptRequiresCurrentPermitAndAccount(t *testing.T) {
 	e := engineAt(t, t.TempDir(), nil)
 	var clock atomic.Int64
 	clock.Store(time.Now().UnixMilli())
-	e.now = func() time.Time { return time.UnixMilli(clock.Load()) }
+	e.setTestClock(func() time.Time { return time.UnixMilli(clock.Load()) })
 	e.generate = func(_ context.Context, _ attemptRequest, start func() error) modelResult {
 		if err := start(); err != nil {
 			t.Error(err)

@@ -221,7 +221,7 @@ func TestInboxCutoverPreservesHistoryAndAllowsLiveRevision(t *testing.T) {
 	e := engineAt(t, dir, nil)
 	e.cancel()
 	e.wg.Wait()
-	e.now = func() time.Time { return time.UnixMilli(cutover) }
+	e.setTestClock(func() time.Time { return time.UnixMilli(cutover) })
 	read := func(revision, status, code string, delay int64) {
 		t.Helper()
 		var gotStatus, gotCode string
@@ -240,7 +240,7 @@ func TestInboxCutoverPreservesHistoryAndAllowsLiveRevision(t *testing.T) {
 	if err != nil || !got.(accepted).Accepted {
 		t.Fatalf("live legacy revision was blocked by historical deadline: %v %v", got, err)
 	}
-	e.now = func() time.Time { return time.UnixMilli(cutover + 1_000) }
+	e.setTestClock(func() time.Time { return time.UnixMilli(cutover + 1_000) })
 	if due, err := e.ClaimDueInbox(ctx, 16); err != nil || len(due) != 0 {
 		t.Fatalf("historical payload replayed without a new read: %v %v", due, err)
 	}

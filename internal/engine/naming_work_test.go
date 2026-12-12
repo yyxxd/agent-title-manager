@@ -226,7 +226,7 @@ func TestExpiredInitialClaimLetsPendingReviewRun(t *testing.T) {
 	e := engineAt(t, t.TempDir(), nil)
 	var clock atomic.Int64
 	clock.Store(time.Now().UnixMilli())
-	e.now = func() time.Time { return time.UnixMilli(clock.Load()) }
+	e.setTestClock(func() time.Time { return time.UnixMilli(clock.Load()) })
 	var calls atomic.Int32
 	e.generate = func(_ context.Context, _ attemptRequest, start func() error) modelResult {
 		if err := start(); err != nil {

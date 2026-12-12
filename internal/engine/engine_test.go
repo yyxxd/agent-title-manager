@@ -43,6 +43,10 @@ func call[T any](t *testing.T, e *Engine, method string, p any) T {
 	return v.(T)
 }
 
+func (e *Engine) setTestClock(now func() time.Time) {
+	e.clock.Store(&now)
+}
+
 func engineAt(t *testing.T, dir string, syncer func(context.Context, string, string, string) error) *Engine {
 	t.Helper()
 	e, err := Open(dir, syncer)
