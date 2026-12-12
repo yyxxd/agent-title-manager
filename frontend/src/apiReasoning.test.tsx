@@ -24,7 +24,7 @@ const toggleCap: ReasoningCapability = {
   mode: 'toggle',
   efforts: ['off', 'on'],
   defaultEffort: 'off',
-  confidence: 'protocol_model',
+  confidence: 'inferred',
   sources: ['anthropic'],
   conflict: false,
 };

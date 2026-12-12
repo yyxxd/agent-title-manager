@@ -123,7 +123,7 @@ BEGIN
 END;
 PRAGMA user_version=12;`
 
-const schemaVersion = 23
+const schemaVersion = 24
 
 const schemaV13 = `
 ALTER TABLE events ADD COLUMN review_only INTEGER NOT NULL DEFAULT 0;
@@ -261,16 +261,13 @@ func initialize(db *sql.DB) error {
 			return err
 		}
 		fallthrough
-	case 21:
-		if _, err = tx.Exec(schemaV22); err != nil {
-			return err
+	case 21, 22, 23:
+		migrations := []string{schemaV22, schemaV23, schemaV24}
+		for _, migration := range migrations[max(0, version-21):] {
+			if _, err = tx.Exec(migration); err != nil {
+				return err
+			}
 		}
-		fallthrough
-	case 22:
-		if _, err = tx.Exec(schemaV23); err != nil {
-			return err
-		}
-		fallthrough
 	case schemaVersion:
 	default:
 		return fmt.Errorf("无法读取数据库版本 %d", version)

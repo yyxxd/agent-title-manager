@@ -16,7 +16,7 @@ import (
 const (
 	modelsDevURL          = "https://models.dev/api.json"
 	reasoningCacheFile    = "api-reasoning-catalog.json"
-	reasoningCacheVersion = 1
+	reasoningCacheVersion = 2
 	reasoningCacheTTL     = 24 * time.Hour
 	reasoningFetchTimeout = 15 * time.Second
 	reasoningRetryDelay   = 5 * time.Minute
@@ -41,10 +41,23 @@ type reasoningCatalogCache struct {
 	mu         sync.Mutex
 	load       sync.Once
 	snapshot   reasoningSnapshot
+	lookup     *reasoningLookup
 	refreshing chan struct{}
 	retryAfter time.Time
 	closed     bool
 	fetch      func(context.Context) (reasoningSnapshot, error)
+}
+
+func (e *Engine) reasoningLookup() *reasoningLookup {
+	e.reasoningSnapshot()
+	cache := &e.reasoningCatalog
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.lookup == nil {
+		lookup := newReasoningLookup(cache.snapshot.Providers)
+		cache.lookup = &lookup
+	}
+	return cache.lookup
 }
 
 func (e *Engine) reasoningSnapshot() (reasoningIndex, reasoningCatalogStatus) {
@@ -64,7 +77,7 @@ func (e *Engine) reasoningSnapshot() (reasoningIndex, reasoningCatalogStatus) {
 	if len(cache.snapshot.Providers) > 0 {
 		fetchedAt := cache.snapshot.FetchedAt
 		status.Source, status.FetchedAt = "models.dev", &fetchedAt
-		status.Stale = !e.now().Before(fetchedAt.Add(reasoningCacheTTL))
+		status.Stale = cache.snapshot.Version != reasoningCacheVersion || !e.now().Before(fetchedAt.Add(reasoningCacheTTL))
 	}
 	return cache.snapshot.Providers, status
 }
@@ -95,7 +108,8 @@ func (e *Engine) startReasoningRefresh(force bool) <-chan struct{} {
 		return cache.refreshing
 	}
 	now := e.now()
-	if !force && (now.Before(cache.snapshot.FetchedAt.Add(reasoningCacheTTL)) || now.Before(cache.retryAfter)) {
+	if !force && (now.Before(cache.retryAfter) ||
+		cache.snapshot.Version == reasoningCacheVersion && now.Before(cache.snapshot.FetchedAt.Add(reasoningCacheTTL))) {
 		return nil
 	}
 	done := make(chan struct{})
@@ -123,6 +137,7 @@ func (e *Engine) refreshReasoningCatalog(done chan struct{}) {
 	defer cache.mu.Unlock()
 	if err == nil {
 		cache.snapshot, cache.retryAfter = snapshot, time.Time{}
+		cache.lookup = nil
 	} else {
 		cache.retryAfter = e.now().Add(reasoningRetryDelay)
 	}
@@ -180,7 +195,8 @@ func readReasoningCache(dir string) (reasoningSnapshot, error) {
 	defer file.Close()
 	raw, err := io.ReadAll(io.LimitReader(file, reasoningMaxBody+1))
 	var snapshot reasoningSnapshot
-	if err != nil || len(raw) > reasoningMaxBody || json.Unmarshal(raw, &snapshot) != nil || snapshot.Version != reasoningCacheVersion || snapshot.FetchedAt.IsZero() || len(snapshot.Providers) == 0 {
+	if err != nil || len(raw) > reasoningMaxBody || json.Unmarshal(raw, &snapshot) != nil ||
+		(snapshot.Version != 1 && snapshot.Version != reasoningCacheVersion) || snapshot.FetchedAt.IsZero() || len(snapshot.Providers) == 0 {
 		return reasoningSnapshot{}, errors.New("API 思考强度目录缓存无效")
 	}
 	return snapshot, nil
@@ -201,7 +217,8 @@ func writeReasoningCache(dir string, snapshot reasoningSnapshot) error {
 
 type reasoningRequest struct {
 	endpointRequest
-	Refresh bool `json:"refresh"`
+	Refresh bool    `json:"refresh"`
+	APIKey  *string `json:"apiKey"`
 }
 
 type reasoningResponse struct {
@@ -222,6 +239,24 @@ func (e *Engine) modelReasoning(ctx context.Context, p reasoningRequest) (reason
 	if !validString(p.APIModel, 256) {
 		return reasoningResponse{}, errors.New("模型名称格式无效")
 	}
-	index, status := e.catalogForQuery(ctx, p.Refresh)
-	return reasoningResponse{index.resolve(p.APIProtocol, p.APIBaseURL, p.APIModel), status}, nil
+	_, status := e.catalogForQuery(ctx, p.Refresh)
+	saved, secret, err := loadSettings(ctx, e.reader())
+	if err != nil {
+		return reasoningResponse{}, err
+	}
+	s := saved
+	s.APIProtocol, s.APIBaseURL, s.APIModel = p.APIProtocol, p.APIBaseURL, p.APIModel
+	s.apiLegacy = saved.useLegacy(s.APIProtocol, s.APIBaseURL)
+	s.setLiveDraft(saved, p.APIKey != nil)
+	secret, err = draftAPIKey(saved, s.APIBaseURL, secret, p.APIKey)
+	if err != nil {
+		return reasoningResponse{}, err
+	}
+	key, err := credential(secret, true)
+	defer clear(key)
+	var live liveReasoning
+	if err == nil {
+		live = e.reasoningForProfile(s, key)
+	}
+	return reasoningResponse{e.reasoningLookup().resolveLive(p.APIProtocol, p.APIBaseURL, p.APIModel, live), status}, nil
 }

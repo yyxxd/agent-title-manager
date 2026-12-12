@@ -14,6 +14,9 @@ type reasoningModel struct {
 	Efforts []string      `json:"efforts,omitempty"`
 	Default string        `json:"default,omitempty"`
 	Alias   string        `json:"alias,omitempty"`
+	Thinks  bool          `json:"thinks,omitempty"`
+	Family  string        `json:"family,omitempty"`
+	Release string        `json:"release,omitempty"`
 	Toggle  bool          `json:"toggle,omitempty"`
 }
 
@@ -28,6 +31,8 @@ type reasoningIndex map[string]reasoningProvider
 type modelsDevModel struct {
 	ID        string `json:"id"`
 	Canonical string `json:"canonical_model_id"`
+	Family    string `json:"family"`
+	Release   string `json:"release_date"`
 	Reasoning bool   `json:"reasoning"`
 	Options   []struct {
 		Type    string   `json:"type"`
@@ -48,7 +53,7 @@ func trimModelsDev(raw []byte) (reasoningIndex, error) {
 	index := reasoningIndex{}
 	for id, provider := range source {
 		protocols := providerProtocols(provider.NPM)
-		if !effortToken.MatchString(id) || len(protocols) == 0 || len(provider.Models) == 0 {
+		if !effortToken.MatchString(id) || len(provider.Models) == 0 {
 			continue
 		}
 		base := catalogBase(provider.API)
@@ -84,13 +89,11 @@ func trimModelsDev(raw []byte) (reasoningIndex, error) {
 }
 
 func (model modelsDevModel) reasoningModel() reasoningModel {
-	entry := reasoningModel{Mode: reasoningNone, Alias: model.Canonical}
-	if !model.Reasoning {
-		return entry
-	}
+	entry := reasoningModel{Mode: reasoningNone, Alias: model.Canonical, Thinks: model.Reasoning, Family: model.Family, Release: model.Release}
 	for _, option := range model.Options {
 		switch option.Type {
 		case "effort":
+			entry.Efforts, entry.Default = nil, ""
 			for _, effort := range option.Values {
 				if effortToken.MatchString(effort) && !slices.Contains(entry.Efforts, effort) {
 					entry.Efforts = append(entry.Efforts, effort)
@@ -157,66 +160,6 @@ func catalogBase(raw string) string {
 	return host + catalogVersionSuffix.ReplaceAllString(path, "")
 }
 
-func (index reasoningIndex) resolve(protocol, base, model string) ReasoningCapability {
-	base, model = catalogBase(base), strings.ToLower(strings.TrimSpace(model))
-	candidates, exact := index.match(protocol, base, model)
-	confidence := confidenceProtocolModel
-	if exact {
-		confidence = confidenceExact
-	}
-	if len(candidates) == 0 {
-		builtin, builtinExact := builtinReasoning.match(protocol, base, model)
-		if !exact || builtinExact {
-			candidates = builtin
-		}
-		confidence = confidenceBuiltin
-	}
-	return combineReasoning(candidates, confidence, protocol, model)
-}
-
-// 已识别的地址只采信该地址的目录。中转地址才退化到同协议的所有候选。
-func (index reasoningIndex) match(protocol, base, model string) (map[string]reasoningModel, bool) {
-	exact := false
-	for _, provider := range index {
-		exact = exact || (base != "" && provider.Base == base)
-	}
-	if !exact && base != "" {
-		for _, official := range officialBases {
-			exact = exact || official == base
-		}
-	}
-	direct, aliases := map[string]reasoningModel{}, map[string]reasoningModel{}
-	prefix, short, qualified := strings.Cut(model, "/")
-	for id, provider := range index {
-		if (exact && provider.Base != base) || !slices.Contains(provider.Protocols, protocol) {
-			continue
-		}
-		if entry, ok := provider.Models[model]; ok {
-			direct[id] = entry
-			continue
-		}
-		if qualified && prefix == id {
-			if entry, ok := provider.Models[short]; ok {
-				aliases[id] = entry
-				continue
-			}
-		}
-		for key, entry := range provider.Models {
-			owner, alias, named := strings.Cut(entry.Alias, "/")
-			if entry.Alias != "" && (entry.Alias == model || (named && alias == model && key == owner+"/"+model)) {
-				if previous, ok := aliases[id]; ok {
-					entry = intersectModels(previous, entry)
-				}
-				aliases[id] = entry
-			}
-		}
-	}
-	if len(direct) > 0 {
-		return direct, exact
-	}
-	return aliases, exact
-}
-
 func intersectModels(a, b reasoningModel) reasoningModel {
 	result := reasoningModel{Mode: a.Mode, Toggle: a.Toggle && b.Toggle}
 	if a.Mode != b.Mode {
@@ -232,44 +175,6 @@ func intersectModels(a, b reasoningModel) reasoningModel {
 		result.Default = a.Default
 	}
 	return result
-}
-
-func combineReasoning(candidates map[string]reasoningModel, confidence ReasoningConfidence, protocol, model string) ReasoningCapability {
-	result := ReasoningCapability{Mode: reasoningNone, Efforts: []string{}, Sources: []string{}, Confidence: confidenceNone}
-	for id := range candidates {
-		result.Sources = append(result.Sources, id)
-	}
-	if len(result.Sources) == 0 {
-		return result
-	}
-	slices.Sort(result.Sources)
-	result.Confidence = confidence
-	first := supportedReasoning(protocol, model, candidates[result.Sources[0]])
-	merged := first
-	for _, id := range result.Sources[1:] {
-		next := supportedReasoning(protocol, model, candidates[id])
-		// 同一集合不同顺序不算冲突；目录首选档不同则只留跟随默认。
-		result.Conflict = result.Conflict || first.Mode != next.Mode || !sameEfforts(first.Efforts, next.Efforts)
-		merged = intersectModels(merged, next)
-	}
-	result.Mode, result.DefaultEffort = merged.Mode, merged.Default
-	result.Efforts = append(result.Efforts, merged.Efforts...)
-	if result.Conflict {
-		result.Confidence, result.DefaultEffort = confidenceConflict, ""
-	}
-	return result
-}
-
-func sameEfforts(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for _, effort := range a {
-		if !slices.Contains(b, effort) {
-			return false
-		}
-	}
-	return true
 }
 
 var builtinReasoning = reasoningIndex{

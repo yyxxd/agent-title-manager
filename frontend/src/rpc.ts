@@ -102,7 +102,7 @@ export type Daily = Counts & {
 export type ApiProtocol = 'chat' | 'responses' | 'anthropic' | 'gemini';
 
 export type ReasoningMode = 'none' | 'effort' | 'toggle' | 'budget';
-export type ReasoningConfidence = 'exact' | 'protocol_model' | 'fallback_builtin' | 'conflict' | 'none';
+export type ReasoningConfidence = 'exact' | 'upstream' | 'inferred' | 'fallback_builtin' | 'none';
 export type EffortSource = 'default' | 'catalog' | 'fallback' | 'native';
 
 export type ReasoningCapability = {

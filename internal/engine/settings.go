@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -28,6 +29,7 @@ type Settings struct {
 	FallbackEnabled bool   `json:"fallbackEnabled"`
 	MaxTitleLength  int    `json:"maxTitleLength"`
 	apiLegacy       bool
+	apiModelLevels  string
 }
 
 type settingsPatch struct {
@@ -68,9 +70,9 @@ func (s Settings) nativeChoice(provider string) (model, effort string) {
 func loadSettings(ctx context.Context, q queryer) (Settings, []byte, error) {
 	var s Settings
 	var secret []byte
-	err := q.QueryRowContext(ctx, `SELECT provider,codex_model,codex_effort,claude_model,claude_effort,fast,api_protocol,api_url,api_model,api_key,fallback,max_length,api_legacy,api_effort
+	err := q.QueryRowContext(ctx, `SELECT provider,codex_model,codex_effort,claude_model,claude_effort,fast,api_protocol,api_url,api_model,api_key,fallback,max_length,api_legacy,api_effort,api_model_levels
 		FROM settings WHERE id=1`).Scan(&s.Provider, &s.CodexModel, &s.CodexEffort, &s.ClaudeModel, &s.ClaudeEffort,
-		&s.Fast, &s.APIProtocol, &s.APIBaseURL, &s.APIModel, &secret, &s.FallbackEnabled, &s.MaxTitleLength, &s.apiLegacy, &s.APIEffort)
+		&s.Fast, &s.APIProtocol, &s.APIBaseURL, &s.APIModel, &secret, &s.FallbackEnabled, &s.MaxTitleLength, &s.apiLegacy, &s.APIEffort, &s.apiModelLevels)
 	s.HasAPIKey = len(secret) > 0
 	return s, secret, err
 }
@@ -89,7 +91,7 @@ func patch[T any](place *T, value *T) {
 }
 
 func (e *Engine) saveSettings(ctx context.Context, p settingsPatch) (Settings, error) {
-	saved, err := e.getSettings(ctx)
+	saved, priorSecret, err := loadSettings(ctx, e.reader())
 	if err != nil {
 		return Settings{}, err
 	}
@@ -100,31 +102,40 @@ func (e *Engine) saveSettings(ctx context.Context, p settingsPatch) (Settings, e
 	if err := e.validateChangedChoices(ctx, saved, s); err != nil {
 		return Settings{}, err
 	}
+	if !saved.sameAPIAddress(s.APIBaseURL) && p.APIKey == nil && len(priorSecret) > 0 {
+		return Settings{}, errors.New("修改 API 地址时请重新填写或清除密钥")
+	}
+	secret := priorSecret
+	if p.APIKey != nil {
+		if *p.APIKey != "" && s.APIBaseURL == "" {
+			return Settings{}, errors.New("请先填写 API 地址")
+		}
+		secret, err = protectAPIKey(*p.APIKey)
+		if err != nil {
+			return Settings{}, err
+		}
+	}
+	s.setLiveDraft(saved, p.APIKey != nil)
+	if p.APIKey != nil && p.APIEffort == nil {
+		s.APIEffort = ""
+	}
+	if key, err := credential(secret, true); err == nil {
+		s.apiModelLevels = encodeLiveReasoning(e.reasoningForProfile(s, key))
+		clear(key)
+	}
+	s.HasAPIKey = len(secret) > 0
 	return transact(ctx, e.db, func(tx *sql.Tx) (Settings, error) {
 		current, key, err := loadSettings(ctx, tx)
 		if err != nil {
 			return Settings{}, err
 		}
-		if current != saved {
+		if current != saved || !bytes.Equal(key, priorSecret) {
 			return Settings{}, errors.New("配置已在其他操作中更新，请重试保存")
 		}
-		if !saved.sameAPIAddress(s.APIBaseURL) && p.APIKey == nil && len(key) > 0 {
-			return Settings{}, errors.New("修改 API 地址时请重新填写或清除密钥")
-		}
-		if p.APIKey != nil {
-			if *p.APIKey != "" && s.APIBaseURL == "" {
-				return Settings{}, errors.New("请先填写 API 地址")
-			}
-			key, err = protectAPIKey(*p.APIKey)
-			if err != nil {
-				return Settings{}, err
-			}
-		}
-		s.HasAPIKey = len(key) > 0
 		_, err = tx.ExecContext(ctx, `UPDATE settings SET provider=?,codex_model=?,codex_effort=?,claude_model=?,claude_effort=?,
-			fast=?,api_protocol=?,api_url=?,api_model=?,api_key=?,fallback=?,max_length=?,api_legacy=?,api_effort=? WHERE id=1`,
+			fast=?,api_protocol=?,api_url=?,api_model=?,api_key=?,fallback=?,max_length=?,api_legacy=?,api_effort=?,api_model_levels=? WHERE id=1`,
 			s.Provider, s.CodexModel, s.CodexEffort, s.ClaudeModel, s.ClaudeEffort, s.Fast, s.APIProtocol,
-			s.APIBaseURL, s.APIModel, key, s.FallbackEnabled, s.MaxTitleLength, s.apiLegacy, s.APIEffort)
+			s.APIBaseURL, s.APIModel, secret, s.FallbackEnabled, s.MaxTitleLength, s.apiLegacy, s.APIEffort, s.apiModelLevels)
 		return s, err
 	})
 }

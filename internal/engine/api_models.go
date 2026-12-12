@@ -23,6 +23,7 @@ type modelItem struct {
 	ID        string               `json:"id"`
 	Name      string               `json:"name,omitempty"`
 	Reasoning *ReasoningCapability `json:"reasoning,omitempty"`
+	live      *liveReasoning
 }
 
 type modelCatalog struct {
@@ -48,6 +49,11 @@ func (e *Engine) listModels(parent context.Context, p modelsRequest) (modelCatal
 		return modelCatalog{}, errors.New("无法解密当前用户的 API 密钥，请重新保存")
 	}
 	defer clear(key)
+	scope, cacheable := modelScope(p.APIProtocol, p.APIBaseURL, saved.useLegacy(p.APIProtocol, p.APIBaseURL), key)
+	var serial uint64
+	if cacheable {
+		serial = e.liveModels.begin(scope)
+	}
 	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
 	defer cancel()
 	stop := context.AfterFunc(e.ctx, cancel)
@@ -60,11 +66,17 @@ func (e *Engine) listModels(parent context.Context, p modelsRequest) (modelCatal
 	if err != nil {
 		return modelCatalog{}, err
 	}
-	index, status := e.catalogForQuery(parent, p.Refresh)
+	if cacheable {
+		if err := e.rememberLiveModels(ctx, serial, scope, result.Items); err != nil {
+			return modelCatalog{}, err
+		}
+	}
+	_, status := e.catalogForQuery(parent, p.Refresh)
 	result.Catalog = status
+	lookup := e.reasoningLookup()
 	for i := range result.Items {
 		item := &result.Items[i]
-		if capability := index.resolve(p.APIProtocol, p.APIBaseURL, item.ID); capability.Confidence != confidenceNone {
+		if capability := lookup.resolveLive(p.APIProtocol, p.APIBaseURL, item.ID, item.reasoningFacts()); capability.Confidence != confidenceNone {
 			item.Reasoning = &capability
 		}
 	}
@@ -73,16 +85,20 @@ func (e *Engine) listModels(parent context.Context, p modelsRequest) (modelCatal
 
 type modelPage struct {
 	Data []struct {
-		ID          string `json:"id"`
-		Name        string `json:"name"`
-		DisplayName string `json:"display_name"`
+		ID          string          `json:"id"`
+		Name        string          `json:"name"`
+		DisplayName string          `json:"display_name"`
+		Levels      json.RawMessage `json:"supported_reasoning_levels"`
+		FlatLevels  json.RawMessage `json:"reasoning_levels"`
 	} `json:"data"`
 	HasMore bool   `json:"has_more"`
 	LastID  string `json:"last_id"`
 	Models  []struct {
-		Name         string   `json:"name"`
-		DisplayName  string   `json:"displayName"`
-		Capabilities []string `json:"supportedGenerationMethods"`
+		Name         string          `json:"name"`
+		DisplayName  string          `json:"displayName"`
+		Capabilities []string        `json:"supportedGenerationMethods"`
+		Levels       json.RawMessage `json:"supported_reasoning_levels"`
+		FlatLevels   json.RawMessage `json:"reasoning_levels"`
 	} `json:"models"`
 	NextPageToken string `json:"nextPageToken"`
 }
@@ -161,7 +177,9 @@ func (p modelPage) items(protocol string) ([]modelItem, string, bool, error) {
 		items := make([]modelItem, 0, len(p.Models))
 		for _, model := range p.Models {
 			if canGenerateContent(model.Capabilities) {
-				items = append(items, cleanModelItem(strings.TrimPrefix(model.Name, "models/"), model.DisplayName))
+				item := cleanModelItem(strings.TrimPrefix(model.Name, "models/"), model.DisplayName)
+				item.readReasoning(model.Levels, model.FlatLevels)
+				items = append(items, item)
 			}
 		}
 		return items, p.NextPageToken, p.NextPageToken != "", nil
@@ -175,12 +193,34 @@ func (p modelPage) items(protocol string) ([]modelItem, string, bool, error) {
 		if model.DisplayName != "" {
 			name = model.DisplayName
 		}
-		items = append(items, cleanModelItem(model.ID, name))
+		id := model.ID
+		if id == "" {
+			id = model.Name
+		}
+		item := cleanModelItem(id, name)
+		item.readReasoning(model.Levels, model.FlatLevels)
+		items = append(items, item)
 	}
 	if p.HasMore && p.LastID == "" && len(p.Data) > 0 {
 		p.LastID = p.Data[len(p.Data)-1].ID
 	}
 	return items, p.LastID, p.HasMore, nil
+}
+
+func (item *modelItem) readReasoning(primary, flat json.RawMessage) {
+	for _, raw := range []json.RawMessage{primary, flat} {
+		if live := parseLiveReasoning(raw); len(live.Levels) > 0 {
+			item.live = &live
+			return
+		}
+	}
+}
+
+func (item modelItem) reasoningFacts() liveReasoning {
+	if item.live != nil {
+		return *item.live
+	}
+	return liveReasoning{}
 }
 
 func cleanModelItem(id, name string) modelItem {

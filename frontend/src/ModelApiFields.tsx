@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   buildReasoningOptions,
   isSelectableReasoning,
@@ -67,7 +67,7 @@ export function ModelApiFields({
   const { apiBaseUrl, apiProtocol, apiModel, apiEffort, hasApiKey } = settings;
   const target = { apiBaseUrl, apiProtocol };
   const hasAddress = !!apiBaseUrl.trim();
-  const targetKey = JSON.stringify([apiProtocol, apiBaseUrl]);
+  const targetKey = JSON.stringify([apiProtocol, apiBaseUrl, credentialRevision]);
 
   const listing = useCachedQuery(
     hasAddress ? endpointsKey(apiProtocol, apiBaseUrl) : null,
@@ -80,21 +80,25 @@ export function ModelApiFields({
     { staleTimeMs: STALE_TIME.endpoints },
   );
 
-  const [models, setModels] = useState<ApiModel[]>();
+  const [listed, setListed] = useState<{ key: string; items: ApiModel[] }>();
+  const models = listed?.key === targetKey ? listed.items : undefined;
   const [refreshRevision, setRefreshRevision] = useState(0);
   const modelsAction = useAction();
+  const listController = useRef<AbortController>(null);
 
   useEffect(() => {
-    setModels(undefined);
+    setListed(undefined);
     modelsAction.reset();
-    // modelsAction 仅用于目标变化时清理，避免 action 对象身份变化引入循环。
+    return () => listController.current?.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [targetKey, credentialRevision]);
+  }, [targetKey]);
 
   const reasoningState = useApiReasoning({
     apiProtocol,
     apiBaseUrl,
     apiModel,
+    apiKey,
+    credentialRevision,
     models,
     skipQuery: Boolean(listing.error),
     refreshRevision,
@@ -122,13 +126,17 @@ export function ModelApiFields({
 
   function fetchModels(refresh = false) {
     if (!canListModels) return;
+    listController.current?.abort();
+    const controller = new AbortController();
+    listController.current = controller;
     void modelsAction.run(async () => {
       const result = await rpc<ApiModelsResponse>('providers.models', {
         ...target,
         apiKey,
         ...(refresh ? { refresh: true } : {}),
-      });
-      setModels(result.items ?? []);
+      }, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      setListed({ key: targetKey, items: result.items ?? [] });
       if (refresh) {
         setRefreshRevision((rev) => rev + 1);
         toast.success('已拉取最新可用模型列表');
@@ -262,6 +270,9 @@ export function ModelApiFields({
             loading={reasoningState.loading}
             onChange={(next) => edit('apiEffort', next)}
           />
+          {canSelectReasoning && reasoning.confidence === 'inferred' && (
+            <p className="field-hint">档位由公开模型目录推断</p>
+          )}
         </div>
 
         {testFallback && (

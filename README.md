@@ -86,3 +86,4 @@ Requires Go 1.26+, Node.js 22+, pnpm 11, an official Node.js Windows x64 extract
 ## License & Third-Party Notices
 
 See [`plugins/THIRD_PARTY_NOTICES.md`](./plugins/THIRD_PARTY_NOTICES.md) and [`internal/engine/LICENSE.naming`](./internal/engine/LICENSE.naming).
+Custom API model matching adapts code from [Magpie v0.1.5561](https://github.com/yetone/magpie/tree/107d2dd3b3888f1d2e71255064a295152b77e1df). See [Magpie's MIT license](./internal/engine/LICENSE.magpie).

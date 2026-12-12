@@ -31,7 +31,7 @@ func TestBuiltinClaimsRequireWriteProtocol(t *testing.T) {
 	}
 }
 
-func TestV19StoppedBackupSurvivesV23UpgradeAndReopen(t *testing.T) {
+func TestV19StoppedBackupSurvivesUpgradeAndReopen(t *testing.T) {
 	ctx := t.Context()
 	dir := createV18(t)
 	path := filepath.Join(dir, "engine.sqlite3")
@@ -78,7 +78,7 @@ func TestV19StoppedBackupSurvivesV23UpgradeAndReopen(t *testing.T) {
 	for range 2 {
 		e := engineAt(t, dir, sync)
 		var version int
-		if err := e.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 23 {
+		if err := e.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != schemaVersion {
 			t.Fatalf("upgrade or reopen yielded version %d: %v", version, err)
 		}
 		got := call[accepted](t, e, "title.ack", ackRequest{"claude", "in-flight", "in-flight", "Legacy title"})

@@ -85,3 +85,4 @@ Agent Title Manager 是一款桌面应用，为 **Codex**、**Claude Code**、**
 ## 许可与第三方说明
 
 参见 [第三方声明](./plugins/THIRD_PARTY_NOTICES.md) 和 [命名引擎许可](./internal/engine/LICENSE.naming)。
+自定义 API 模型匹配参考了 [Magpie v0.1.5561](https://github.com/yetone/magpie/tree/107d2dd3b3888f1d2e71255064a295152b77e1df)。[Magpie MIT 许可](./internal/engine/LICENSE.magpie)
