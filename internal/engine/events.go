@@ -275,6 +275,12 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 				return accepted{}, err
 			}
 		}
+		if p.Agent == "codex" && !p.NativeOnly && !observed.manual && before.orcaID != "" && current.Scope != "" &&
+			p.OrcaID == "" && p.OrcaTitle == nil && p.OrcaOrigin != "manual" && before.title == p.CurrentTitle {
+			if err := advanceKeptBot(ctx, tx, p, before, current); err != nil {
+				return accepted{}, err
+			}
+		}
 		if !p.NativeOnly && !observed.manual && p.OrcaID != "" && p.OrcaTitle != nil && validOrigin(p.OrcaOrigin) && p.OrcaNativeHandle != "" && observed.title != "" && observed.title == p.CurrentTitle {
 			status := syncPolicy(p.OrcaID, p.OrcaTitle, p.OrcaOrigin, observed.orcaManaged, observed.title)
 			_, err = tx.ExecContext(ctx, `UPDATE events SET orca_id=?,orca_base=?,orca_origin=?,native_handle=?,sync_status=?,updated=?

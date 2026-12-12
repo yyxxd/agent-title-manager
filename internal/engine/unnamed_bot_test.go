@@ -2,25 +2,46 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
 
 func TestUnnamedBotAfterThrottledTurn(t *testing.T) {
-	for _, mode := range []string{"valid", "readback missing", "not committed", "scope", "conflict", "locked", "epoch", "new applied", "version", "owner", "new receipt", "race", "no receipt", "no proof"} {
+	for _, mode := range []string{"valid", "queued kept", "queued gap", "kept before permit", "kept before receipt", "kept before readback", "kept before finish", "restart null", "restart unknown", "restart confirmed", "queued epoch", "queued version", "queued manual", "queued scope", "queued conflict", "readback missing", "not committed", "scope", "conflict", "locked", "epoch", "new applied", "version", "owner", "new receipt", "race", "no receipt", "no proof"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			var writes, calls atomic.Int32
 			target := DigestTitle("owner A")
-			var e *Engine
-			e = engineAt(t, t.TempDir(), func(ctx context.Context, id, expected, title string) error {
+			dir := t.TempDir()
+			e := engineAt(t, dir, nil)
+			submitKept := func(revision string) {
+				obs, err := observationState(t.Context(), e.db, "codex", "session-test")
+				if err != nil {
+					t.Fatal(err)
+				}
+				zero := int64(0)
+				p := event(revision, goodTitle)
+				p.Observation = &obs
+				p.ProtectionEpoch = &zero
+				p.Turns = []turn{}
+				call[accepted](t, e, "event.submit", p)
+				if r := revisionRecord(t, e, revision); r.Status != "kept" {
+					t.Fatalf("followup: %+v", r)
+				}
+			}
+			syncer := func(ctx context.Context, id, expected, title string) error {
 				if !IsUnnamedBotSync(ctx) || expected != "" || title != goodTitle {
 					t.Error("wrong intent")
 				}
 				endpoint := target
 				if mode == "owner" {
 					endpoint = DigestTitle("owner B")
+				}
+				if mode == "restart confirmed" || mode == "restart unknown" {
+					return InspectSyncEndpoint(ctx, endpoint, title, "auto")
 				}
 				if err := InspectSyncEndpoint(ctx, endpoint, "", "auto"); err != nil {
 					return err
@@ -35,17 +56,30 @@ func TestUnnamedBotAfterThrottledTurn(t *testing.T) {
 						return err
 					}
 				}
+				if mode == "kept before permit" {
+					submitKept("before-permit")
+				}
 				if err := BeginSyncWrite(ctx, endpoint); err != nil {
 					return err
 				}
 				writes.Add(1)
+				if mode == "kept before receipt" {
+					submitKept("before-receipt")
+				}
 				if mode != "no receipt" {
 					if err := RecordSyncReceipt(ctx, endpoint); err != nil {
 						return err
 					}
 				}
-				return InspectSyncEndpoint(ctx, endpoint, title, "auto")
-			})
+				if mode == "kept before readback" {
+					submitKept("before-readback")
+				}
+				err := InspectSyncEndpoint(ctx, endpoint, title, "auto")
+				if mode == "kept before finish" {
+					submitKept("before-finish")
+				}
+				return err
+			}
 			httpProvider(t, e, func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); _, _ = w.Write([]byte(usageReply)) })
 			zero := int64(0)
 			p := event("first", "")
@@ -108,18 +142,69 @@ func TestUnnamedBotAfterThrottledTurn(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if strings.HasPrefix(mode, "queued") {
+				submitKept("queued-1")
+				if mode == "queued gap" {
+					if _, err := e.db.Exec("UPDATE ingress_observations SET version='gap'"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				submitKept("queued-2")
+				mut := map[string]string{
+					"queued epoch":    "UPDATE sessions SET protection_epoch=1",
+					"queued version":  "UPDATE ingress_observations SET version='unknown'",
+					"queued manual":   "UPDATE sessions SET manual=1",
+					"queued scope":    "UPDATE ingress_observations SET scope='foreign'",
+					"queued conflict": "UPDATE sessions SET orca_id='elsewhere'"}
+				if sql := mut[mode]; sql != "" {
+					if _, err := e.db.Exec(sql); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if strings.HasPrefix(mode, "restart") {
+				job, err := e.nextSync()
+				if err != nil || job == nil {
+					t.Fatal(job, err)
+				}
+				intent := syncIntent{engine: e, job: *job}
+				run := context.WithValue(ctx, syncTargetKey{}, syncTargetState{intent: &intent, check: func(ctx context.Context, _, _ string) error { return job.check(ctx, e.db) }})
+				if err := BeginSyncWrite(run, target); err != nil {
+					t.Fatal(err)
+				}
+				writes.Add(1)
+				if mode == "restart confirmed" {
+					if err := RecordSyncReceipt(run, target); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := BeginSyncWrite(run, target); !errors.Is(err, ErrSyncReadPending) {
+					t.Errorf("duplicate permit: %v", err)
+				}
+				submitKept("after-write-before-crash")
+				if err := e.Close(); err != nil {
+					t.Fatal(err)
+				}
+				e = engineAt(t, dir, nil)
+			}
+			e.syncer = syncer
+			if _, err := e.processSync(); err != nil {
+				t.Fatal(err)
+			}
 			want, count := "unbound", int32(0)
 			switch mode {
-			case "valid":
+			case "valid", "queued kept", "kept before permit", "kept before receipt", "kept before readback", "kept before finish", "restart confirmed":
 				want, count = "synced", 1
-			case "owner", "new receipt", "race":
+			case "owner", "queued gap", "queued epoch", "queued version", "queued manual", "queued scope", "queued conflict", "new receipt", "race":
 				want = "stale"
-			case "no receipt":
+			case "no receipt", "restart null", "restart unknown":
 				want, count = "readback_required", 1
 			case "no proof":
 				want = "blocked"
 			}
-			eventually(t, func() bool { return revisionRecord(t, e, "first").SyncStatus == want })
+			if got := revisionRecord(t, e, "first").SyncStatus; got != want {
+				t.Errorf("status=%s want %s", got, want)
+			}
 			if calls.Load() != 1 || writes.Load() != count {
 				t.Fatalf("model=%d writes=%d", calls.Load(), writes.Load())
 			}

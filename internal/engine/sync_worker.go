@@ -103,7 +103,7 @@ func (e *Engine) processSync() (bool, error) {
 	case !e.now().Before(time.UnixMilli(job.expires)):
 		err = ErrSyncReadPending
 	default:
-		if err = job.check(run, e.db); err == nil {
+		if err = job.checkLive(run, e.db); err == nil {
 			state := syncTargetState{
 				target: SyncTarget{job.agent, job.sessionID, job.nativeHandle, job.title},
 				intent: &intent,
@@ -112,7 +112,7 @@ func (e *Engine) processSync() (bool, error) {
 						(job.managed == "" || job.managed != job.expected) {
 						return ErrSyncSkipped
 					}
-					return job.check(ctx, e.db)
+					return job.checkLive(ctx, e.db)
 				},
 			}
 			err = e.syncer(context.WithValue(run, syncTargetKey{}, state), job.orcaID, job.expected, job.title)
@@ -134,7 +134,7 @@ func (e *Engine) finishSync(ctx context.Context, job syncJob, syncErr error) (bo
 	ended := false
 	err := transactVoid(ctx, e.db, func(tx *sql.Tx) error {
 		now := e.now().UnixMilli()
-		if err := job.check(ctx, tx); err != nil {
+		if _, err := job.checkedGeneration(ctx, tx); err != nil {
 			if !errors.Is(err, ErrSyncStale) {
 				return err
 			}

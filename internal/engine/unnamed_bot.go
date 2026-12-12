@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 )
 
 // AttachUnnamedCodexBot requires a live observation from UnboundAppliedTitle
@@ -39,7 +40,7 @@ func validBotReceipt(ctx context.Context, q queryer, id, version, scope, revisio
  AND (later.status<>'kept' OR later.base<>e.title OR later.title<>e.title OR later.sync_status<>'' OR later.orca_id<>'' OR later.review_only<>0))
  AND NOT EXISTS(SELECT 1 FROM title_operations newer WHERE newer.agent=e.agent AND newer.session_id=e.session_id
  AND newer.op_id<>op.op_id AND (newer.rowid>op.rowid OR newer.updated_at>op.updated_at)
- AND (newer.ownership_state='user_owned' OR (newer.surface='native' AND newer.claim_state IN ('claimed','committed')))))`,
+ AND (newer.ownership_state='user_owned' OR (newer.op_id<>('orca:'||e.id) AND newer.surface IN ('native','orca') AND newer.claim_state IN ('claimed','committed')))))`,
 		id, version, scope, revision, epoch).Scan(&valid)
 	return valid, err
 }
@@ -68,4 +69,61 @@ func (e *Engine) pinBotIntent(ctx context.Context, tx *sql.Tx, p ConfirmedBindin
 func IsUnnamedBotSync(ctx context.Context) bool {
 	intent := getSyncIntent(ctx)
 	return intent != nil && intent.job.unnamedBot
+}
+
+// Advance only an already pinned intent in the same transaction that inserted
+// a new kept turn. A duplicate observation or an unrelated version change
+// cannot bridge a gap in the revision chain.
+func advanceKeptBot(ctx context.Context, tx *sql.Tx, p submission, before session, old eventObservation) error {
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT e.id FROM events e JOIN title_operations o ON o.op_id='orca:'||e.id
+ WHERE e.agent=? AND e.session_id=? AND e.orca_id=? AND e.sync_status IN ('pending','writing')
+ AND o.policy_id='orca_unnamed_bot' AND o.claim_state='claimed' AND o.host_target<>''
+ AND o.source_revision=? AND o.source_version=? AND o.source_scope=? AND o.protection_epoch=?`,
+		p.Agent, p.SessionID, before.orcaID, before.revision, old.Version, old.Scope, before.protectionEpoch).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	current, err := observationState(ctx, tx, p.Agent, p.SessionID)
+	if err != nil {
+		return err
+	}
+	valid, err := validBotReceipt(ctx, tx, id, current.Version, old.Scope, p.Revision, before.protectionEpoch)
+	if err != nil || !valid {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE title_operations SET source_version=?,source_revision=?
+ WHERE op_id=? AND source_version=? AND source_revision=?`, current.Version, p.Revision, "orca:"+id, old.Version, before.revision)
+	return err
+}
+
+// A kept turn can land between any two steps, including after the host call.
+// Read the persisted generation and verify it in one snapshot. Never refresh
+// the endpoint, scope, epoch, expiry or write/receipt state from the session.
+func (job syncJob) checkedGeneration(ctx context.Context, tx *sql.Tx) (syncJob, error) {
+	if job.unnamedBot {
+		err := tx.QueryRowContext(ctx, `SELECT source_revision,source_version FROM title_operations
+ WHERE op_id=? AND surface='orca' AND ownership_state='atm_owned' AND policy_id='orca_unnamed_bot' AND claim_state='claimed' AND host_target<>''
+ AND source_scope=? AND protection_epoch=?`, job.operationID(), job.scope, job.protectionEpoch).Scan(&job.revision, &job.version)
+		if errors.Is(err, sql.ErrNoRows) {
+			return job, ErrSyncStale
+		}
+		if err != nil {
+			return job, err
+		}
+	}
+	return job, job.check(ctx, tx)
+}
+
+func (job syncJob) checkLive(ctx context.Context, db *sql.DB) error {
+	if !job.unnamedBot {
+		return job.check(ctx, db)
+	}
+	return transactVoid(ctx, db, func(tx *sql.Tx) error {
+		_, err := job.checkedGeneration(ctx, tx)
+		return err
+	})
 }

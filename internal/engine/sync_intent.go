@@ -49,16 +49,17 @@ func (i *syncIntent) withEndpoint(ctx context.Context, target string, verify fun
 		return ErrSyncReadPending
 	}
 	return transactVoid(ctx, i.engine.db, func(tx *sql.Tx) error {
-		if err := i.job.check(ctx, tx); err != nil {
+		job, err := i.job.checkedGeneration(ctx, tx)
+		if err != nil {
 			return err
 		}
 		var e endpointEvidence
 		var same bool
-		err := tx.QueryRowContext(ctx, `SELECT host_target,before_origin,write_started,write_receipt,
+		err = tx.QueryRowContext(ctx, `SELECT host_target,before_origin,write_started,write_receipt,
 			claim_state='claimed' AND before_title_digest=? AND after_title=? AND source_revision=?
 			AND source_version=? AND source_scope=? AND protection_epoch=? AND expires_at>?
-			FROM title_operations WHERE op_id=?`, DigestTitle(i.job.expected), i.job.title, i.job.revision,
-			i.job.version, i.job.scope, i.job.protectionEpoch, i.engine.now().UnixMilli(), i.job.operationID()).
+			FROM title_operations WHERE op_id=?`, DigestTitle(i.job.expected), i.job.title, job.revision,
+			job.version, i.job.scope, i.job.protectionEpoch, i.engine.now().UnixMilli(), i.job.operationID()).
 			Scan(&e.target, &e.origin, &e.started, &e.receipt, &same)
 		if err != nil {
 			return err
@@ -91,6 +92,9 @@ func InspectSyncEndpoint(ctx context.Context, target, title, origin string) erro
 			}
 			_, err := tx.ExecContext(ctx, "UPDATE title_operations SET readback_confirmed=1 WHERE op_id=?", i.job.operationID())
 			return err
+		case i.job.unnamedBot && e.started && title == i.job.expected:
+			// An old null after a timeout is not evidence that the write failed.
+			return ErrSyncReadPending
 		case title != i.job.expected || e.target != "" && e.origin != origin:
 			return ErrSyncSkipped
 		default:
@@ -109,6 +113,9 @@ func BeginSyncWrite(ctx context.Context, target string) error {
 	return i.withEndpoint(ctx, target, func(tx *sql.Tx, e endpointEvidence) error {
 		if e.target == "" {
 			return ErrSyncStale
+		}
+		if i.job.unnamedBot && e.started {
+			return ErrSyncReadPending
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE title_operations SET write_started=1,write_receipt=0,readback_confirmed=0
 			WHERE op_id=?`, i.job.operationID())

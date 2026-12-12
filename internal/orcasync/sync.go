@@ -121,7 +121,7 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 			return fmt.Errorf("%w: 原生读回期间 Orca 绑定或标题已改变", ErrSkipped)
 		}
 		origin := syncPlaceOrigin(ctx, live, checks)
-		if originBefore != origin {
+		if originBefore != origin || at.unnamedBot && origin != titleAuto {
 			return fmt.Errorf("%w: Orca 标题归属已改变", ErrSkipped)
 		}
 		if checks.account != nil {
@@ -231,6 +231,16 @@ func syncTitleChecked(ctx context.Context, run runCLI, id, expected, title strin
 		writeArgs = []string{"terminal", "rename", "--terminal", before.Handle, "--title", title}
 	}
 	if durable {
+		// Orca has no conditional rename. Recheck the exact mapped Bot after
+		// endpoint inspection, immediately before the durable write permit.
+		if engine.IsUnnamedBotSync(ctx) {
+			if !before.unnamedBot {
+				return ErrSkipped
+			}
+			if err := verify(ctx, before); err != nil {
+				return err
+			}
+		}
 		if err := engine.BeginSyncWrite(ctx, target); err != nil {
 			return err
 		}

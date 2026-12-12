@@ -116,7 +116,7 @@ func TestRecoverExplicitNullBot(t *testing.T) {
 }
 
 func TestUnnamedBotDurableSync(t *testing.T) {
-	for _, mode := range []string{"success", "stale tail", "manual", "empty", "owner", "native"} {
+	for _, mode := range []string{"success", "late manual", "late owner", "late read failure", "stale tail", "manual", "empty", "owner", "native"} {
 		t.Run(mode, func(t *testing.T) {
 			delegatedBotFixture(t, "codex")
 			dir, account := t.TempDir(), t.TempDir()
@@ -148,7 +148,7 @@ func TestUnnamedBotDurableSync(t *testing.T) {
 			bot, owner := "Bot", "bot-00"
 			at := place{ID: acpChat, Agent: "codex", Kind: "chat", HostID: "local", Title: &bot, Workspace: bot}
 			var topic any
-			writes := 0
+			writes, reads := 0, 0
 			i := Integration{Enabled: alwaysEnabled, ReadNative: func(context.Context, string, string, string) (string, error) { return "", errors.New("unscoped read") }}
 			i.ReadNativeAt = func(_ context.Context, _, session, home string) (string, error) {
 				if session != acpNative || home != account {
@@ -180,7 +180,22 @@ func TestUnnamedBotDurableSync(t *testing.T) {
 				case "bot list":
 					return envelope(map[string]any{"bots": []map[string]string{{"id": owner, "name": bot}}}), nil
 				case "bot chats":
-					return envelope(map[string]any{"chats": []map[string]any{{"id": acpChat, "title": topic}}}), nil
+					reads++
+					// Observer, list verification, preflight discovery and native readback
+					// have seen null. Change the host after its fourth response was formed.
+					reply := envelope(map[string]any{"chats": []map[string]any{{"id": acpChat, "title": topic}}})
+					if reads == 4 {
+						switch mode {
+						case "late manual":
+							topic = "manual"
+						case "late owner":
+							owner = "different"
+						}
+					}
+					if reads >= 5 && mode == "late read failure" {
+						return nil, errors.New("roster unavailable")
+					}
+					return reply, nil
 				case "chat rename":
 					writes++
 					if args[3] != acpChat || args[5] != title {
@@ -196,6 +211,9 @@ func TestUnnamedBotDurableSync(t *testing.T) {
 			}
 			core, err := engine.Open(dir, func(ctx context.Context, id, expected, next string) error {
 				err := i.SyncVerified(ctx, id, expected, next, "codex", acpNative, acpNative)
+				if mode == "late read failure" && err != nil {
+					return engine.ErrSyncSkipped
+				}
 				if errors.Is(err, ErrSkipped) || errors.Is(err, ErrNativeStale) {
 					return engine.ErrSyncSkipped
 				}
