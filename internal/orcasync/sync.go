@@ -35,22 +35,29 @@ type NativeTitleReader func(ctx context.Context, agent, sessionID, nativeHandle 
 type preflight func(context.Context, place) error
 
 type place struct {
-	ID        string  `json:"orcaSessionId"`
-	Agent     string  `json:"agent"`
-	Kind      string  `json:"kind"`
-	HostID    string  `json:"hostId"`
-	Repo      string  `json:"repo"`
-	Workspace string  `json:"workspace"`
-	Title     *string `json:"title"`
-	PaneKey   string  `json:"paneKey"`
-	Handle    string  `json:"handle"`
-	PaneTitle string  `json:"-"`
+	ID              string  `json:"orcaSessionId"`
+	Agent           string  `json:"agent"`
+	Kind            string  `json:"kind"`
+	HostID          string  `json:"hostId"`
+	Repo            string  `json:"repo"`
+	Workspace       string  `json:"workspace"`
+	Title           *string `json:"title"`
+	PaneKey         string  `json:"paneKey"`
+	Handle          string  `json:"handle"`
+	PaneTitle       string  `json:"-"`
+	Bot             bool    `json:"-"`
+	BotOwner        string  `json:"-"`
+	TitleUnverified bool    `json:"-"`
 }
 
 type syncChecks struct {
 	validate     NativeHandleValidator
 	read         NativeTitleReader
 	readChat     NativeTitleReader
+	readAt       NativeTitleReader
+	readScoped   func(context.Context, string, string, string, string) (string, error)
+	scope        string
+	account      func(context.Context, place) (string, error)
 	origin       func(context.Context, string, string, string) string
 	matchManaged func(context.Context, string, string, string, string) (bool, error)
 }
@@ -59,7 +66,7 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 	if checks.read == nil {
 		return ErrNativePending
 	}
-	return syncTitle(ctx, run, id, expected, title, func(ctx context.Context, prior place) error {
+	return syncTitleChecked(ctx, run, id, expected, title, func(ctx context.Context, prior place) error {
 		delays := []time.Duration{0}
 		if agent == "antigravity" {
 			delays = []time.Duration{0, 250 * time.Millisecond, 500 * time.Millisecond}
@@ -73,10 +80,34 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 		}
 		originBefore := syncPlaceOrigin(ctx, at, checks)
 		reader := checks.read
+		var account string
+		if checks.account != nil {
+			var err error
+			account, err = checks.account(ctx, at)
+			if err != nil {
+				return err
+			}
+		}
 		if agent == "antigravity" && at.Kind == "chat" && checks.readChat != nil {
 			reader = checks.readChat
 		}
-		observed, err := reader(ctx, agent, session, handle)
+		locator := handle
+		if account != "" {
+			if checks.readAt == nil {
+				return ErrNativePending
+			}
+			reader, locator = checks.readAt, account
+		}
+		var observed string
+		var err error
+		if at.Kind == "terminal" && checks.scope != "" {
+			if checks.readScoped == nil {
+				return ErrNativePending
+			}
+			observed, err = checks.readScoped(ctx, agent, session, locator, checks.scope)
+		} else {
+			observed, err = reader(ctx, agent, session, locator)
+		}
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrNativePending, err)
 		}
@@ -92,6 +123,12 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 		if originBefore != origin {
 			return fmt.Errorf("%w: Orca 标题归属已改变", ErrSkipped)
 		}
+		if checks.account != nil {
+			current, err := checks.account(ctx, live)
+			if err != nil || current != account && !samePath(current, account) {
+				return ErrSkipped
+			}
+		}
 		if agent == "antigravity" && at.Kind == "chat" && *at.Title != title {
 			if origin == titleManual {
 				if checks.matchManaged == nil {
@@ -106,6 +143,18 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 			}
 		}
 		return engine.CheckSyncTarget(ctx, *live.Title, origin)
+	}, func(ctx context.Context, at place) (string, string, error) {
+		var account string
+		if checks.account != nil {
+			var err error
+			account, err = checks.account(ctx, at)
+			if err != nil {
+				return "", "", err
+			}
+		}
+		identity := engine.DigestTitle(strings.Join([]string{at.HostID, at.Kind, strings.TrimPrefix(at.ID, idPrefix),
+			at.BotOwner, at.PaneKey, at.Handle, agent, session, handle, nativeScopeDigest(account), checks.scope}, "\x00"))
+		return identity, syncPlaceOrigin(ctx, at, checks), nil
 	})
 }
 
@@ -118,11 +167,17 @@ func syncPlaceOrigin(ctx context.Context, at place, checks syncChecks) string {
 
 func sameSyncPlace(a, b place) bool {
 	return strings.TrimPrefix(a.ID, idPrefix) == strings.TrimPrefix(b.ID, idPrefix) &&
-		a.Agent == b.Agent && a.Kind == b.Kind && a.HostID == b.HostID &&
+		a.Agent == b.Agent && a.Kind == b.Kind && a.HostID == b.HostID && a.Bot == b.Bot && a.BotOwner == b.BotOwner &&
 		(a.Kind != "terminal" || a.PaneKey == b.PaneKey && a.Handle == b.Handle)
 }
 
 func syncTitle(ctx context.Context, run runCLI, id, expected, title string, verify preflight) error {
+	return syncTitleChecked(ctx, run, id, expected, title, verify, nil)
+}
+
+type endpointCheck func(context.Context, place) (string, string, error)
+
+func syncTitleChecked(ctx context.Context, run runCLI, id, expected, title string, verify preflight, endpoint endpointCheck) error {
 	rawID := strings.TrimPrefix(id, idPrefix)
 	if !sessionID.MatchString(rawID) {
 		return fmt.Errorf("%w：缺少有效 Orca 会话 ID", ErrSkipped)
@@ -132,15 +187,34 @@ func syncTitle(ctx context.Context, run runCLI, id, expected, title string, veri
 	}
 	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
+	_, durable := engine.SyncIntentScope(ctx)
+	durable = durable && endpoint != nil
 	before, err := observeForAgent(ctx, run, rawID, "")
 	if err != nil {
+		if durable && errors.Is(err, ErrUnavailable) {
+			return errors.Join(engine.ErrSyncReadPending, err)
+		}
 		return err
 	}
 	if *before.Title != title && *before.Title != expected {
 		return fmt.Errorf("%w：当前标题已改变或未经授权", ErrSkipped)
 	}
 	if err := verify(ctx, before); err != nil {
+		if durable && errors.Is(err, ErrNativePending) {
+			return errors.Join(engine.ErrSyncReadPending, err)
+		}
 		return err
+	}
+	var target string
+	if durable {
+		var origin string
+		target, origin, err = endpoint(ctx, before)
+		if err != nil {
+			return err
+		}
+		if err := engine.InspectSyncEndpoint(ctx, target, *before.Title, origin); err != nil {
+			return err
+		}
 	}
 	if *before.Title == title {
 		return nil
@@ -149,8 +223,43 @@ func syncTitle(ctx context.Context, run runCLI, id, expected, title string, veri
 	if before.Kind == "terminal" {
 		writeArgs = []string{"terminal", "rename", "--terminal", before.Handle, "--title", title}
 	}
+	if durable {
+		if err := engine.BeginSyncWrite(ctx, target); err != nil {
+			return err
+		}
+	}
 	writeErr := call(ctx, run, nil, writeArgs...)
+	if durable && writeErr == nil {
+		if err := engine.RecordSyncReceipt(ctx, target); err != nil {
+			return err
+		}
+	}
 	after, readErr := observeForAgent(ctx, run, rawID, before.Agent)
+	if durable {
+		if readErr != nil {
+			return errors.Join(ErrUnconfirmed, engine.ErrSyncReadPending, readErr, writeErr)
+		}
+		if !sameSyncPlace(after, before) {
+			return ErrSkipped
+		}
+		if err := verify(ctx, after); err != nil {
+			if errors.Is(err, ErrNativePending) {
+				return errors.Join(engine.ErrSyncReadPending, err)
+			}
+			return err
+		}
+		current, origin, err := endpoint(ctx, after)
+		if err != nil {
+			return err
+		}
+		if err := engine.InspectSyncEndpoint(ctx, current, *after.Title, origin); err != nil {
+			return err
+		}
+		if *after.Title != title {
+			return errors.Join(engine.ErrSyncReadPending, writeErr)
+		}
+		return nil
+	}
 	if readErr == nil && sameSyncPlace(after, before) && *after.Title == title {
 		return nil
 	}
@@ -189,7 +298,7 @@ func observeForAgent(ctx context.Context, run runCLI, id, agent string) (place, 
 			matches = append(matches, agent)
 		}
 	}
-	if list.Truncated == nil || *list.Truncated || len(matches) != 1 || !localChat(matches[0]) {
+	if list.Truncated == nil || *list.Truncated || len(matches) != 1 || matches[0].Kind != "chat" || matches[0].HostID != "local" {
 		return place{}, fmt.Errorf("%w：列表未能唯一确认本机聊天", ErrSkipped)
 	}
 	return verifyPlace(ctx, run, id, matches[0])
@@ -206,7 +315,7 @@ type terminalEntry struct {
 }
 type visualTab struct {
 	TabID string          `json:"tabId"`
-	Title string          `json:"title"`
+	Title *string         `json:"title"`
 	Panes json.RawMessage `json:"panes"`
 }
 type visualNode struct {
@@ -264,8 +373,11 @@ func findVisualTab(raw json.RawMessage, tabID, leafID, handle string) (string, s
 		}
 		roots = []visualNode{one}
 	}
-	var walk func(visualNode) (string, string, bool)
-	walk = func(n visualNode) (string, string, bool) {
+	var title, paneTitle string
+	count := 0
+	readable := false
+	var walk func(visualNode)
+	walk = func(n visualNode) {
 		for _, tab := range n.Tabs {
 			var pane struct {
 				Type   string `json:"type"`
@@ -274,27 +386,27 @@ func findVisualTab(raw json.RawMessage, tabID, leafID, handle string) (string, s
 				Title  string `json:"title"`
 			}
 			if json.Unmarshal(tab.Panes, &pane) == nil && pane.Type == "terminal" && pane.Handle == handle && pane.LeafID == leafID && tab.TabID == tabID {
-				return tab.Title, pane.Title, true
+				count++
+				readable = tab.Title != nil && validObservedTitle(*tab.Title)
+				if readable {
+					title, paneTitle = *tab.Title, pane.Title
+				}
 			}
 		}
-		for _, c := range append(append(n.Children, n.Splits...), []visualNode{}...) {
-			if t, p, ok := walk(c); ok {
-				return t, p, ok
-			}
+		for _, c := range n.Children {
+			walk(c)
+		}
+		for _, c := range n.Splits {
+			walk(c)
 		}
 		if n.Root != nil {
-			if t, p, ok := walk(*n.Root); ok {
-				return t, p, ok
-			}
+			walk(*n.Root)
 		}
-		return "", "", false
 	}
 	for _, n := range roots {
-		if t, p, ok := walk(n); ok {
-			return t, p, ok
-		}
+		walk(n)
 	}
-	return "", "", false
+	return title, paneTitle, count == 1 && readable
 }
 
 func verifyPlace(ctx context.Context, run runCLI, id string, listed place) (place, error) {
@@ -302,11 +414,24 @@ func verifyPlace(ctx context.Context, run runCLI, id string, listed place) (plac
 	if err != nil {
 		return place{}, err
 	}
-	if !localChat(at) || *at.Title != *listed.Title || at.Agent != listed.Agent {
+	if at.Agent != listed.Agent {
 		return place{}, fmt.Errorf("%w：Orca 列表和详情中的会话或标题不一致", ErrSkipped)
 	}
-	listed.ID = id
-	return botTitlePlace(ctx, run, listed)
+	if at.Workspace == "" {
+		at.Workspace = listed.Workspace
+	}
+	observed, err := botTitlePlace(ctx, run, at)
+	observed.ID = id
+	if err != nil || observed.Bot {
+		return observed, err
+	}
+	if !readablePlaceTitle(observed) || !readablePlaceTitle(listed) {
+		return place{}, fmt.Errorf("%w: chat title not confirmed", ErrUnavailable)
+	}
+	if *observed.Title != *listed.Title {
+		return place{}, fmt.Errorf("%w: chat title changed during lookup", ErrSkipped)
+	}
+	return observed, nil
 }
 
 func showChat(ctx context.Context, run runCLI, id string) (place, error) {
@@ -347,8 +472,12 @@ func showTerminal(ctx context.Context, run runCLI, id, agent string) (place, err
 	return at, nil
 }
 
-func localChat(p place) bool {
-	return p.Kind == "chat" && p.HostID == "local" && p.Title != nil
+func readablePlaceTitle(p place) bool {
+	return p.Title != nil && !p.TitleUnverified && validObservedTitle(*p.Title)
+}
+
+func validObservedTitle(title string) bool {
+	return utf8.ValidString(title) && len(title) <= 2048 && strings.IndexFunc(title, unicode.IsControl) < 0
 }
 
 func call(ctx context.Context, run runCLI, target any, args ...string) error {

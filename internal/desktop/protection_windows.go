@@ -14,11 +14,23 @@ func (s *Service) unlockRecord(ctx context.Context, params json.RawMessage) (any
 		return nil, err
 	}
 	target, ok := value.(engine.ProtectionTarget)
-	if !ok || s.backend.ReadProtectionTitles == nil {
+	if !ok {
 		return nil, errors.New("无法确认会话及原生标题")
 	}
-	native, orcaTitle, err := s.backend.ReadProtectionTitles(ctx, target.Agent, target.SessionID, target.NativeHandle, target.OrcaID)
+	var native string
+	var orcaTitle *string
+	switch {
+	case s.backend.ReadScopedProtectionTitles != nil:
+		native, orcaTitle, err = s.backend.ReadScopedProtectionTitles(ctx, target.Agent, target.SessionID, target.NativeHandle, target.OrcaID, target.SourceScope)
+	case target.SourceScope == "" && s.backend.ReadProtectionTitles != nil:
+		native, orcaTitle, err = s.backend.ReadProtectionTitles(ctx, target.Agent, target.SessionID, target.NativeHandle, target.OrcaID)
+	default:
+		return nil, errors.New("无法核对原生会话账号")
+	}
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	request, err := json.Marshal(struct {

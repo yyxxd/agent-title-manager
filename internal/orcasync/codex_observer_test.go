@@ -169,7 +169,7 @@ func TestCodexSettlementsGiveEachConversationItsOwnLatestNativeTurn(t *testing.T
 		at                     int
 	}{
 		{acpChat, acpNative, "project", "local", 70},
-		{manualChat, manualNative, "bot", "local", 76},
+		{manualChat, manualNative, "bot", "local", 70},
 		{"e139bb8d-a50a-4de6-8bef-6fa674f005c3", "b68b5391-bfed-45ae-948e-259bb4abf014", "bot", "local", 80},
 		{"e139bb8d-a50a-4de6-8bef-6fa674f005c4", "b68b5391-bfed-45ae-948e-259bb4abf015", "project", "remote", 85},
 		{"e139bb8d-a50a-4de6-8bef-6fa674f005c5", "b68b5391-bfed-45ae-948e-259bb4abf016", "project", "local", 49},
@@ -179,7 +179,7 @@ func TestCodexSettlementsGiveEachConversationItsOwnLatestNativeTurn(t *testing.T
 			"location":            map[string]string{"executionHostId": item.host, "workspaceKind": "git-worktree"},
 			"accountHome":         map[string]string{"variable": "CODEX_HOME", "path": root},
 			"providerHandleChain": []any{map[string]any{"origin": "created", "handle": map[string]string{"provider": "codex", "threadId": item.native}}},
-			"lastTurn":            map[string]string{"state": "settled", "outcome": "success"},
+			"lastTurn":            map[string]any{"state": "settled", "outcome": "success", "at": item.at},
 			"conversationName":    "Fixture title",
 		})
 		if err != nil {
@@ -189,7 +189,7 @@ func TestCodexSettlementsGiveEachConversationItsOwnLatestNativeTurn(t *testing.T
 			t.Fatal(err)
 		}
 		if _, err = db.Exec(`INSERT INTO journal_items VALUES(?,'turn','completed',?,'turn-current',?,'turn-current'),
-			(?,'turn','completed',?,'turn-before',?,'turn-before')`, item.id, item.at, item.native, item.id, item.at-1, item.native); err != nil {
+			(?,'turn','completed',?,'turn-before',?,'turn-before')`, item.id, item.at, item.native, item.id, item.at+1, item.native); err != nil {
 			t.Fatal(err)
 		}
 		if item.kind == "bot" {
@@ -198,11 +198,16 @@ func TestCodexSettlementsGiveEachConversationItsOwnLatestNativeTurn(t *testing.T
 			}
 		}
 	}
-	items, err := readCodexSettlements(t.Context(), orcaDatabase(), 50, 90)
+	first, next, err := readCodexSettlements(t.Context(), orcaDatabase(), 50, 90, "", "", 2)
+	if err != nil || len(first) != 2 || next != manualChat {
+		t.Fatalf("first page: %+v, %q: %v", first, next, err)
+	}
+	second, _, err := readCodexSettlements(t.Context(), orcaDatabase(), 50, 90, next, "", 2)
+	items := append(first, second...)
 	if err != nil || len(items) != 3 {
 		t.Fatalf("expected three current conversations, got %+v: %v", items, err)
 	}
-	order := []string{"bot", "bot", "project"}
+	order := []string{"project", "bot", "bot"}
 	ids := map[string]bool{}
 	for index, item := range items {
 		if item.revision != "turn-current" || ids[item.nativeID] || codexSessionKind(t.Context(), item.orcaID) != order[index] {
@@ -244,10 +249,10 @@ func TestCodexSettlementsGiveEachConversationItsOwnLatestNativeTurn(t *testing.T
 			return nil
 		},
 	}
-	observed := make(map[[2]string]codexObservation)
+	observed := codexObservation{done: make(map[codexSettlement]struct{})}
 	for tick := range 6 {
-		i.observeCodexSettlements(t.Context(), recover, observed, time.UnixMilli(50),
-			time.UnixMilli(90).Add(codexHookGrace+time.Duration(tick)*3*time.Second))
+		i.observeCodexSettlements(t.Context(), recover, &observed, orcaDatabase(), 50,
+			time.UnixMilli(90).Add(24*time.Hour+time.Duration(tick)*3*time.Second))
 	}
 	if polls != 5 || attached != 1 {
 		t.Fatalf("expected one attachment after four pending polls, got polls=%d attachments=%d", polls, attached)

@@ -61,7 +61,7 @@ func TestTitleValidationFailureRetriesNextNewTurnAfterRestart(t *testing.T) {
 	clock.Store(time.Now().UnixMilli())
 	var calls atomic.Int32
 	configure := func(e *Engine) {
-		e.now = func() time.Time { return time.UnixMilli(clock.Load()) }
+		e.setTestClock(func() time.Time { return time.UnixMilli(clock.Load()) })
 		e.generate = func(_ context.Context, req attemptRequest, start func() error) modelResult {
 			if err := start(); err != nil {
 				t.Error(err)
@@ -190,7 +190,7 @@ func TestConfirmationAfterValidationFailureWaitsForSubstantiveTurn(t *testing.T)
 	var clock atomic.Int64
 	var calls atomic.Int32
 	clock.Store(time.Now().UnixMilli())
-	e.now = func() time.Time { return time.UnixMilli(clock.Load()) }
+	e.setTestClock(func() time.Time { return time.UnixMilli(clock.Load()) })
 	e.generate = func(_ context.Context, _ attemptRequest, start func() error) modelResult {
 		if err := start(); err != nil {
 			t.Error(err)

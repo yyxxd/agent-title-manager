@@ -1,0 +1,66 @@
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"time"
+)
+
+func (e *Engine) now() time.Time {
+	if clock := e.clock.Load(); clock != nil {
+		return (*clock)()
+	}
+	return time.Now()
+}
+
+// The adapter reads the version before checking its native snapshot. The
+// engine compares it in the same transaction that changes the session.
+type eventObservation struct {
+	Version string `json:"version"`
+	Scope   string `json:"scope"`
+}
+
+type accepted struct {
+	Accepted        bool   `json:"accepted"`
+	Status          string `json:"status,omitempty"`
+	SyncStatus      string `json:"syncStatus,omitempty"`
+	EventRevision   string `json:"-"`
+	SessionRevision string `json:"-"`
+}
+
+func EventWasAccepted(result any) bool {
+	value, ok := result.(accepted)
+	return !ok || value.Accepted && value.Status == ""
+}
+
+func observationState(ctx context.Context, q queryer, agent, session string) (eventObservation, error) {
+	var state eventObservation
+	err := q.QueryRowContext(ctx, `SELECT version,scope FROM ingress_observations WHERE agent=? AND session_id=?`, agent, session).
+		Scan(&state.Version, &state.Scope)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return state, err
+}
+
+func (e *Engine) eventEligibility(ctx context.Context, p sessionRequest) (titleEligibility, error) {
+	return transact(ctx, e.db, func(tx *sql.Tx) (titleEligibility, error) {
+		eligibility, err := e.titleEligibility(ctx, tx, p)
+		if err != nil {
+			return eligibility, err
+		}
+		state, err := observationState(ctx, tx, p.Agent, p.SessionID)
+		eligibility.ObservationVersion = &state.Version
+		return eligibility, err
+	})
+}
+
+func advanceObservation(ctx context.Context, tx *sql.Tx, agent, session, scope string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO ingress_observations(agent,session_id,version,scope) VALUES(?,?,?,?)
+		ON CONFLICT(agent,session_id) DO UPDATE SET version=excluded.version,
+		scope=CASE WHEN ingress_observations.scope='' THEN excluded.scope ELSE ingress_observations.scope END`,
+		agent, session, rand.Text(), scope)
+	return err
+}

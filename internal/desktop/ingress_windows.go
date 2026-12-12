@@ -13,6 +13,7 @@ import (
 type eventKey struct {
 	agent, session, revision string
 	nativeOnly               bool
+	inbox                    string
 }
 type pendingEvent struct {
 	key             eventKey
@@ -25,20 +26,20 @@ type eventIngress struct {
 	queue        chan pendingEvent
 	mutex        sync.Mutex
 	pending      map[eventKey]struct{}
-	sessionLocks map[string]*sync.Mutex
 	sessionTails map[string]chan struct{}
 	late         *lateBindings
 	workers      sync.WaitGroup
 	pumpCancel   context.CancelFunc
 	pumpDone     chan struct{}
+	pumpWake     chan struct{}
 }
 
 func startIngress(parent context.Context, backend Backend) *eventIngress {
 	pumpCtx, pumpCancel := context.WithCancel(parent)
 	ingress := &eventIngress{
 		done: make(chan struct{}), queue: make(chan pendingEvent, 24),
-		pending: make(map[eventKey]struct{}), sessionLocks: make(map[string]*sync.Mutex), sessionTails: make(map[string]chan struct{}), late: startLateBindings(parent, backend),
-		pumpCancel: pumpCancel, pumpDone: make(chan struct{}),
+		pending: make(map[eventKey]struct{}), sessionTails: make(map[string]chan struct{}), late: startLateBindings(parent, backend),
+		pumpCancel: pumpCancel, pumpDone: make(chan struct{}), pumpWake: make(chan struct{}, 1),
 	}
 	workerCount := 1
 	if backend.InboxEnqueue != nil {
@@ -79,17 +80,30 @@ func (s *Service) pluginEvent(ctx context.Context, method string, params json.Ra
 		return nil, errors.New("Agent 插件未启用或目前不可用")
 	}
 	if method == "event.eligibility" {
-		canonical, err := canonicalParams(fields, "agent", "sessionId")
+		canonical, err := canonicalParams(fields, "agent", "sessionId", "revision")
 		if err != nil {
 			return nil, err
 		}
 		return s.backend.Engine(ctx, method, canonical)
 	}
 	if method != "event.submit" {
-		if method == "title.claim" && s.ingress.sessionPending(agent, fieldString(fields, "sessionId")) {
-			return map[string]any{"candidate": nil, "status": "ingress_pending"}, nil
+		if method == "title.claim" {
+			session := fieldString(fields, "sessionId")
+			pending := false
+			if s.backend.InboxPending != nil {
+				var err error
+				pending, err = s.backend.InboxPending(ctx, agent, session, fieldString(fields, "revision"))
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				pending = s.ingress.sessionPending(agent, session)
+			}
+			if pending {
+				return map[string]any{"candidate": nil, "status": "ingress_pending"}, nil
+			}
 		}
-		canonical, err := canonicalParams(fields, "agent", "sessionId", "currentTitle", "revision", "id", "observedTitle")
+		canonical, err := canonicalParams(fields, "agent", "sessionId", "currentTitle", "revision", "id", "observedTitle", "sourceScope", "writeToken", "nativeWriteProtocol")
 		if err != nil {
 			return nil, err
 		}
@@ -97,28 +111,37 @@ func (s *Service) pluginEvent(ctx context.Context, method string, params json.Ra
 		if err == nil && method == "title.ack" && s.backend.orcaEnabled(ctx, agent) {
 			if eventRevision, sessionRevision, unbound := engine.UnboundAckRevisions(result); unbound {
 				s.ingress.late.enqueue(agent, fieldString(fields, "sessionId"), eventRevision, sessionRevision,
-					fieldString(fields, "id"), fieldString(fields, "observedTitle"))
+					fieldString(fields, "id"), fieldString(fields, "observedTitle"), fieldString(fields, "sourceScope"))
 			}
 		}
 		return result, err
 	}
-	key := eventKey{agent, fieldString(fields, "sessionId"), fieldString(fields, "revision"), string(fields["nativeTitleOnly"]) == "true"}
+	key := eventKey{agent: agent, session: fieldString(fields, "sessionId"), revision: fieldString(fields, "revision"), nativeOnly: string(fields["nativeTitleOnly"]) == "true"}
 	if key.session == "" || key.revision == "" {
 		return nil, errors.New("缺少会话 ID 或版本")
 	}
 	event := pendingEvent{key: key, fields: fields}
 	event.probe = event.needsBinding() && s.backend.orcaEnabled(ctx, agent)
+	delete(fields, "ingressKey")
+	if key.nativeOnly && !event.probe {
+		return map[string]bool{"accepted": true}, nil
+	}
 	if s.backend.InboxEnqueue != nil {
-		entry, duplicate, err := s.backend.InboxEnqueue(ctx, engine.InboxKey(key.agent, key.session, key.revision, key.nativeOnly), key.agent, key.session, fields)
+		entry, duplicate, err := s.backend.InboxEnqueue(ctx, engine.SubmissionInboxKey(key.agent, key.session, key.revision, key.nativeOnly, fields), key.agent, key.session, fields)
 		if err != nil {
 			return nil, err
 		}
 		if duplicate {
-			return map[string]any{"accepted": true, "status": entry.Status, "duplicate": true}, nil
+			return map[string]any{"accepted": entry.Status != engine.InboxTerminalFailed, "status": entry.Status, "duplicate": true}, nil
 		}
-	}
-	if key.nativeOnly && !event.probe {
-		return map[string]bool{"accepted": true}, nil
+		event.key.inbox = entry.IdempotencyKey
+		if s.backend.InboxClaimDue != nil {
+			select {
+			case s.ingress.pumpWake <- struct{}{}:
+			default:
+			}
+			return map[string]any{"accepted": true, "status": "ingress_pending"}, nil
+		}
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -149,7 +172,7 @@ func (ingress *eventIngress) add(event pendingEvent) (queued, duplicate bool, er
 	if _, found := ingress.pending[event.key]; found {
 		return true, true, nil
 	}
-	if !event.probe && !ingress.hasSession(event.key) {
+	if event.key.inbox == "" && !event.probe && !ingress.hasSession(event.key) {
 		return false, false, nil
 	}
 	session := event.key.agent + "\x00" + event.key.session
@@ -195,8 +218,9 @@ func (event pendingEvent) forward(ctx context.Context, backend Backend, late *la
 		}
 		bindingCtx, cancel := context.WithTimeout(ctx, timeout)
 		binding, approved := resolve(bindingCtx, agent, event.key.session, event.handle(), event.hint())
+		bound = approved && backend.bindingMatchesScope(bindingCtx, agent, event.key.session, binding, event.sourceScope())
 		cancel()
-		bound = approved && backend.orcaEnabled(ctx, agent)
+		bound = bound && backend.orcaEnabled(ctx, agent)
 		if bound {
 			event.setBinding(binding)
 		}
@@ -223,13 +247,26 @@ func (event pendingEvent) forward(ctx context.Context, backend Backend, late *la
 	if err != nil {
 		return err
 	}
-	_, err = backend.Engine(ctx, "event.submit", params)
-	if err == nil && !event.key.nativeOnly {
+	result, err := backend.Engine(ctx, "event.submit", params)
+	if err == nil && !event.key.nativeOnly && engine.EventWasAccepted(result) {
 		late.remember(event, event.probe && !bound && backend.orcaEnabled(ctx, agent))
 	}
 	return err
 }
+func (backend Backend) bindingMatchesScope(ctx context.Context, agent, session string, binding orcasync.Binding, scope string) bool {
+	return scope == "" || backend.BindingMatchesScope != nil && backend.BindingMatchesScope(ctx, agent, session, binding, scope)
+}
 func (event pendingEvent) handle() string { return fieldString(event.fields, "nativeHandle") }
+func (event pendingEvent) sourceScope() string {
+	if event.key.nativeOnly {
+		return fieldString(event.fields, "sourceScope")
+	}
+	var observation struct {
+		Scope string `json:"scope"`
+	}
+	_ = json.Unmarshal(event.fields["observation"], &observation)
+	return observation.Scope
+}
 func (event pendingEvent) hint() string {
 	wire, ok := event.fields["hostSessionHint"]
 	if !ok {

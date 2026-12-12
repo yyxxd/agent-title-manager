@@ -21,6 +21,9 @@ const (
 var defaultTitles = map[string]string{"codex": "Codex Chat", "claude": "Claude Chat", "pi": "Pi Chat", "antigravity": "Antigravity Chat"}
 
 func resolvePlaceOrigin(ctx context.Context, at place, database func(context.Context, string, string, string) string) string {
+	if !readablePlaceTitle(at) {
+		return titleUnknown
+	}
 	if at.Kind == "terminal" {
 		return terminalOrigin(at, at.Agent)
 	}
@@ -32,7 +35,7 @@ func terminalOrigin(at place, agent string) string {
 	if at.Title != nil {
 		title = *at.Title
 	}
-	if strings.TrimSpace(title) == "" {
+	if title == "" {
 		return titleAuto
 	}
 	common := map[string]bool{"terminal": true, "pwsh": true, "pwsh.exe": true, "powershell": true, "powershell.exe": true, "cmd": true, "cmd.exe": true, "bash": true, "zsh": true, "sh": true, "agy": true, "agy.exe": true, "antigravity": true, "pi": true, "pi.exe": true}
@@ -116,9 +119,6 @@ func readNameRecord(ctx context.Context, db *sql.DB, id string) (nameRecord, boo
 }
 
 func (r nameRecord) origin(agent, displayed string) string {
-	if agent == "antigravity" && r.sourceType.String == "text" && r.source.String == "user" {
-		return titleManual
-	}
 	if r.nameType.String == "text" && r.sourceType.String == "text" && r.name.String == displayed {
 		if r.source.String == "user" {
 			return titleManual

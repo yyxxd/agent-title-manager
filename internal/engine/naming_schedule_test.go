@@ -134,10 +134,11 @@ func TestManualObservationCancelsInitialAttemptBeforeCorrection(t *testing.T) {
 	}
 }
 
-func TestNewTurnCancelsAlreadyNamedInFlightRequest(t *testing.T) {
+func TestNamedBurstKeepsOneRequestAndOnlyEvaluatesLatest(t *testing.T) {
 	e := engineAt(t, t.TempDir(), nil)
-	started, canceled := make(chan struct{}), make(chan struct{})
+	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
+	var canceled atomic.Bool
 	e.generate = func(ctx context.Context, _ attemptRequest, start func() error) modelResult {
 		if err := start(); err != nil {
 			t.Error(err)
@@ -145,9 +146,12 @@ func TestNewTurnCancelsAlreadyNamedInFlightRequest(t *testing.T) {
 		}
 		if calls.Add(1) == 1 {
 			close(started)
-			<-ctx.Done()
-			close(canceled)
-			return modelResult{status: "interrupted"}
+			select {
+			case <-ctx.Done():
+				canceled.Store(true)
+			case <-release:
+			}
+			return modelResult{status: "completed", decision: decision{Action: "rename", Title: "late-result"}}
 		}
 		return modelResult{status: "completed", decision: decision{Action: "keep"}}
 	}
@@ -155,15 +159,60 @@ func TestNewTurnCancelsAlreadyNamedInFlightRequest(t *testing.T) {
 	p.TitleOrigin = "auto"
 	call[accepted](t, e, "event.submit", p)
 	waitNamingSignal(t, started)
-	p.Revision = "new"
-	p.Turns[0].Text = "不同的工作"
-	call[accepted](t, e, "event.submit", p)
-	waitNamingSignal(t, canceled)
-	eventually(t, func() bool { return revisionRecord(t, e, "new").Status == "kept" })
-	stale := revisionRecord(t, e, "old")
-	if stale.Status != "stale" || len(stale.Attempts) != 1 || stale.Attempts[0].Status != "interrupted" || calls.Load() != 2 {
-		t.Fatalf("supersession: %+v, %d calls", stale, calls.Load())
+	for i := range 50 {
+		p.Revision = fmt.Sprintf("burst-%02d", i+1)
+		p.Turns[0].Text = "不同的工作 " + p.Revision
+		call[accepted](t, e, "event.submit", p)
 	}
+	var pending int
+	if err := e.db.QueryRow("SELECT count(*) FROM events WHERE status='queued'").Scan(&pending); err != nil || pending != 1 {
+		t.Errorf("expected one pending review, got %d (%v)", pending, err)
+	}
+	close(release)
+	eventually(t, func() bool { return revisionRecord(t, e, "burst-50").Status == "kept" })
+	var stale, attempt string
+	err := e.db.QueryRow(`SELECT e.status,a.status FROM events e JOIN attempts a ON e.id=a.event_id WHERE e.revision='old'`).Scan(&stale, &attempt)
+	if err != nil || stale != "stale" || attempt != "completed" || canceled.Load() || calls.Load() != 2 {
+		t.Fatalf("supersession: status=%s attempt=%s canceled=%t requests=%d err=%v", stale, attempt, canceled.Load(), calls.Load(), err)
+	}
+	t.Logf("50 updates, %d provider starts and one latest queued review", calls.Load())
+}
+
+func TestPiFirstCandidateRequiresCurrentLeafRevision(t *testing.T) {
+	e := engineAt(t, t.TempDir(), nil)
+	var starts atomic.Int32
+	var release = make(chan struct{})
+	e.generate = func(ctx context.Context, _ attemptRequest, start func() error) modelResult {
+		if err := start(); err != nil {
+			t.Error(err)
+			return modelResult{status: "failed"}
+		}
+		if starts.Add(1) == 2 {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+		return modelResult{status: "completed", decision: decision{Action: "rename", Title: goodTitle}}
+	}
+	p := event("opaque-leaf-a", "")
+	p.Agent = "pi"
+	call[accepted](t, e, "event.submit", p)
+	eventually(t, func() bool { return revisionRecord(t, e, p.Revision).Status == "candidate" })
+	old := call[claimResponse](t, e, "title.claim", claimRequest{p.Agent, p.SessionID, "", p.Revision})
+	if old.Candidate == nil {
+		t.Fatal("first leaf did not have a candidate")
+	}
+	p.Revision = "opaque-leaf-b"
+	call[accepted](t, e, "event.submit", p)
+	if got := call[claimResponse](t, e, "title.claim", claimRequest{p.Agent, p.SessionID, "", p.Revision}); got.Candidate != nil {
+		t.Fatalf("reused a title from an unproven leaf: %+v", got)
+	}
+	if got := call[accepted](t, e, "title.ack", ackRequest{p.Agent, p.SessionID, old.Candidate.ID, old.Candidate.Title}); got.Accepted {
+		t.Fatalf("old leaf claim remained writable: %+v", got)
+	}
+	close(release)
+	eventually(t, func() bool { return revisionRecord(t, e, p.Revision).Status == "candidate" })
 }
 
 func TestNamingThrottleCountsOnlyEligibleFollowUpsAndRespectsBypasses(t *testing.T) {
@@ -171,7 +220,7 @@ func TestNamingThrottleCountsOnlyEligibleFollowUpsAndRespectsBypasses(t *testing
 	e := engineAt(t, dir, nil)
 	var clock atomic.Int64
 	clock.Store(time.Now().UnixMilli())
-	e.now = func() time.Time { return time.UnixMilli(clock.Load()) }
+	e.setTestClock(func() time.Time { return time.UnixMilli(clock.Load()) })
 	var calls atomic.Int32
 	httpProvider(t, e, func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
@@ -215,7 +264,7 @@ func TestNamingThrottleCountsOnlyEligibleFollowUpsAndRespectsBypasses(t *testing
 				t.Fatal(err)
 			}
 			e = engineAt(t, dir, nil)
-			e.now = func() time.Time { return time.UnixMilli(clock.Load()) }
+			e.setTestClock(func() time.Time { return time.UnixMilli(clock.Load()) })
 		}
 	}
 	clock.Add(recheckCooldown.Milliseconds())

@@ -81,12 +81,16 @@ func TestAntigravityTerminalSyncRetriesMappingAndRequiresSinglePane(t *testing.T
 	const id, target = "terminal_chat", "ATM 自动标题"
 	for _, c := range []struct {
 		name, title, expected string
+		scope                 string
 		split                 bool
+		want                  error
 		wantWrite             bool
 	}{
-		{"delayed mapping", "agy", "agy", false, true},
-		{"manual title", "my work", "agy", false, false},
-		{"split tab", "agy", "agy", true, false},
+		{name: "delayed mapping", title: "agy", expected: "agy", wantWrite: true},
+		{name: "verified account", title: "agy", expected: "agy", scope: "own-account", wantWrite: true},
+		{name: "different account", title: "agy", expected: "agy", scope: "other-account", want: ErrNativePending},
+		{name: "manual title", title: "my work", expected: "agy", scope: "own-account", want: ErrSkipped},
+		{name: "split tab", title: "agy", expected: "agy", scope: "own-account", split: true, want: ErrSkipped},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			title, probes, writes := c.title, 0, 0
@@ -129,11 +133,24 @@ func TestAntigravityTerminalSyncRetriesMappingAndRequiresSinglePane(t *testing.T
 				return json.Marshal(map[string]any{"ok": true, "result": result})
 			}
 			read := func(context.Context, string, string, string) (string, error) { return target, nil }
-			err := syncVerified(context.Background(), run, id, c.expected, target, "antigravity", nativeFixture, nativeFixture, read)
+			i := Integration{ReadNativeInScope: func(_ context.Context, agent, session, handle, scope string) (string, error) {
+				if agent != "antigravity" || session != nativeFixture || handle != session || scope != "own-account" {
+					return "", ErrNativePending
+				}
+				return target, nil
+			}}
+			if c.scope != "" {
+				read = func(context.Context, string, string, string) (string, error) {
+					t.Fatal("scoped terminal attempted an unscoped read")
+					return "", ErrNativePending
+				}
+			}
+			err := syncWithChecks(t.Context(), run, id, c.expected, target, "antigravity", nativeFixture, nativeFixture,
+				syncChecks{read: read, origin: databaseOrigin, scope: c.scope, readScoped: i.readScopedTerminal})
 			if c.wantWrite && (err != nil || probes != 3 || writes != 1 || title != target) {
 				t.Fatalf("status %v, mapping probes %d, rename calls %d", err, probes, writes)
 			}
-			if !c.wantWrite && (!errors.Is(err, ErrSkipped) || writes != 0 || title != c.title) {
+			if !c.wantWrite && (!errors.Is(err, c.want) || writes != 0 || title != c.title) {
 				t.Fatalf("protected terminal changed: %v, %d writes", err, writes)
 			}
 		})

@@ -1,4 +1,4 @@
-import { ack, bridge, fingerprint, isTextConfirmation, nativeOrigin, readRuntime, recentTurns, safeID, hostSessionHint, submitEvent, submitNative, textOf, waitCandidate } from "./client.mjs";
+import { ack, authorizeWrite, bridge, fingerprint, isTextConfirmation, nativeOrigin, readRuntime, recentTurns, safeID, hostSessionHint, sourceScope, submitEvent, submitNative, textOf, waitCandidate } from "./client.mjs";
 
 const userMessage = entry => entry.type === "message" && entry.message.role === "user";
 
@@ -7,6 +7,7 @@ function snapshot(pi, ctx, startLeaf) {
   const leaf = ctx.sessionManager.getLeafId();
   if (!safeID(sessionId)) return undefined;
   const currentTitle = pi.getSessionName() ?? "";
+  const nativeHandle = ctx.sessionManager.getSessionFile();
   const branch = ctx.sessionManager.getBranch();
   const messages = branch
     .filter(entry => entry.type === "message" && ["user", "assistant"].includes(entry.message.role))
@@ -18,7 +19,7 @@ function snapshot(pi, ctx, startLeaf) {
   return {
     agent: "pi", sessionId, revision: fingerprint(leaf, turns), currentTitle,
     titleOrigin: nativeOrigin(currentTitle), project: ctx.cwd, turns,
-    nativeHandle: ctx.sessionManager.getSessionFile(), hostSessionHint: hostSessionHint(),
+    nativeHandle, hostSessionHint: hostSessionHint(), sourceScope: sourceScope(nativeHandle),
     originalGoal: textOf(branch.find(userMessage)?.message.content) || undefined,
     confirmationOnly: (newUsers.length > 0 && newUsers.every(entry => isTextConfirmation(entry.message.content))) || undefined,
   };
@@ -39,9 +40,11 @@ async function applySettled({ pi, rpc, ctx, signal, setName, resume, startLeaf, 
   const fresh = () => !signal.aborted && ctx.isIdle() && ctx.sessionManager.getSessionId() === state.sessionId &&
     ctx.sessionManager.getLeafId() === leaf && (pi.getSessionName() ?? "") === state.currentTitle;
   if (!resume && !(await submitEvent(rpc, state, { signal, fresh }))?.accepted) return;
-  const { candidate, status } = await waitCandidate(rpc, state, { ...polling, fresh, signal, resume });
+  const { candidate, status } = await waitCandidate(rpc, state, { ...polling, fresh, signal, resume,
+    refresh: () => submitEvent(rpc, state, { signal, fresh }) });
   if (status === "failed" && !resume && fresh()) ctx.ui.notify("自动命名失败，当前标题保留。", "warning");
   if (!candidate || !fresh()) return;
+  if (!await authorizeWrite(rpc, state, candidate, signal) || !fresh()) return;
   setName(candidate.title);
   const observed = ctx.sessionManager.getSessionName();
   if (ctx.sessionManager.getSessionId() !== state.sessionId || observed !== candidate.title) return;

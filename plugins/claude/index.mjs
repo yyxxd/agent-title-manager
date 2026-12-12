@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { ack, bridge, readInput, readRuntime, hostSessionHint, submitEvent, submitNative, textOf, validCandidate } from "./client.mjs";
+import { ack, authorizeWrite, bridge, readInput, readRuntime, hostSessionHint, requestCandidate, sourceScope, submitEvent, submitNative, textOf, validCandidate } from "./client.mjs";
 import { identify, originalGoal, readObservedTitle, snapshot } from "./transcript.mjs";
 
 const START_SOURCES = new Set(["startup", "resume", "fork"]);
@@ -23,7 +23,8 @@ async function submitStop(input, identified, rpc) {
   do {
     const state = snapshot(identified, input);
     if (state?.revision && state.turns.length && (!finishing || state.turns.at(-1)?.text === finishing)) {
-      await submitEvent(rpc, { ...state, hostSessionHint: hostSessionHint(), originalGoal: originalGoal(identified) }, { fresh: () => {
+      await submitEvent(rpc, { ...state, sourceScope: sourceScope(identified.configDir),
+        hostSessionHint: hostSessionHint(), originalGoal: originalGoal(identified) }, { fresh: () => {
         const current = snapshot(identified, input);
         return current?.revision === state.revision && current.currentTitle === state.currentTitle;
       } });
@@ -41,7 +42,7 @@ async function confirm(input, identified, rpc) {
     const title = readObservedTitle(identified);
     if (title === input.title) {
       try {
-        await ack(rpc, { agent: "claude", sessionId: identified.sessionId }, input, title);
+        await ack(rpc, { agent: "claude", sessionId: identified.sessionId, sourceScope: sourceScope(identified.configDir) }, input, title);
         return;
       }
       catch (error) { if (Date.now() >= deadline) throw error; }
@@ -64,7 +65,8 @@ export async function handleClaude(mode, input, rpc, runBackground = background,
     const native = snapshot(identified, input);
     if (native?.currentTitle) {
       if (snapshot(identified, input)?.currentTitle === native.currentTitle) {
-        await submitNative(rpc, { ...native, revision: native.revision ?? "session-start", hostSessionHint: hostSessionHint() });
+        await submitNative(rpc, { ...native, revision: native.revision ?? "session-start",
+          sourceScope: sourceScope(identified.configDir), hostSessionHint: hostSessionHint() });
       }
     }
     return {};
@@ -83,13 +85,16 @@ export async function handleClaude(mode, input, rpc, runBackground = background,
     return {};
   }
   if (!state?.revision) return {};
-  const { agent, sessionId, revision, currentTitle } = state;
-  const { candidate } = (await rpc("title.claim", { agent, sessionId, revision, currentTitle })) ?? {};
+  const { sessionId, revision, currentTitle } = state;
+  const scoped = { ...state, sourceScope: sourceScope(identified.configDir) };
+  const { candidate } = (await requestCandidate(rpc, scoped)) ?? {};
   if (!validCandidate(candidate, state)) return {};
+  if (!await authorizeWrite(rpc, scoped, candidate)) return {};
   const latest = snapshot(identified, input);
   if (latest?.currentTitle !== currentTitle || latest?.revision !== revision) return {};
   runBackground("confirm", { session_id: sessionId, transcript_path: identified.path,
-    id: candidate.id, title: candidate.title, baseTitle: currentTitle });
+    id: candidate.id, title: candidate.title, baseTitle: currentTitle,
+    ...(candidate.writeToken && { writeToken: candidate.writeToken }) });
   return { hookSpecificOutput: { hookEventName: start ? "SessionStart" : "UserPromptSubmit", sessionTitle: candidate.title } };
 }
 

@@ -12,7 +12,8 @@ func TestDateRangeIncludesBothLocalDaysAndPreservesUsage(t *testing.T) {
 	local := time.FixedZone("UTC+8", 8*60*60)
 	start := time.Date(2026, 10, 1, 0, 0, 0, 0, local)
 	end := start.AddDate(0, 1, 0)
-	statsEngine := &Engine{db: e.db, now: func() time.Time { return end }}
+	statsEngine := &Engine{db: e.db}
+	statsEngine.setTestClock(func() time.Time { return end })
 	const insert = `INSERT INTO attempts(agent,provider,model,source,requested_tier,status,started,input_tokens,cached_tokens)
 		VALUES('pi','api','range-test','openai_compatible','default','completed',?,5,?)`
 	for i, at := range []time.Time{start.Add(-time.Millisecond), start, end.Add(-time.Millisecond), end} {

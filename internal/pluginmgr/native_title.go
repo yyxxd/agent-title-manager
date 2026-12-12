@@ -2,13 +2,18 @@ package pluginmgr
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 //go:embed read-native-title.mjs
@@ -17,6 +22,10 @@ var nativeTitleScript string
 var ErrNativePending = errors.New("暂时无法读取原生会话标题")
 
 func (m *Manager) ReadNativeTitle(ctx context.Context, agent, sessionID, handle string) (string, error) {
+	return m.ReadNativeTitleInScope(ctx, agent, sessionID, handle, "")
+}
+
+func (m *Manager) ReadNativeTitleInScope(ctx context.Context, agent, sessionID, handle, scope string) (string, error) {
 	enabled, err := m.Enabled(ctx, agent)
 	if err != nil {
 		return "", err
@@ -29,6 +38,19 @@ func (m *Manager) ReadNativeTitle(ctx context.Context, agent, sessionID, handle 
 			handle, err = locatePiTitleSession(ctx, sessionID)
 			if err != nil {
 				return "", err
+			}
+		}
+		if scope != "" {
+			canonical, err := filepath.EvalSymlinks(handle)
+			if err != nil {
+				return "", ErrNativePending
+			}
+			if runtime.GOOS == "windows" {
+				canonical = strings.ToLower(canonical)
+			}
+			hash := sha256.Sum256([]byte(canonical))
+			if hex.EncodeToString(hash[:]) != scope {
+				return "", ErrNativePending
 			}
 		}
 		return ReadPiTitle(ctx, sessionID, handle)
@@ -55,7 +77,7 @@ func (m *Manager) ReadNativeTitle(ctx context.Context, agent, sessionID, handle 
 	if err != nil {
 		return "", err
 	}
-	return adapterTitle(ctx, node, agent, sessionID, m.packageDir(r.release), h.dir)
+	return adapterTitle(ctx, node, agent, sessionID, m.packageDir(r.release), h.dir, "", scope)
 }
 
 func (m *Manager) ReadNativeTitleAt(ctx context.Context, agent, id, root string) (string, error) {
@@ -89,7 +111,8 @@ func adapterTitle(ctx context.Context, node, agent, sessionID, adapterDir, hostD
 	var reply struct {
 		Title *string `json:"title"`
 	}
-	if len(wire) > 8192 || json.Unmarshal(wire, &reply) != nil || reply.Title == nil {
+	if len(wire) > 8192 || !utf8.Valid(wire) || json.Unmarshal(wire, &reply) != nil || reply.Title == nil ||
+		len(*reply.Title) > 2048 || !utf8.ValidString(*reply.Title) || strings.IndexFunc(*reply.Title, unicode.IsControl) >= 0 {
 		return "", errors.New("原生适配器未返回已核验标题")
 	}
 	return *reply.Title, nil

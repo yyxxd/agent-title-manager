@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ack, bridge, nativeOrigin, readInput, readRuntime, safeID, hostSessionHint, submitEvent, submitNative, waitCandidate } from "./client.mjs";
+import { ack, authorizeWrite, bridge, nativeOrigin, readInput, readRuntime, safeID, hostSessionHint, sourceScope, submitEvent, submitNative, waitCandidate } from "./client.mjs";
 import { findCodex, withAppServer } from "./app-server.mjs";
 import { latestTurn, readThread, stopContext } from "./history.mjs";
 
@@ -18,7 +20,7 @@ async function prepare(mode, input, rpc, call, protectionEpoch) {
   const snapshot = {
     agent: "codex", sessionId, revision: input.turn_id ?? "session-start",
     currentTitle: thread.name ?? "", titleOrigin: nativeOrigin(thread.name), project: thread.cwd, hostSessionHint: hostSessionHint(), protectionEpoch,
-    surface: "cli",
+    surface: "cli", sourceScope: sourceScope(process.env.CODEX_HOME || join(homedir(), ".codex")),
   };
   if (mode === "start") {
     if (snapshot.currentTitle && (await readThread(call, sessionId))?.name === snapshot.currentTitle) {
@@ -46,9 +48,10 @@ export async function handleCodex(mode, input, rpc, withNative, polling) {
   let retries = 0;
   const poll = async (method, params, signal) => {
     const reply = await rpc(method, params, signal);
-    if (mode === "stop" && reply?.status === "none" && retries < 2) {
+    if (mode === "stop" && ["none", "stale"].includes(reply?.status) && retries < 2) {
       retries++;
-      await withNative(call => submitEvent(rpc, snapshot, { signal, fresh: () => current(call, snapshot) }));
+      const submitted = await withNative(call => submitEvent(rpc, snapshot, { signal, fresh: () => current(call, snapshot) }));
+      if (submitted?.accepted && reply.status === "stale") return { status: "ingress_pending" };
     }
     return reply;
   };
@@ -61,6 +64,7 @@ export async function handleCodex(mode, input, rpc, withNative, polling) {
       }
       return;
     }
+    if (!await authorizeWrite(rpc, snapshot, candidate) || !await current(call, snapshot)) return;
     await call("thread/name/set", { threadId: snapshot.sessionId, name: candidate.title });
     const observed = await readThread(call, snapshot.sessionId);
     if (observed?.name === candidate.title) await ack(rpc, snapshot, candidate, observed.name);

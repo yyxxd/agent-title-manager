@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -35,11 +36,11 @@ type Engine struct {
 	reasoningCatalog    reasoningCatalogCache
 	syncer              func(context.Context, string, string, string) error
 	isEnabled           func(context.Context, string) bool
-	now                 func() time.Time
+	clock               atomic.Pointer[func() time.Time]
 	syncRetryDelays     []time.Duration
 	retryMu             sync.RWMutex
 	activeMu            sync.Mutex
-	activeModel         *activeModel
+	activeModels        map[modelSession]*activeModel
 	changeMu            sync.RWMutex
 	onChange            []func(ChangeEvent)
 }
@@ -57,7 +58,7 @@ func (e *Engine) getSyncRetryDelays() []time.Duration {
 	return delays
 }
 
-// Open starts one durable worker per queue. dataDir belongs to a single running engine.
+// Open starts the durable workers. dataDir belongs to a single running engine.
 func Open(dataDir string, syncer func(context.Context, string, string, string) error, enabled ...func(context.Context, string) bool) (*Engine, error) {
 	if dataDir == "" {
 		return nil, errors.New("缺少数据目录")
@@ -93,20 +94,23 @@ func Open(dataDir string, syncer func(context.Context, string, string, string) e
 	}
 	readDB.SetMaxOpenConns(4)
 	ctx, cancel := context.WithCancel(context.Background())
-	e := &Engine{db: db, readDB: readDB, dir: dataDir, lock: lock, ctx: ctx, cancel: cancel, now: time.Now,
+	e := &Engine{db: db, readDB: readDB, dir: dataDir, lock: lock, ctx: ctx, cancel: cancel,
 		syncRetryDelays: []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second},
 		modelWake:       make(chan struct{}, 1), syncWake: make(chan struct{}, 1), syncer: syncer,
+		activeModels:     make(map[modelSession]*activeModel),
 		catalogSnapshots: loadCatalogCache(dataDir)}
 	e.generate = e.runProvider
 	e.catalog = e.subscriptionModels
 	if len(enabled) == 1 {
 		e.isEnabled = enabled[0]
 	}
-	e.wg.Add(1)
-	go e.worker(e.modelWake, e.processModel)
+	for range modelWorkers {
+		e.wg.Add(1)
+		go e.worker(e.modelWake, e.processModel)
+	}
 	if syncer != nil {
 		e.wg.Add(1)
-		go e.worker(e.syncWake, e.processSync)
+		go e.syncWorker()
 	}
 	return e, nil
 }
@@ -159,13 +163,6 @@ func signal(ch chan struct{}) {
 	}
 }
 
-type accepted struct {
-	Accepted        bool   `json:"accepted"`
-	SyncStatus      string `json:"syncStatus,omitempty"`
-	EventRevision   string `json:"-"`
-	SessionRevision string `json:"-"`
-}
-
 // Handle dispatches RPC for the trusted host. Bridge callers must pass a separate allowlist.
 func (e *Engine) Handle(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	value, err := e.handle(ctx, method, params)
@@ -184,7 +181,7 @@ func (e *Engine) handle(ctx context.Context, method string, params json.RawMessa
 	}
 	switch method {
 	case "event.eligibility":
-		return dispatch(params, func(p sessionRequest) (titleEligibility, error) { return e.titleEligibility(ctx, e.db, p) })
+		return dispatch(params, func(p sessionRequest) (titleEligibility, error) { return e.eventEligibility(ctx, p) })
 	case "event.submit":
 		if err := requiredParams(params, "currentTitle", "turns"); err != nil {
 			return nil, err
@@ -194,9 +191,11 @@ func (e *Engine) handle(ctx context.Context, method string, params json.RawMessa
 		if err := requiredParams(params, "currentTitle"); err != nil {
 			return nil, err
 		}
-		return dispatch(params, func(p claimRequest) (claimResponse, error) { return e.claim(ctx, p) })
+		return dispatch(params, func(p scopedClaimRequest) (claimResponse, error) { return e.claimWithPermit(ctx, p) })
 	case "title.ack":
-		return dispatch(params, func(p ackRequest) (accepted, error) { return e.ack(ctx, p) })
+		return dispatch(params, func(p scopedAckRequest) (accepted, error) {
+			return e.ackScoped(ctx, p.ackRequest, p.SourceScope, p.WriteToken)
+		})
 	case "title.defer":
 		return dispatch(params, func(p deferredTitle) (accepted, error) { return e.deferTitle(ctx, p) })
 	case "settings.get":

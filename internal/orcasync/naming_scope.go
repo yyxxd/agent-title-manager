@@ -2,9 +2,57 @@ package orcasync
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 )
+
+func nativeScopeDigest(path string) string {
+	if !filepath.IsAbs(path) {
+		return ""
+	}
+	path = filepath.Clean(path)
+	if canonical, err := filepath.EvalSymlinks(path); err == nil {
+		path = canonical
+	} else if !os.IsNotExist(err) {
+		return ""
+	}
+	if runtime.GOOS == "windows" {
+		path = strings.ToLower(path)
+	}
+	sum := sha256.Sum256([]byte(path))
+	return hex.EncodeToString(sum[:])
+}
+
+func (i *Integration) BindingMatchesScope(ctx context.Context, agent, session string, binding Binding, scope string) bool {
+	if scope == "" {
+		return true
+	}
+	if agent == "pi" {
+		return nativeScopeDigest(binding.Handle) == scope
+	}
+	if binding.Surface == "terminal" {
+		_, err := i.readScopedTerminal(ctx, agent, session, binding.Handle, scope)
+		return err == nil
+	}
+	account, err := NativeNamingScope(ctx, agent, session, binding)
+	return err == nil && nativeScopeDigest(account) == scope
+}
+
+func (i *Integration) readScopedTerminal(ctx context.Context, agent, session, handle, scope string) (string, error) {
+	if i.ReadNativeInScope == nil || !nativeID.MatchString(session) || scope == "" ||
+		!validLocator(ctx, i.Validate, agent, session, handle) {
+		return "", ErrNativePending
+	}
+	title, err := i.ReadNativeInScope(ctx, agent, session, handle, scope)
+	if err != nil || !validObservedTitle(title) {
+		return "", ErrNativePending
+	}
+	return title, nil
+}
 
 // NativeNamingScope returns the local account for an independently verified
 // chat binding. A terminal uses the configured adapter's own native locator.

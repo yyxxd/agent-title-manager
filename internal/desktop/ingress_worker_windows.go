@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/yyxxd/agent-title-manager/internal/engine"
@@ -16,18 +15,27 @@ import (
 func sha256Session(session string) [32]byte { return sha256.Sum256([]byte(session)) }
 
 func (event pendingEvent) params(bound bool) (json.RawMessage, error) {
-	fields := []string{"agent", "sessionId", "revision", "currentTitle", "titleOrigin", "nativeTitleOnly", "originalGoal", "confirmationOnly", "substantiveActivity", "project", "turns", "protectionEpoch", "turnCount", "turnId", "surface"}
+	fields := []string{"agent", "sessionId", "revision", "currentTitle", "titleOrigin", "nativeTitleOnly", "originalGoal", "confirmationOnly", "substantiveActivity", "project", "turns", "protectionEpoch", "observation", "sourceScope", "turnCount", "turnId", "surface"}
+	params := make(map[string]json.RawMessage, len(fields)+6)
 	if bound {
 		fields = append(fields, "orcaSessionId", "orcaTitle", "orcaTitleOrigin", "orcaNativeHandle", "sessionKind")
-		if event.key.nativeOnly {
-			identity, err := json.Marshal([]string{event.key.revision, fieldString(event.fields, "orcaSessionId"), fieldString(event.fields, "orcaTitle")})
-			if err != nil {
-				return nil, err
-			}
-			event.fields["revision"], _ = json.Marshal(fmt.Sprintf("%x", sha256.Sum256(identity)))
+	}
+	for _, field := range fields {
+		if value, ok := event.fields[field]; ok {
+			params[field] = value
 		}
 	}
-	return canonicalParams(event.fields, fields...)
+	if event.key.inbox != "" {
+		params["ingressKey"], _ = json.Marshal(event.key.inbox)
+	}
+	if bound && event.key.nativeOnly {
+		identity, err := json.Marshal([]string{event.key.revision, fieldString(event.fields, "orcaSessionId"), fieldString(event.fields, "orcaTitle")})
+		if err != nil {
+			return nil, err
+		}
+		params["revision"], _ = json.Marshal(fmt.Sprintf("%x", sha256.Sum256(identity)))
+	}
+	return json.Marshal(params)
 }
 
 func fieldString(fields map[string]json.RawMessage, key string) string {
@@ -60,6 +68,7 @@ func (ingress *eventIngress) pump(ctx context.Context, backend Backend) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-ingress.pumpWake:
 		}
 	}
 }
@@ -75,19 +84,9 @@ func (ingress *eventIngress) replayDue(ctx context.Context, backend Backend) err
 			_ = backend.InboxUpdate(ctx, entry.IdempotencyKey, engine.InboxTerminalFailed, "invalid_payload", false)
 			continue
 		}
-		event := pendingEvent{key: eventKey{agent: entry.Agent, session: entry.SessionID, revision: fieldString(fields, "revision"), nativeOnly: string(fields["nativeTitleOnly"]) == "true"}, fields: fields}
+		event := pendingEvent{key: eventKey{agent: entry.Agent, session: entry.SessionID, revision: fieldString(fields, "revision"), nativeOnly: string(fields["nativeTitleOnly"]) == "true", inbox: entry.IdempotencyKey}, fields: fields}
 		event.probe = event.needsBinding() && backend.orcaEnabled(ctx, entry.Agent)
-		ingress.mutex.Lock()
-		if _, exists := ingress.pending[event.key]; exists {
-			ingress.mutex.Unlock()
-			continue
-		}
-		select {
-		case ingress.queue <- event:
-			ingress.pending[event.key] = struct{}{}
-			ingress.mutex.Unlock()
-		default:
-			ingress.mutex.Unlock()
+		if _, _, err := ingress.add(event); err != nil {
 			if backend.InboxUpdate != nil {
 				_ = backend.InboxUpdate(ctx, entry.IdempotencyKey, engine.InboxQueued, "", false)
 			}
@@ -103,34 +102,28 @@ func (ingress *eventIngress) run(ctx context.Context, backend Backend) {
 			<-event.ready
 		}
 		session := event.key.agent + "\x00" + event.key.session
-		ingress.mutex.Lock()
-		lock := ingress.sessionLocks[session]
-		if lock == nil {
-			lock = &sync.Mutex{}
-			ingress.sessionLocks[session] = lock
+		key := event.key.inbox
+		if key == "" {
+			key = engine.SubmissionInboxKey(event.key.agent, event.key.session, event.key.revision, event.key.nativeOnly, event.fields)
 		}
-		ingress.mutex.Unlock()
-		lock.Lock()
 		if err := event.forward(ctx, backend, ingress.late); err != nil {
 			log.Printf("ingress forward failed: session_hash=%x error_type=%T", sha256Session(event.key.session), err)
 			if backend.InboxRetry != nil {
-				key := engine.InboxKey(event.key.agent, event.key.session, event.key.revision, event.key.nativeOnly)
 				if _, retryErr := backend.InboxRetry(ctx, key, "external_forward_failed", fieldString(event.fields, "currentTitle"), fieldString(event.fields, "titleOrigin"), event.key.revision); retryErr != nil {
 					log.Printf("ingress retry update failed: session_hash=%x error_type=%T", sha256Session(event.key.session), retryErr)
 				}
 			}
 		} else if backend.InboxUpdate != nil {
-			key := engine.InboxKey(event.key.agent, event.key.session, event.key.revision, event.key.nativeOnly)
 			if updateErr := backend.InboxUpdate(ctx, key, engine.InboxApplied, "", false); updateErr != nil {
 				log.Printf("inbox applied update failed: session_hash=%x error_type=%T", sha256Session(event.key.session), updateErr)
 			}
 		}
-		lock.Unlock()
-		if event.complete != nil {
-			close(event.complete)
-		}
 		ingress.mutex.Lock()
 		delete(ingress.pending, event.key)
+		if ingress.sessionTails[session] == event.complete {
+			delete(ingress.sessionTails, session)
+		}
+		close(event.complete)
 		ingress.mutex.Unlock()
 	}
 }

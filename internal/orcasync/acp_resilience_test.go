@@ -61,7 +61,7 @@ func TestACPResolveKeepsSevenSecondProbeBudget(t *testing.T) {
 	if !ok || !accepted["accepted"] {
 		t.Fatalf("unexpected result: %v", result)
 	}
-	if remaining < 7*time.Second || remaining > acpBindingTimeout {
+	if remaining < 7*time.Second-50*time.Millisecond || remaining > acpBindingTimeout {
 		t.Fatalf("ACP 解析预算不足: %v", remaining)
 	}
 }

@@ -1,10 +1,51 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { submitEvent, waitCandidate, isTextConfirmation } from "../shared/client.mjs";
-import { handleCodex } from "../codex/index.mjs";
+import { authorizeWrite, submitEvent, waitCandidate, isTextConfirmation } from "../shared/client.mjs";
+import { handleCodex as codex } from "../codex/index.mjs";
+
+function handleCodex(mode, input, rpc, native, options) {
+  return codex(mode, input, (method, params, signal) => method === "event.eligibility"
+    ? { epoch: options?.protectionEpoch ?? 0, observationVersion: "fixture-version" }
+    : rpc(method, params, signal), native, options);
+}
+
+test("a stale receipt takes a new eligibility snapshot before rechecking the native round", async () => {
+  const trace = [];
+  let version = 0;
+  const result = await submitEvent(async (method, params) => {
+    if (method === "event.eligibility") {
+      trace.push("eligibility");
+      return { epoch: 7, observationVersion: String(++version) };
+    }
+    trace.push(params.observation.version);
+    assert.equal(params.protectionEpoch, 7);
+    return { accepted: false, status: "stale_observation" };
+  }, { ...state, sourceScope: "fixture-account" }, {
+    fresh: () => { trace.push("native"); return version === 1; },
+    pause: async () => {},
+  });
+  assert.equal(result, undefined);
+  assert.deepEqual(trace, ["eligibility", "native", "1", "eligibility", "native"]);
+});
 
 const state = { agent: "codex", sessionId: "fixture-session", revision: "last", currentTitle: "" };
-const candidate = { id: "claim", title: "新的标题", baseTitle: "", revision: state.revision };
+const candidate = { id: "claim", title: "新的标题", baseTitle: "", revision: state.revision, writeToken: "fixture-token" };
+
+test("scoped writes require an explicit authorization for the claimed permit", async () => {
+  const snapshot = { ...state, sourceScope: "account" };
+  const claim = { ...candidate, writeToken: "durable-permit" };
+  let requests = 0;
+  const rpc = async (method, params) => {
+    assert.equal(method, "title.claim");
+    assert.deepEqual(params, { ...snapshot, nativeWriteProtocol: 1, id: candidate.id, writeToken: claim.writeToken });
+    return { status: ++requests === 1 ? "authorized" : "stale" };
+  };
+  assert.equal(await authorizeWrite(rpc, snapshot, claim), true);
+  assert.equal(await authorizeWrite(rpc, snapshot, claim), false);
+  assert.equal(await authorizeWrite(rpc, snapshot, { ...claim, writeToken: undefined }), false);
+  assert.equal(await authorizeWrite(rpc, state, claim), false);
+  assert.equal(requests, 2);
+});
 
 function clock() {
   let elapsed = 0;
@@ -13,7 +54,7 @@ function clock() {
 }
 
 test("所有已知终态立即停止轮询，恢复时没有同版本记录也立即返回", async () => {
-  for (const status of ["kept", "failed", "interrupted", "stale", "applied", "disabled", "none"]) {
+  for (const status of ["kept", "failed", "interrupted", "stale", "applied", "disabled", "upgrade_required", "none"]) {
     const time = clock();
     let claims = 0;
     const result = await waitCandidate(async () => { claims++; return { candidate: null, status }; }, state,
@@ -28,7 +69,7 @@ test("入口验证、排队和超过 65 秒的生成仍能领取候选", async (
   const time = clock();
   let claims = 0;
   const result = await waitCandidate(async (_, params) => {
-    assert.deepEqual(params, state);
+    assert.deepEqual(params, { ...state, nativeWriteProtocol: 1 });
     claims++;
     if (time.now() < 160_000) return { candidate: null, status: time.now() < 12_000 ? "ingress_pending" : "running" };
     return { candidate, status: "claimed" };
@@ -45,7 +86,7 @@ test("后台等待有上限，后来可用同一 revision 继续领取", async (
   assert.equal(time.now(), 8 * 60_000);
   assert.ok(time.waits.length < 35);
   const recovered = await waitCandidate(async (_, params) => {
-    assert.deepEqual(params, state);
+    assert.deepEqual(params, { ...state, nativeWriteProtocol: 1 });
     return { candidate, status: "claimed" };
   }, state, { resume: true });
   assert.equal(recovered.candidate.id, "claim");
@@ -116,6 +157,10 @@ test("Codex 分页提取原始目标，排队时关闭 App Server，候选到达
       return { accepted: true };
     }
     if (method === "title.claim") {
+      if (params.writeToken === candidate.writeToken) {
+        assert.equal(actives, 1);
+        return { status: "authorized" };
+      }
       assert.equal(actives, 0);
       return time.now() > 110_000 ? { candidate, status: "claimed" } : { candidate: null, status: "queued" };
     }
@@ -124,7 +169,7 @@ test("Codex 分页提取原始目标，排队时关闭 App Server，候选到达
   await handleCodex("stop", { session_id: state.sessionId, turn_id: state.revision }, rpc, withNative, time);
   assert.equal(title, candidate.title);
   const views = nativeReads.filter(([method]) => method === "thread/turns/list").map(([, { itemsView }]) => itemsView);
-  assert.deepEqual(views, ["full", "full", "notLoaded", "notLoaded"]);
+  assert.deepEqual(views, ["full", "full", "notLoaded", "notLoaded", "notLoaded"]);
 });
 
 test("Codex 重开时按实际最新已完成轮次恢复候选，无需重提事件", async () => {
@@ -139,12 +184,13 @@ test("Codex 重开时按实际最新已完成轮次恢复候选，无需重提�
     methods.push(method);
     if (method === "title.claim") {
       assert.equal(params.revision, state.revision);
+      if (params.writeToken === candidate.writeToken) return { status: "authorized" };
       return { candidate, status: "claimed" };
     }
     assert.equal(params.observedTitle, candidate.title);
   };
   await handleCodex("start", { session_id: state.sessionId }, rpc, action => action(api));
-  assert.deepEqual(methods, ["title.claim", "title.ack"]);
+  assert.deepEqual(methods, ["title.claim", "title.claim", "title.ack"]);
   assert.equal(title, candidate.title);
 });
 

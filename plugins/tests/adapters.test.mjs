@@ -4,12 +4,18 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
-import { handleCodex } from "../codex/index.mjs";
-import { handleClaude } from "../claude/index.mjs";
+import { handleCodex as codex } from "../codex/index.mjs";
+import { handleClaude as claude } from "../claude/index.mjs";
 import { identify, readObservedTitle } from "../claude/transcript.mjs";
 import { register } from "../pi/index.js";
 import { nameSession } from "../example/index.mjs";
-import { ack } from "../shared/client.mjs";
+import { ack, sourceScope } from "../shared/client.mjs";
+
+const observed = rpc => (method, params, signal) => method === "event.eligibility"
+  ? { epoch: 0, observationVersion: "fixture-version" } : rpc(method, params, signal);
+const fixtureToken = "fixture-write-token";
+const handleCodex = (mode, input, rpc, ...options) => codex(mode, input, observed(rpc), ...options);
+const handleClaude = (mode, input, rpc, ...options) => claude(mode, input, observed(rpc), ...options);
 
 const native = call => action => action(call);
 const turnId = "fixture-turn";
@@ -26,7 +32,11 @@ test("Codex 按 Stop 的原生 turn 读写，完成原生读回后才确认", as
   const rpc = async (method, params) => {
     methods.push([method, params]);
     if (method === "event.submit") return { accepted: true };
-    if (method === "title.claim") return { candidate: { id: "claim", title: "新标题", baseTitle: "", revision: turnId } };
+    if (method === "title.claim") {
+      assert.equal(params.nativeWriteProtocol, 1);
+      if (params.writeToken === fixtureToken) return { status: "authorized" };
+      return { candidate: { id: "claim", title: "新标题", baseTitle: "", revision: turnId, writeToken: fixtureToken } };
+    }
     assert.equal(title, "新标题");
   };
   const appServer = async (method, params) => {
@@ -35,9 +45,12 @@ test("Codex 按 Stop 的原生 turn 读写，完成原生读回后才确认", as
     return { thread: { id: sessionId, name: title, turns: [latest] } };
   };
   await handleCodex("stop", { session_id: sessionId, turn_id: turnId }, rpc, native(appServer));
-  assert.deepEqual(methods.map(([method]) => method), ["event.submit", "title.claim", "title.ack"]);
+  assert.deepEqual(methods.map(([method]) => method), ["event.submit", "title.claim", "title.claim", "title.ack"]);
+  assert.deepEqual(methods[0][1].observation, { version: "fixture-version", scope: methods[1][1].sourceScope });
+  assert.match(methods[1][1].sourceScope, /^[0-9a-f]{64}$/);
   assert.deepEqual(methods[0][1].turns.map(turn => turn.text), ["修复标题同步", "已修复标题同步"]);
-  assert.equal(methods[2][1].observedTitle, "新标题");
+  assert.equal(methods[3][1].observedTitle, "新标题");
+  assert.equal(methods[3][1].writeToken, fixtureToken);
 });
 
 test("Codex 拒绝旧 Stop 以及候选到达期间更新的原标题", async () => {
@@ -50,7 +63,7 @@ test("Codex 拒绝旧 Stop 以及候选到达期间更新的原标题", async ()
     if (method === "event.submit") return { accepted: true };
     assert.equal(method, "title.claim");
     title = "手动更名";
-    return { candidate: { id: "claim", title: "新标题", baseTitle: "", revision: turnId } };
+    return { candidate: { id: "claim", title: "新标题", baseTitle: "", revision: turnId, writeToken: fixtureToken } };
   };
   await handleCodex("stop", { session_id: sessionId, turn_id: "old" }, async () => assert.fail("旧 Stop 不得提交"), native(reads));
   await handleCodex("stop", { session_id: sessionId, turn_id: turnId }, rpc, native(reads));
@@ -121,19 +134,21 @@ test("Claude Stop 提交，Prompt 返回宿主标题，独立观察者读回才 
     if (method === "event.submit") { submitted = params; return { accepted: true }; }
     if (method === "title.claim") {
       assert.equal(params.revision, submitted.revision);
-      return { candidate: { id: "claim", title: "验证标题", baseTitle: "", revision: params.revision } };
+      assert.equal(params.nativeWriteProtocol, 1);
+      if (params.writeToken === fixtureToken) return { status: "authorized" };
+      return { candidate: { id: "claim", title: "验证标题", baseTitle: "", revision: params.revision, writeToken: fixtureToken } };
     }
-    assert.deepEqual(params, { agent: "claude", sessionId, id: "claim", observedTitle: "验证标题" });
+    assert.deepEqual(params, { agent: "claude", sessionId, id: "claim", observedTitle: "验证标题", sourceScope: sourceScope(root), writeToken: fixtureToken });
   };
   const background = (mode, payload) => tasks.push([mode, payload]);
   await handleClaude("stop", { ...input, hook_event_name: "Stop" }, rpc, background, root);
   const response = await handleClaude("prompt", { ...input, hook_event_name: "UserPromptSubmit" }, rpc, background, root);
   assert.equal(response.hookSpecificOutput.sessionTitle, "验证标题");
-  assert.deepEqual(events, ["event.submit", "title.claim"]);
+  assert.deepEqual(events, ["event.submit", "title.claim", "title.claim"]);
   assert.equal(tasks[0][0], "confirm");
   await writeFile(path, JSON.stringify({ sessionId, type: "custom-title", customTitle: "验证标题" }) + "\n", { flag: "a" });
   await handleClaude(...tasks[0], rpc, background, root);
-  assert.deepEqual(events, ["event.submit", "title.claim", "title.ack"]);
+  assert.deepEqual(events, ["event.submit", "title.claim", "title.claim", "title.ack"]);
 });
 
 test("Claude 新一轮或不同的原生标题阻止写回和确认", async t => {
@@ -281,7 +296,7 @@ function piFixture(initialBranch = [{ type: "message", message: { role: "user", 
     sessionManager: {
       getSessionId: () => sessionId,
       getLeafId: () => leaf,
-      getSessionFile: () => undefined,
+      getSessionFile: () => join(tmpdir(), "atm-pi-fixture.jsonl"),
       getSessionName: () => title,
       getBranch: () => initialBranch,
     },
@@ -296,8 +311,12 @@ test("Pi 只在当前空闲分支应用，读回后确认并通知", async () =>
   let confirmed;
   const completion = new Promise(resolve => { confirmed = resolve; });
   register(pi, async (method, params) => {
+    if (method === "event.eligibility") return { epoch: 0, observationVersion: "fixture-version" };
     if (method === "event.submit") return { accepted: true };
-    if (method === "title.claim") return { candidate: { id: "claim", title: "Pi 新标题", baseTitle: "", revision: params.revision } };
+    if (method === "title.claim") {
+      if (params.writeToken === fixtureToken) return { status: "authorized" };
+      return { candidate: { id: "claim", title: "Pi 新标题", baseTitle: "", revision: params.revision, writeToken: fixtureToken } };
+    }
     confirmed(params);
   });
   assert.equal(listeners.get("agent_settled")({ aborted: false }, ctx), undefined);
@@ -308,6 +327,7 @@ test("Pi 只在当前空闲分支应用，读回后确认并通知", async () =>
 test("Pi 切换分支后丢弃已返回的候选", async () => {
   const { pi, ctx, listeners, nextLeaf, observations } = piFixture();
   register(pi, async (method, params) => {
+    if (method === "event.eligibility") return { epoch: 0, observationVersion: "fixture-version" };
     if (method === "event.submit") return { accepted: true };
     assert.equal(method, "title.claim");
     nextLeaf();
@@ -324,6 +344,7 @@ test("Pi 对 kept 保持静默，failed 只通知一次并保留原标题", asyn
     const { pi, ctx, listeners, observations } = piFixture();
     const methods = [];
     register(pi, async method => {
+      if (method === "event.eligibility") return { epoch: 0, observationVersion: "fixture-version" };
       methods.push(method);
       return method === "event.submit" ? { accepted: true } : { candidate: null, status };
     });
@@ -342,12 +363,15 @@ test("Pi 恢复同一会话时领取迟到候选，无需重新提交", async ()
   const methods = [];
   register(pi, async (method, params) => {
     methods.push(method);
-    if (method === "title.claim") return { candidate: { id: "claim", title: "恢复后领取", baseTitle: "", revision: params.revision } };
+    if (method === "title.claim") {
+      if (params.writeToken === fixtureToken) return { status: "authorized" };
+      return { candidate: { id: "claim", title: "恢复后领取", baseTitle: "", revision: params.revision, writeToken: fixtureToken } };
+    }
     done(params);
   });
   listeners.get("session_start")({ reason: "resume" }, ctx);
   assert.equal((await result).observedTitle, "恢复后领取");
-  assert.deepEqual(methods, ["title.claim", "title.ack"]);
+  assert.deepEqual(methods, ["title.claim", "title.claim", "title.ack"]);
 });
 
 test("Pi 从完整分支提取初始目标，最新纯文本确认和图片分别处理", async () => {
@@ -419,7 +443,7 @@ test("四个发布包都有独立 manifest 和运行入口", async () => {
     assert.equal(manifest.kind, "agent");
     assert.match(await readFile(new URL(manifest.entry, root), "utf8"), /from "\.\/client\.mjs"/);
     if (host !== "external") {
-      assert.equal(manifest.version, { antigravity: "0.4.2", codex: "0.2.4", claude: "0.2.1", pi: "0.2.1" }[id]);
+      assert.equal(manifest.version, { antigravity: "0.4.3", codex: "0.2.5", claude: "0.2.2", pi: "0.2.2" }[id]);
       for (const helper of ["orca.mjs", "orca-binding.mjs"]) {
         await assert.rejects(readFile(new URL(helper, root)), { code: "ENOENT" });
       }

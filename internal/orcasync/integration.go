@@ -4,17 +4,21 @@ import (
 	"context"
 	"strings"
 	"time"
+
+	"github.com/yyxxd/agent-title-manager/internal/engine"
 )
 
 type Gate func(context.Context, string) (bool, error)
 
 type Integration struct {
-	Enabled      Gate
-	Changes      func() <-chan struct{}
-	Validate     NativeHandleValidator
-	ReadNative   NativeTitleReader
-	ReadNativeAt NativeTitleReader
-	MatchManaged func(context.Context, string, string, string, string) (bool, error)
+	Enabled           Gate
+	Changes           func() <-chan struct{}
+	Validate          NativeHandleValidator
+	ReadNative        NativeTitleReader
+	ReadNativeAt      NativeTitleReader
+	ReadNativeInScope func(context.Context, string, string, string, string) (string, error)
+	MatchManaged      func(context.Context, string, string, string, string) (bool, error)
+	ObserverProfile   string
 
 	run    runCLI
 	origin func(context.Context, string, string, string) string
@@ -136,10 +140,16 @@ func (i *Integration) resolve(ctx context.Context, agent, session, handle, hint,
 	}
 	id := strings.TrimPrefix(at.ID, idPrefix)
 	category := ""
-	if at.Kind == "chat" && agent == "codex" {
+	if at.Bot {
+		category = "bot"
+	} else if at.Kind == "chat" && agent == "codex" {
 		category = codexSessionKind(ctx, id)
 	}
-	return Binding{ID: id, Title: *at.Title, Origin: origin, Handle: handle, Kind: category, Surface: at.Kind}, true
+	identity := at.BotOwner
+	if at.Kind == "terminal" {
+		identity = at.PaneKey + "/" + at.Handle
+	}
+	return Binding{ID: id, Title: *at.Title, Origin: origin, Handle: handle, Kind: category, Surface: at.Kind, TargetIdentity: identity}, true
 }
 
 func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, agent, session, handle string) error {
@@ -148,10 +158,32 @@ func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, age
 	}
 	ctx, cancel := i.operation(ctx, agent)
 	defer cancel()
-	lock.Lock()
-	defer lock.Unlock()
+	scope, durable := engine.SyncIntentScope(ctx)
+	if !durable {
+		lock.Lock()
+		defer lock.Unlock()
+	}
 	return syncWithChecks(ctx, i.command(agent), id, expected, title, agent, session, handle, syncChecks{
-		validate: i.Validate, read: i.ReadNative, origin: i.titleOrigin, matchManaged: i.MatchManaged,
+		validate: i.Validate, read: i.ReadNative, readAt: i.ReadNativeAt, origin: i.titleOrigin, matchManaged: i.MatchManaged,
+		scope: scope, readScoped: i.readScopedTerminal,
+		account: func(ctx context.Context, at place) (string, error) {
+			if scope == "" || at.Kind == "terminal" {
+				return "", nil
+			}
+			binding := Binding{ID: strings.TrimPrefix(at.ID, idPrefix), Surface: at.Kind, Handle: handle}
+			account, err := NativeNamingScope(ctx, agent, session, binding)
+			if err != nil || account == "" && agent != "pi" {
+				return "", ErrNativePending
+			}
+			proven := account
+			if agent == "pi" {
+				proven = handle
+			}
+			if nativeScopeDigest(proven) != scope {
+				return "", ErrNativeStale
+			}
+			return account, nil
+		},
 		readChat: func(ctx context.Context, _, session, _ string) (string, error) {
 			if !i.Active(ctx, agent) {
 				return "", ErrSkipped

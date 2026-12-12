@@ -25,8 +25,9 @@ export function identify(input, configDir = process.env.CLAUDE_CONFIG_DIR || joi
   if (!withinRoot(root, location)) return undefined;
   try {
     const path = realpathSync(location);
-    if (!withinRoot(realpathSync(root), path)) return undefined;
-    return { sessionId, path };
+    const canonicalRoot = realpathSync(root);
+    if (!withinRoot(canonicalRoot, path)) return undefined;
+    return { sessionId, path, configDir: dirname(canonicalRoot) };
   } catch (error) {
     if (error.code === "ENOENT") return undefined;
     throw error;

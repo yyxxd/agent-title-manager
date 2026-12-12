@@ -3,28 +3,37 @@ import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
-const [pluginDir] = process.argv.slice(1);
+const [pluginDir, start, after] = process.argv.slice(1);
 const load = name => import(pathToFileURL(join(pluginDir, name)).href);
 const { transcriptPath } = await load("paths.mjs");
 const { completedTurn, identify, snapshot } = await load("transcript.mjs");
 const { processTurn } = await load("index.mjs");
-const { observeSettlements } = await load("settlements.mjs");
+const { observeSettlements, settlementCursor } = await load("settlements.mjs");
 const { diagnostic } = await load("diagnostics.mjs");
+if (typeof settlementCursor !== "function") throw new Error("ACP observer requires the matching Antigravity adapter");
 function match(row, since) {
   const identified = identify({ conversationId: row.native, transcriptPath: transcriptPath(row.root, row.native) }, row.root);
   if (!identified) return;
   const turn = completedTurn(identified);
-  if (!turn?.answer.at || turn.answer.at < since || turn.answer.at > row.at + 5000) return;
+  if (!turn?.answer.at || turn.answer.at <= since || Math.abs(turn.answer.at - row.at) > 5000) return;
   const state = snapshot(identified);
   if (state?.revision === turn.revision) return { identified, state };
 }
 
 const input = createInterface({ input: process.stdin });
 const rpc = parentRPC(input, process.stdout, diagnostic);
+async function readPage(since, after, limit) {
+  const page = await rpc(null, "settlements.page", { since, after, limit });
+  for (const row of page.rows) row.key = JSON.stringify([row.root, row.orca, row.native]);
+  return page;
+}
 const observer = observeSettlements({
-  started: Date.now(), read: since => rpc(null, "settlements.list", { since }),
+  started: Number(start),
+  after,
+  read: readPage,
+  current: async (row, since) => (await rpc(null, "settlements.page", { since, only: row.orca, limit: 1 })).rows[0],
   match,
-  change: row => JSON.stringify([row.orca, row.at, row.root]),
+  change: row => JSON.stringify([row.orca, row.native, row.at, row.root]),
   process: (row, identified, state, options) =>
     processTurn({}, identified, state, (method, params, signal) => rpc(row, method, params, signal), options),
 });

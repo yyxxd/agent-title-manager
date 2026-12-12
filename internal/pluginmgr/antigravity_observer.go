@@ -78,7 +78,7 @@ func (m *Manager) NodeCommand(ctx context.Context, args ...string) (*exec.Cmd, e
 }
 
 func (m *Manager) RunDesktopObserver(ctx context.Context, entry string) error {
-	cmd, err := m.NodeCommand(ctx, entry)
+	cmd, err := m.NodeCommand(ctx, entry, filepath.Dir(m.root))
 	if err != nil {
 		return err
 	}

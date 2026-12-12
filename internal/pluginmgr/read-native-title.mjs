@@ -1,11 +1,20 @@
-import { opendirSync, lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { createReadStream, opendirSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
-const [agent, sessionId, pluginDir, hostDir, explicitRoot] = process.argv.slice(1);
+const [agent, sessionId, pluginDir, hostDir, explicitRoot, expectedScope] = process.argv.slice(1);
 const importAdapter = (filename) => import(pathToFileURL(join(pluginDir, filename)).href);
 
+function matchesScope(path) {
+  if (!expectedScope) return true;
+  const canonical = realpathSync.native(resolve(path));
+  return createHash("sha256").update(process.platform === "win32" ? canonical.toLowerCase() : canonical).digest("hex") === expectedScope;
+}
+
 async function readCodex() {
+  if (!matchesScope(explicitRoot || hostDir)) return;
   const { findCodex, withAppServer } = await importAdapter("app-server.mjs");
   const runtime = JSON.parse(readFileSync(join(pluginDir, "atm-runtime.json"), "utf8"));
   const env = explicitRoot ? { ...process.env, CODEX_HOME: explicitRoot } : process.env;
@@ -43,7 +52,36 @@ async function readClaude() {
   const path = findClaudeTranscript(home);
   if (!path) return undefined;
   const session = identify({ session_id: sessionId, transcript_path: path }, home);
-  return session && readObservedTitle(session);
+  if (!session || !matchesScope(session.configDir ?? home)) return;
+  const before = lstatSync(session.path);
+  if (!before.isFile() || before.size === 0 || before.size > 128 * 1024 * 1024) return;
+  const sidecar = join(dirname(session.path), sessionId, "custom-title.json");
+  const meta = lstatSync(sidecar, { throwIfNoEntry: false });
+  if (meta && (!meta.isFile() || meta.size > 32 * 1024 || realpathSync(sidecar) !== sidecar ||
+      typeof JSON.parse(readFileSync(sidecar, "utf8"))?.customTitle !== "string")) return;
+  let identified = false;
+  const stream = createReadStream(session.path, { encoding: "utf8" });
+  const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      if (line.includes("\ufffd")) return;
+      const entry = JSON.parse(line);
+      if (!entry || typeof entry.type !== "string" ||
+          (entry.type === "custom-title" && typeof entry.customTitle !== "string")) return;
+      if (entry.sessionId === sessionId) identified = true;
+    }
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
+  if (!identified) return;
+  const title = readObservedTitle(session);
+  const after = lstatSync(session.path);
+  const finalMeta = lstatSync(sidecar, { throwIfNoEntry: false });
+  if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs ||
+      meta?.ino !== finalMeta?.ino || meta?.size !== finalMeta?.size || meta?.mtimeMs !== finalMeta?.mtimeMs) return;
+  return title;
 }
 
 async function readAntigravity() {
@@ -52,15 +90,15 @@ async function readAntigravity() {
   const session = explicitRoot
     ? identify({ conversationId: sessionId, transcriptPath: transcriptPath(explicitRoot, sessionId) }, explicitRoot)
     : locateNative(sessionId);
-  return session && readObservedTitle(session);
+  return session && matchesScope(session.appDataDir) ? readObservedTitle(session) : undefined;
 }
 
 try {
-  if (/^[A-Za-z0-9_-]{1,120}$/.test(sessionId)) {
+  if (["codex", "claude", "antigravity"].includes(agent) && /^[A-Za-z0-9_-]{1,120}$/.test(sessionId)) {
     const title = await (agent === "claude" ? readClaude() : agent === "antigravity" ? readAntigravity() : readCodex());
     if (typeof title === "string" && Buffer.byteLength(title) <= 4096) {
       process.stdout.write(JSON.stringify({ title }));
-    } else if (agent === "antigravity") {
+    } else {
       process.exitCode = 1;
     }
   }
