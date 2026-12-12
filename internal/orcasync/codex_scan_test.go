@@ -191,12 +191,54 @@ func TestSettlementPageWrapAmbiguityAndDeadline(t *testing.T) {
 	}
 	i := Integration{Enabled: alwaysEnabled}
 	retry := codexObservation{done: make(map[codexSettlement]struct{})}
-	failed := codexBindingRecovery{find: func(context.Context, string, string, string) (engine.ConfirmedBinding, error) {
+	visits := map[string]int{}
+	first := ""
+	failed := codexBindingRecovery{find: func(probe context.Context, _, session, _ string) (engine.ConfirmedBinding, error) {
+		if _, ok := probe.Deadline(); !ok {
+			t.Fatal("no per-session time bound")
+		}
+		if first == "" {
+			first = session
+		}
+		visits[session]++
+		if session == first {
+			return engine.ConfirmedBinding{}, context.DeadlineExceeded
+		}
+		return engine.ConfirmedBinding{}, nil
+	}}
+	for range 16 {
+		i.observeCodexSettlements(ctx, failed, &retry, path, 0, time.Now())
+	}
+	if len(visits) != 31 || retry.after != "" || len(retry.done) != 0 {
+		t.Fatalf("unfair scan: %d sessions after=%q", len(visits), retry.after)
+	}
+	for id, n := range visits {
+		if n != 2 {
+			t.Fatalf("visits[%s]=%d", id, n)
+		}
+	}
+	canceled, stop := context.WithCancel(ctx)
+	interrupted := codexBindingRecovery{find: func(context.Context, string, string, string) (engine.ConfirmedBinding, error) {
+		stop()
 		return engine.ConfirmedBinding{}, context.DeadlineExceeded
 	}}
-	i.observeCodexSettlements(ctx, failed, &retry, path, 0, time.Now())
+	i.observeCodexSettlements(canceled, interrupted, &retry, path, 0, time.Now())
 	if retry.after != "" {
-		t.Fatal("timeout advanced page")
+		t.Fatal("parent cancellation advanced cursor")
+	}
+	broken := filepath.Join(t.TempDir(), "invalid.db")
+	invalid, err := sql.Open("sqlite", broken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := invalid.Exec("CREATE TABLE other(id INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	invalid.Close()
+	brokenPage := codexObservation{after: acpChat}
+	i.observeCodexSettlements(ctx, failed, &brokenPage, broken, 0, time.Now())
+	if brokenPage.after != acpChat {
+		t.Fatal("page query error advanced cursor")
 	}
 	expired, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
 	defer cancel()

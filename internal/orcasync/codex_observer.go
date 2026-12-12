@@ -90,9 +90,17 @@ func (i *Integration) observeCodexSettlements(ctx context.Context, recover codex
 		if _, done := observed.done[row]; done || !i.Active(ctx, "codex") {
 			continue
 		}
-		done, err := i.recoverCodexBinding(ctx, recover, row)
-		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		// A slow session gets one attempt per sweep. Its deadline must not
+		// prevent later sessions from being visited or checkpointed.
+		probe, cancel := context.WithTimeout(ctx, 24*time.Second)
+		done, err := i.recoverCodexBinding(probe, recover, row)
+		timedOut := errors.Is(probe.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)
+		cancel()
+		if ctx.Err() != nil {
 			return
+		}
+		if timedOut {
+			continue
 		}
 		if err != nil && !errors.Is(err, errCodexAckPending) {
 			log.Print("Orca Codex settlement still needs verification")
@@ -104,7 +112,9 @@ func (i *Integration) observeCodexSettlements(ctx context.Context, recover codex
 			observed.done[row] = struct{}{}
 		}
 	}
-	observed.after = next
+	if ctx.Err() == nil {
+		observed.after = next
+	}
 }
 
 func readCodexSettlements(ctx context.Context, path string, since, before int64, after, only string, limit int) (page []codexSettlement, cursor string, scanErr error) {
