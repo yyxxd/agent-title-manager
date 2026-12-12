@@ -88,7 +88,7 @@ type syncJob struct {
 	id, agent, sessionID, orcaID, expected, title, nativeHandle, revision string
 	origin, managed                                                       string
 	protectionEpoch                                                       int64
-	manual                                                                bool
+	manual, unnamedBot                                                    bool
 	version, scope                                                        string
 	attempts                                                              int
 	expires                                                               int64
@@ -103,6 +103,9 @@ func (job syncJob) check(ctx context.Context, q queryer) error {
 		AND s.protection_reason<>'manual_locked' AND e.archived_revision=''
 		AND coalesce(source.version,'')=? AND coalesce(source.scope,'')=?)`,
 		job.id, job.orcaID, job.expected, job.title, job.nativeHandle, job.manual, job.revision, job.protectionEpoch, job.version, job.scope).Scan(&current)
+	if err == nil && current && job.unnamedBot {
+		current, err = validBotReceipt(ctx, q, job.id, job.version, job.scope, job.revision, job.protectionEpoch)
+	}
 	if err == nil && !current {
 		return ErrSyncStale
 	}

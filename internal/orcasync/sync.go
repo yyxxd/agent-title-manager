@@ -46,8 +46,9 @@ type place struct {
 	Handle          string  `json:"handle"`
 	PaneTitle       string  `json:"-"`
 	Bot             bool    `json:"-"`
-	BotOwner        string  `json:"-"`
-	TitleUnverified bool    `json:"-"`
+	unnamedBot      bool
+	BotOwner        string `json:"-"`
+	TitleUnverified bool   `json:"-"`
 }
 
 type syncChecks struct {
@@ -75,7 +76,7 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 		if !bound || at.Title == nil {
 			return fmt.Errorf("%w: 无法重新核验原生会话与 Orca 位置的绑定", ErrNativePending)
 		}
-		if !sameSyncPlace(at, prior) || *at.Title != *prior.Title {
+		if at.unnamedBot != prior.unnamedBot || !sameSyncPlace(at, prior) || *at.Title != *prior.Title {
 			return fmt.Errorf("%w: 原生核验期间 Orca 位置已改变", ErrSkipped)
 		}
 		originBefore := syncPlaceOrigin(ctx, at, checks)
@@ -115,7 +116,7 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 			return ErrNativeStale
 		}
 		live, bound := discover(ctx, run, checks.validate, agent, session, handle, prior.ID, prior.Kind, []time.Duration{0})
-		if !bound || !sameSyncPlace(live, at) || live.Title == nil ||
+		if !bound || live.unnamedBot != at.unnamedBot || !sameSyncPlace(live, at) || live.Title == nil ||
 			*live.Title != *at.Title || live.PaneTitle != at.PaneTitle {
 			return fmt.Errorf("%w: 原生读回期间 Orca 绑定或标题已改变", ErrSkipped)
 		}
@@ -152,10 +153,13 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 				return "", "", err
 			}
 		}
-		identity := engine.DigestTitle(strings.Join([]string{at.HostID, at.Kind, strings.TrimPrefix(at.ID, idPrefix),
-			at.BotOwner, at.PaneKey, at.Handle, agent, session, handle, nativeScopeDigest(account), checks.scope}, "\x00"))
+		identity := endpointDigest(at, agent, session, handle, nativeScopeDigest(account), checks.scope)
 		return identity, syncPlaceOrigin(ctx, at, checks), nil
 	})
+}
+
+func endpointDigest(at place, agent, session, handle, accountScope, scope string) string {
+	return engine.DigestTitle(strings.Join([]string{at.HostID, at.Kind, strings.TrimPrefix(at.ID, idPrefix), at.BotOwner, at.PaneKey, at.Handle, agent, session, handle, accountScope, scope}, "\x00"))
 }
 
 func syncPlaceOrigin(ctx context.Context, at place, checks syncChecks) string {
@@ -195,6 +199,9 @@ func syncTitleChecked(ctx context.Context, run runCLI, id, expected, title strin
 			return errors.Join(engine.ErrSyncReadPending, err)
 		}
 		return err
+	}
+	if engine.IsUnnamedBotSync(ctx) && !before.unnamedBot && *before.Title != title {
+		return ErrSkipped
 	}
 	if *before.Title != title && *before.Title != expected {
 		return fmt.Errorf("%w：当前标题已改变或未经授权", ErrSkipped)

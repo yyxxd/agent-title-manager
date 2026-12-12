@@ -2,6 +2,7 @@ package orcasync
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"time"
@@ -57,9 +58,21 @@ func (i *Integration) RecordNames(ctx context.Context, identities []engine.Recor
 }
 
 type botChat struct {
-	name  string
-	title *string
-	owner string
+	name         string
+	title        *string
+	explicitNull bool
+	owner        string
+}
+
+func rosterChat(name, owner string, raw json.RawMessage) botChat {
+	chat := botChat{name: name, owner: owner, explicitNull: string(raw) == "null"}
+	if len(raw) > 0 && !chat.explicitNull {
+		var title string
+		if json.Unmarshal(raw, &title) == nil {
+			chat.title = &title
+		}
+	}
+	return chat
 }
 
 func localBotChats(ctx context.Context, run runCLI, allowed func(string) bool) (map[string]botChat, bool) {
@@ -91,6 +104,15 @@ func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(str
 			selected = matches
 		}
 	}
+	if inspectingBot(ctx) {
+		seenOwners := make(map[string]bool)
+		for _, bot := range selected {
+			if seenOwners[bot.ID] {
+				return nil, false
+			}
+			seenOwners[bot.ID] = true
+		}
+	}
 	for _, bot := range selected {
 		if !sessionID.MatchString(bot.ID) || !validRecordName(bot.Name) {
 			namesMu.Lock()
@@ -102,7 +124,8 @@ func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(str
 			var history struct {
 				Chats []struct {
 					ID    string
-					Title *string
+					Title json.RawMessage
+					BotID string `json:"botId"`
 				}
 			}
 			if call(ctx, run, &history, "bot", "chats", "--bot", bot.ID, "--all") != nil || history.Chats == nil {
@@ -115,13 +138,16 @@ func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(str
 			defer namesMu.Unlock()
 			for _, chat := range history.Chats {
 				id := strings.TrimPrefix(chat.ID, idPrefix)
+				if inspectingBot(ctx) && (!sessionID.MatchString(id) || chat.BotID != "" && chat.BotID != bot.ID || nativeID.MatchString(id) && id != strings.ToLower(id) && allowed(strings.ToLower(id))) {
+					complete = false
+				}
 				if !allowed(id) {
 					continue
 				}
 				if _, found := chats[id]; found {
 					chats[id] = botChat{}
 				} else {
-					chats[id] = botChat{name: bot.Name, title: chat.Title, owner: bot.ID}
+					chats[id] = rosterChat(bot.Name, bot.ID, chat.Title)
 				}
 			}
 		})
@@ -135,7 +161,7 @@ func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(str
 			var history struct {
 				Chats []struct {
 					ID    string
-					Title *string
+					Title json.RawMessage
 				}
 			}
 			if call(ctx, run, &history, "bot", "chats", "--bot", bot.ID, "--all") != nil || history.Chats == nil {
@@ -148,7 +174,7 @@ func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(str
 					if _, found := chats[id]; found {
 						chats[id] = botChat{}
 					} else {
-						chats[id] = botChat{name: bot.Name, title: chat.Title, owner: bot.ID}
+						chats[id] = rosterChat(bot.Name, bot.ID, chat.Title)
 					}
 				}
 			}

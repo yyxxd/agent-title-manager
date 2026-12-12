@@ -14,18 +14,19 @@ type ConfirmedBinding struct {
 	ReadbackOnly                                bool
 	ProtectionEpoch                             int64
 	SourceScope                                 string
+	observationVersion                          string
 }
 
 // UnboundAppliedTitle returns an acknowledgement from the Agent's own naming flow.
 func (e *Engine) UnboundAppliedTitle(ctx context.Context, agent, session, revision string) (ConfirmedBinding, error) {
 	p := ConfirmedBinding{Agent: agent, SessionID: session, SessionRevision: revision}
 	err := e.db.QueryRowContext(ctx, `
-		SELECT e.id,e.revision,e.title,s.protection_epoch,coalesce(o.scope,'') FROM events e JOIN sessions s USING(agent,session_id)
+		SELECT e.id,e.revision,e.title,s.protection_epoch,coalesce(o.scope,''),coalesce(o.version,'') FROM events e JOIN sessions s USING(agent,session_id)
 		LEFT JOIN ingress_observations o USING(agent,session_id)
 		WHERE e.agent=? AND e.session_id=? AND s.revision=? AND s.manual=0 AND e.title=s.title
 		  AND e.title<>'' AND e.status='applied' AND e.sync_status='unbound' AND e.review_only=0
 		ORDER BY e.renamed_at DESC,e.rowid DESC LIMIT 1`, agent, session, revision).
-		Scan(&p.ID, &p.Revision, &p.NativeTitle, &p.ProtectionEpoch, &p.SourceScope)
+		Scan(&p.ID, &p.Revision, &p.NativeTitle, &p.ProtectionEpoch, &p.SourceScope, &p.observationVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ConfirmedBinding{}, nil
 	}
@@ -70,17 +71,17 @@ func (e *Engine) UnboundRetryTarget(ctx context.Context, id string) (UnboundRetr
 
 // AttachBinding 补充已确认的同一条记录，不重新提交原生事件或创建命名任务。
 func (e *Engine) AttachBinding(ctx context.Context, p ConfirmedBinding) error {
-	_, _, err := e.attachBinding(ctx, p, attachBindingGuard, true)
+	_, _, err := e.attachBinding(ctx, p, attachBindingGuard, true, "")
 	return err
 }
 
 // RetryUnbound 在手动补同步时写入重新解析的绑定，返回最终同步状态。
 func (e *Engine) RetryUnbound(ctx context.Context, p ConfirmedBinding) (string, error) {
-	status, _, err := e.attachBinding(ctx, p, unboundRetryGuard, false)
+	status, _, err := e.attachBinding(ctx, p, unboundRetryGuard, false, "")
 	return status, err
 }
 
-func (e *Engine) attachBinding(ctx context.Context, p ConfirmedBinding, guard string, automatic bool) (string, bool, error) {
+func (e *Engine) attachBinding(ctx context.Context, p ConfirmedBinding, guard string, automatic bool, botTarget string) (string, bool, error) {
 	if !validKey(p.Agent, p.SessionID) || p.OrcaID == "" || !validString(p.OrcaID, 256) ||
 		!validString(p.OrcaTitle, 2048) || !validString(p.NativeHandle, 4096) || !validOrigin(p.Origin) {
 		return "", false, errors.New("Orca 绑定无效")
@@ -110,7 +111,15 @@ func (e *Engine) attachBinding(ctx context.Context, p ConfirmedBinding, guard st
 			s.orcaManaged = ""
 		}
 		status = syncPolicy(p.OrcaID, &p.OrcaTitle, p.Origin, s.orcaManaged, p.NativeTitle)
-		if p.ReadbackOnly && p.OrcaTitle != p.NativeTitle {
+		if botTarget != "" {
+			if status != "pending" {
+				return false, nil
+			}
+			ok, err := validBotReceipt(ctx, tx, p.ID, p.observationVersion, p.SourceScope, p.SessionRevision, p.ProtectionEpoch)
+			if err != nil || !ok {
+				return false, err
+			}
+		} else if p.ReadbackOnly && p.OrcaTitle != p.NativeTitle {
 			status = "blocked"
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE events AS e SET orca_id=?,orca_base=?,orca_origin=?,native_handle=?,sync_status=?,updated=?
@@ -123,6 +132,11 @@ func (e *Engine) attachBinding(ctx context.Context, p ConfirmedBinding, guard st
 		n, err := result.RowsAffected()
 		if err != nil || n == 0 {
 			return false, err
+		}
+		if botTarget != "" {
+			if err := e.pinBotIntent(ctx, tx, p, botTarget); err != nil {
+				return false, err
+			}
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE sessions SET orca_id=?,orca_managed=?,
 			session_kind=coalesce(nullif(?,''),session_kind) WHERE agent=? AND session_id=?`,
