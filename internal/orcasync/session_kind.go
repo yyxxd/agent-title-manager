@@ -31,7 +31,7 @@ func botTitlePlace(ctx context.Context, run runCLI, at place) (place, error) {
 		if engine.IsUnnamedBotSync(ctx) && !complete {
 			return place{}, ErrUnavailable
 		}
-		if match.explicitNull && complete && inspectingBot(ctx) && at.Agent == "codex" && at.HostID == "local" && match.name != "" && sessionID.MatchString(match.owner) && unnamedFolderOwner(ctx, id, match.owner) {
+		if match.explicitNull && complete && inspectingBot(ctx) && at.Agent == "codex" && at.HostID == "local" && match.name != "" && sessionID.MatchString(match.owner) && unnamedFolder(ctx, id) {
 			at.Title = new(string)
 			at.Bot, at.BotOwner, at.unnamedBot = true, match.owner, true
 			return at, nil

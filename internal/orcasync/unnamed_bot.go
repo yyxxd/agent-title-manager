@@ -82,7 +82,9 @@ func uniqueFields(d *json.Decoder, depth int) bool {
 	return err == nil
 }
 
-func unnamedFolderOwner(ctx context.Context, id, owner string) bool {
+// The orchestration ledger records delegation (acts_for), not Bot ownership.
+// Require a readable ledger, but only the complete Bot roster can identify the owner.
+func unnamedFolder(ctx context.Context, id string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
 	defer cancel()
 	path := orcaDatabase()
@@ -107,9 +109,5 @@ func unnamedFolderOwner(ctx context.Context, id, owner string) bool {
 	if err := ledger.QueryRowContext(ctx, "SELECT count(*) FROM bot_conversation_acts_for WHERE session_id IN (?,?)", id, idPrefix+id).Scan(&count); err != nil {
 		return false
 	}
-	if count == 0 {
-		return true
-	}
-	var matched bool
-	return ledger.QueryRowContext(ctx, `SELECT count(*)=1 AND min(bot_id)=? FROM bot_conversation_acts_for WHERE session_id IN (?,?)`, owner, id, idPrefix+id).Scan(&matched) == nil && matched
+	return count <= 1
 }
