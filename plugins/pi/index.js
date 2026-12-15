@@ -35,16 +35,18 @@ async function syncExisting({ pi, rpc, ctx, signal }) {
   }
 }
 
-async function applySettled({ pi, rpc, ctx, signal, setName, resume, startLeaf, polling }) {
+async function applySettled({ pi, rpc, ctx, signal, setName, resume, startLeaf, polling, offer }) {
   const state = snapshot(pi, ctx, startLeaf);
   if (!state?.turns.length) return;
   const leaf = ctx.sessionManager.getLeafId();
   const fresh = () => !signal.aborted && ctx.isIdle() && ctx.sessionManager.getSessionId() === state.sessionId &&
     ctx.sessionManager.getLeafId() === leaf && (pi.getSessionName() ?? "") === state.currentTitle;
   const canary = canaryFixtureMode();
-  if (!canary && !resume && !(await submitEvent(rpc, state, { signal, fresh }))?.accepted) return;
+  if (canaryMode() && !canary) {
+    if (offer() && !(await submitEvent(rpc, state, { signal, fresh }))?.accepted) return;
+  } else if (!canary && !resume && !(await submitEvent(rpc, state, { signal, fresh }))?.accepted) return;
   const { candidate, status } = await waitCandidate(rpc, state, { ...polling, fresh, signal, resume: resume || canary,
-    refresh: canary ? undefined : () => submitEvent(rpc, state, { signal, fresh }) });
+    refresh: canaryMode() ? undefined : () => submitEvent(rpc, state, { signal, fresh }) });
   if (status === "failed" && !resume && fresh()) ctx.ui.notify("自动命名失败，当前标题保留。", "warning");
   if (!candidate || !fresh()) return;
   if (!await authorizeWrite(rpc, state, candidate, signal) || !fresh() || !authorizedWriteCurrent(candidate)) return;
@@ -60,6 +62,12 @@ export function register(pi, rpc, polling, discovery = false) {
   let writing;
   let startLeaf;
   let idlePoll;
+  let offered = false;
+  const offer = () => {
+    if (offered) return false;
+    offered = true;
+    return true;
+  };
   const cancel = () => { active?.abort(); active = undefined; };
   const setName = name => {
     writing = name;
@@ -70,7 +78,7 @@ export function register(pi, rpc, polling, discovery = false) {
     const controller = new AbortController();
     active = controller;
     const signal = controller.signal;
-    const job = { pi, rpc, ctx, signal, setName, resume, startLeaf, polling };
+    const job = { pi, rpc, ctx, signal, setName, resume, startLeaf, polling, offer };
     void (async () => {
       if (syncNative && !canaryMode()) await syncExisting(job);
       await applySettled(job);

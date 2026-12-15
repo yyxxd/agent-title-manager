@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { authorizeWrite, authorizedWriteCurrent, bridge } from "../shared/client.mjs";
+import { register } from "../pi/index.js";
 
 test("canary native authorization is revoked before the deferred physical write", async t => {
   const root = await mkdtemp(join(tmpdir(), "atm-canary-permit-"));
@@ -35,4 +36,37 @@ test("canary native authorization is revoked before the deferred physical write"
   assert.equal(await authorizeWrite(allow({ sha256, expiresAt: Date.now() + 2000 }), state, candidate), true);
   await writeFile(config, "{ revoked: true }");
   assert.equal(authorizedWriteCurrent(candidate), false);
+});
+
+test("canary Pi offers a settled reopened round once and never refreshes its submission", async t => {
+  const key = "ATM_CANARY_AUTOMATION";
+  const old = process.env[key];
+  process.env[key] = "1";
+  process.env.ATM_CANARY_PIPE = "fixture";
+  t.after(() => {
+    if (old === undefined) delete process.env[key];
+    else process.env[key] = old;
+    delete process.env.ATM_CANARY_PIPE;
+  });
+  const hooks = new Map();
+  const pi = { on: (name, fn) => hooks.set(name, fn), getSessionName: () => "" };
+  const ctx = { cwd: tmpdir(), isIdle: () => true, ui: { notify: () => {} },
+    sessionManager: {
+      getSessionId: () => "fixture", getSessionFile: () => join(tmpdir(), "fixture.jsonl"), getLeafId: () => "leaf",
+      getBranch: () => [{ id: "leaf", type: "message", message: { role: "user", content: "Review fixture" } }],
+    },
+  };
+  let offers = 0;
+  const claim = [];
+  register(pi, async method => {
+    if (method === "event.submit") { offers++; return { accepted: true }; }
+    if (method === "event.eligibility") return { epoch: 0, observationVersion: "" };
+    if (method === "title.claim") { claim.shift()(); return { status: "applied" }; }
+  });
+  for (let replay = 0; replay < 2; replay++) {
+    const done = new Promise(resolve => claim.push(resolve));
+    hooks.get("session_start")({}, ctx);
+    await done;
+  }
+  assert.equal(offers, 1);
 });
