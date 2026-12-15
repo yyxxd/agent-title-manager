@@ -72,7 +72,7 @@ func (i *Integration) ReadRegistryPage(ctx context.Context, core *engine.Engine,
 	defer rows.Close()
 	result := []engine.SessionSighting{}
 	var roster map[string]botChat
-	loadedRoster := false
+	loadedRoster, noBots := false, false
 	next, count := "", 0
 	for rows.Next() {
 		var id, raw string
@@ -93,17 +93,24 @@ func (i *Integration) ReadRegistryPage(ctx context.Context, core *engine.Engine,
 		bot := botOwnsConversation(ctx, readPath, id)
 		if record.Location.WorkspaceKind == "folder" && !bot {
 			if i.RegistrySnapshot != nil {
-				if source.Entry == "orca" {
-					result = append(result, engine.SessionSighting{SessionID: id, State: "identity_unverified", Reason: "identity_conflict", Authoritative: true})
+				if !loadedRoster {
+					noBots = i.RegistryNoBots != nil && i.RegistryNoBots(ctx)
+					loadedRoster = true
 				}
-				continue
+				if !noBots {
+					if source.Entry == "orca" {
+						result = append(result, engine.SessionSighting{SessionID: id, State: "identity_unverified", Reason: "identity_conflict", Authoritative: true})
+					}
+					continue
+				}
+			} else {
+				// The orchestration ledger omits some direct Bot conversations.
+				if !loadedRoster {
+					roster, _ = localBotChats(ctx, i.command(source.Agent), func(string) bool { return true })
+					loadedRoster = true
+				}
+				_, bot = roster[id]
 			}
-			// The orchestration ledger omits some direct Bot conversations.
-			if !loadedRoster {
-				roster, _ = localBotChats(ctx, i.command(source.Agent), func(string) bool { return true })
-				loadedRoster = true
-			}
-			_, bot = roster[id]
 		}
 		if bot != (source.Entry == "bot") {
 			continue

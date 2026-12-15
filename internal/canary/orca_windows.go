@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unsafe"
@@ -24,13 +25,25 @@ type OrcaWriter struct {
 var pipeServerPID = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetNamedPipeServerProcessId")
 
 func (c Config) OrcaRuntimeMatches() bool {
-	o := c.OrcaWriter
-	if !c.Live() || !c.allowsOrcaCLI() || !c.allowsExecutable(o.Process.Image) ||
+	o := c.orcaEndpoint()
+	if !c.Live() || !c.allowsOrcaCLI(o) || !c.allowsExecutable(o.Process.Image) ||
 		!c.allowsDirectory(o.Profile) || !platform.SamePath(o.Profile, os.Getenv("ORCA_USER_DATA_PATH")) ||
-		!o.Process.Matches() || !o.validTarget(c.Target.Entry) {
+		!o.Process.Matches() {
 		return false
 	}
-	if o.Surface == "chat" && !c.allowsOrcaDatabases() {
+	switch c.Mode {
+	case "observe-real":
+		if !o.validObserver() {
+			return false
+		}
+	case "allow-live":
+		if !o.validTarget(c.Target.Entry) {
+			return false
+		}
+	default:
+		return false
+	}
+	if o.Surface == "chat" && !c.allowsOrcaDatabases(o) {
 		return false
 	}
 	path := filepath.Join(o.Profile, "orca-runtime.json")
@@ -80,8 +93,14 @@ func (c Config) OrcaRuntimeMatches() bool {
 	return ok != 0 && pid == runtime.PID && o.Process.Matches()
 }
 
-func (c Config) allowsOrcaCLI() bool {
-	o := c.OrcaWriter
+func (c Config) orcaEndpoint() OrcaWriter {
+	if c.Mode == "observe-real" {
+		return c.OrcaObserver
+	}
+	return c.OrcaWriter
+}
+
+func (c Config) allowsOrcaCLI(o OrcaWriter) bool {
 	if !c.allowsExecutable(o.CLI) {
 		return false
 	}
@@ -100,12 +119,12 @@ func (c Config) allowsOrcaCLI() bool {
 	return err == nil && info.Mode().IsRegular() && c.Allows(o.CLIEntry)
 }
 
-func (c Config) allowsOrcaDatabases() bool {
+func (c Config) allowsOrcaDatabases(o OrcaWriter) bool {
 	for _, base := range []string{"agent-session-domain.db", "orchestration.db"} {
 		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
-			path := filepath.Join(c.OrcaWriter.Profile, base+suffix)
+			path := filepath.Join(o.Profile, base+suffix)
 			info, err := os.Lstat(path)
-			if os.IsNotExist(err) && (suffix != "" || base == "orchestration.db" && c.OrcaWriter.BotOwner == "") {
+			if os.IsNotExist(err) && (suffix != "" || base == "orchestration.db" && o.BotOwner == "") {
 				continue
 			}
 			if err != nil || !info.Mode().IsRegular() || !c.Allows(path) {
@@ -114,6 +133,11 @@ func (c Config) allowsOrcaDatabases() bool {
 		}
 	}
 	return true
+}
+
+func (o OrcaWriter) validObserver() bool {
+	return o.Surface == "chat" && o.Workspace == "" && o.Handle == "" && o.PaneKey == "" && o.BotOwner == "" &&
+		len(o.RuntimeID) == 36 && !strings.ContainsAny(o.RuntimeID[:4], `\/: `)
 }
 
 func (o OrcaWriter) validTarget(entry string) bool {
@@ -131,17 +155,24 @@ func (o OrcaWriter) validTarget(entry string) bool {
 }
 
 func (c Config) RunOrca(ctx context.Context, args ...string) ([]byte, error) {
+	if c.Mode == "observe-real" && !orcaReadOnlyCommand(args) {
+		return nil, errConfig
+	}
 	if !c.OrcaRuntimeMatches() {
 		return nil, errConfig
 	}
 	ctx, cancel := context.WithTimeout(ctx, min(5*time.Second, time.Until(c.Expires)))
 	defer cancel()
-	if entry := c.OrcaWriter.CLIEntry; entry != "" {
+	o := c.orcaEndpoint()
+	if entry := o.CLIEntry; entry != "" {
 		args = append([]string{entry}, args...)
 	}
-	cmd := exec.CommandContext(ctx, c.OrcaWriter.CLI, args...)
+	cmd := exec.CommandContext(ctx, o.CLI, args...)
 	platform.HideProcess(cmd)
 	cmd.Dir = c.Target.ProjectDir
+	if c.Mode == "observe-real" {
+		cmd.Dir = o.Profile
+	}
 	// The explicit private locator must be the only runtime-selecting input.
 	for _, key := range []string{"SYSTEMROOT", "WINDIR", "COMSPEC"} {
 		if value := os.Getenv(key); value != "" {
@@ -156,10 +187,51 @@ func (c Config) RunOrca(ctx context.Context, args ...string) ([]byte, error) {
 			cmd.Env = append(cmd.Env, key+"="+value)
 		}
 	}
-	cmd.Env = append(cmd.Env, "ORCA_USER_DATA_PATH="+c.OrcaWriter.Profile)
+	cmd.Env = append(cmd.Env, "ORCA_USER_DATA_PATH="+o.Profile)
 	out, err := cmd.Output()
 	if !c.OrcaRuntimeMatches() {
 		return nil, errConfig
 	}
 	return out, err
+}
+
+func orcaReadOnlyCommand(args []string) bool {
+	return slices.Equal(args, []string{"status", "--environment", "local", "--json"}) ||
+		slices.Equal(args, []string{"bot", "list", "--environment", "local", "--json"})
+}
+
+// OrcaNoBots verifies that a private runtime has an empty, complete Bot roster.
+// A missing ownership database alone cannot prove that a folder chat is unowned.
+func (c Config) OrcaNoBots(ctx context.Context) bool {
+	o := c.orcaEndpoint()
+	if o.Surface != "chat" || o.BotOwner != "" {
+		return false
+	}
+	var status struct {
+		OK     bool
+		Result struct {
+			App     struct{ PID uint32 }
+			Runtime struct {
+				Reachable bool
+				RuntimeID string
+			}
+		}
+	}
+	wire, err := c.RunOrca(ctx, "status", "--environment", "local", "--json")
+	if err != nil || json.Unmarshal(wire, &status) != nil || !status.OK || !status.Result.Runtime.Reachable ||
+		status.Result.Runtime.RuntimeID != o.RuntimeID || status.Result.App.PID != o.Process.PID {
+		return false
+	}
+	wire, err = c.RunOrca(ctx, "bot", "list", "--environment", "local", "--json")
+	return err == nil && emptyOrcaRoster(wire)
+}
+
+func emptyOrcaRoster(wire []byte) bool {
+	var roster struct {
+		OK     bool
+		Result struct{ Bots, Unreachable []json.RawMessage }
+	}
+	return json.Unmarshal(wire, &roster) == nil && roster.OK &&
+		roster.Result.Bots != nil && len(roster.Result.Bots) == 0 &&
+		roster.Result.Unreachable != nil && len(roster.Result.Unreachable) == 0
 }

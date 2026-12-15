@@ -1,6 +1,7 @@
 package orcasync
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"os"
@@ -92,6 +93,19 @@ func TestRegistryWireReadsRedactedOrca14310AndFencesAccount(t *testing.T) {
 		want := []string{"ready", "failed", "cancelled", "ready"}[index]
 		if err != nil || len(result) != 1 || result[0].State != want || !result[0].Verified {
 			t.Fatalf("%s/%s: %+v want %s (%v)", record.Provider, route, result, want, err)
+		}
+		if record.Provider == "codex" && want == "ready" {
+			if _, err := db.Exec(`UPDATE agent_session_records SET record_json=json_set(record_json,'$.location.workspaceKind','folder') WHERE session_id=?`, record.SessionID); err != nil {
+				t.Fatal(err)
+			}
+			snapshot := Integration{RegistrySnapshot: func() (string, error) { return orcaDatabase(), nil }}
+			for _, proof := range []bool{false, true} {
+				snapshot.RegistryNoBots = func(context.Context) bool { return proof }
+				got, _, err := snapshot.ReadRegistryPage(t.Context(), core, s, engine.SourceCoverage{StartedAt: 1})
+				if err != nil || len(got) != 1 || got[0].Verified != proof {
+					t.Fatalf("snapshot folder verification with roster proof %t: %+v (%v)", proof, got, err)
+				}
+			}
 		}
 	}
 }

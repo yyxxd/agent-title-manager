@@ -226,6 +226,7 @@ func canarySources(cfg canary.Config, core *engine.Engine) []desktop.RegistrySou
 	orca := &orcasync.Integration{RegistryAccountAllowed: cfg.AllowsRead, ValidatePiAt: m.ValidatePiAt}
 	if cfg.RealSources() {
 		orca.RegistrySnapshot = cfg.OrcaReadSnapshot
+		orca.RegistryNoBots = cfg.OrcaNoBots
 	}
 	for _, agent := range []string{"codex", "claude", "pi", "antigravity"} {
 		for _, entry := range []string{"orca", "bot"} {

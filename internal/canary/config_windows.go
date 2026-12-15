@@ -32,6 +32,7 @@ type Config struct {
 	NativeWriteFile            string
 	NativeAdapter              NativeAdapter
 	OrcaWriter                 OrcaWriter
+	OrcaObserver               OrcaWriter
 	NativeTitleFile            string
 	OrcaTitleFile              string
 
@@ -86,6 +87,9 @@ func Load(path string) (Config, error) {
 		return c, errConfig
 	}
 	if c.Mode != "allow-live" && (c.NativeAdapter != (NativeAdapter{}) || c.OrcaWriter != (OrcaWriter{})) {
+		return c, errConfig
+	}
+	if c.OrcaObserver != (OrcaWriter{}) && (c.Mode != "observe-real" || !c.OrcaObserver.validObserver()) {
 		return c, errConfig
 	}
 	switch c.Mode {
