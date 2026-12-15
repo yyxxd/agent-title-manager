@@ -50,14 +50,21 @@ func (e *Engine) nextSync() (*syncJob, error) {
 	ctx := e.ctx
 	return transact(ctx, e.db, func(tx *sql.Tx) (*syncJob, error) {
 		now := e.now().UnixMilli()
-		_, err := tx.ExecContext(ctx, `UPDATE events AS e SET sync_status='stale',updated=?
-			WHERE sync_status='pending' AND (orca_base IS NULL OR archived_revision<>'' OR NOT `+currentSyncSession+`)`, now)
-		if err != nil {
-			return nil, err
+		canaryEvent := ""
+		if c := e.canary; c != nil {
+			if allowed, err := c.binding(ctx, tx); err != nil || !allowed || !c.live() || c.target.OrcaID == "" {
+				return nil, err
+			}
+			canaryEvent = c.eventID
+		} else {
+			if _, err := tx.ExecContext(ctx, `UPDATE events AS e SET sync_status='stale',updated=?
+				WHERE sync_status='pending' AND (orca_base IS NULL OR archived_revision<>'' OR NOT `+currentSyncSession+`)`, now); err != nil {
+				return nil, err
+			}
 		}
 		var job syncJob
 		var claimed, expired int64
-		err = tx.QueryRowContext(ctx, `SELECT e.id,e.agent,e.session_id,e.orca_id,e.orca_base,e.title,e.native_handle,
+		err := tx.QueryRowContext(ctx, `SELECT e.id,e.agent,e.session_id,e.orca_id,e.orca_base,e.title,e.native_handle,
 			CASE WHEN o.claim_state='claimed' THEN o.source_revision ELSE s.revision END,
 			CASE WHEN o.claim_state='claimed' THEN o.protection_epoch ELSE s.protection_epoch END,
 			s.manual,e.orca_origin,s.orca_managed,coalesce(o.policy_id='orca_unnamed_bot',0),coalesce(o.policy_id='orca_manual_retry',0),
@@ -68,8 +75,8 @@ func (e *Engine) nextSync() (*syncJob, error) {
 			FROM events e JOIN sessions s USING(agent,session_id)
 			LEFT JOIN ingress_observations src USING(agent,session_id)
 			LEFT JOIN title_operations o ON o.op_id='orca:'||e.id
-			WHERE e.sync_status='pending' AND coalesce(o.next_attempt_at,0)<=?
-			ORDER BY e.updated,e.rowid LIMIT 1`, now).
+			WHERE e.sync_status='pending' AND coalesce(o.next_attempt_at,0)<=? AND (?='' OR e.id=?)
+			ORDER BY e.updated,e.rowid LIMIT 1`, now, canaryEvent, canaryEvent).
 			Scan(&job.id, &job.agent, &job.sessionID, &job.orcaID, &job.expected, &job.title, &job.nativeHandle,
 				&job.revision, &job.protectionEpoch, &job.manual, &job.origin, &job.managed, &job.unnamedBot, &job.manualRetry, &job.version, &job.scope, &claimed, &expired)
 		if errors.Is(err, sql.ErrNoRows) {

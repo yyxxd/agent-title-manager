@@ -14,6 +14,25 @@ const (
 )
 
 func (e *Engine) claimWithPermit(ctx context.Context, p scopedClaimRequest) (claimResponse, error) {
+	if e.canary != nil {
+		if allowed, err := e.prepareCanaryClaim(ctx, p); err != nil || !allowed {
+			return claimResponse{Status: "disabled"}, err
+		}
+		if p.WriteToken != "" {
+			return transact(ctx, e.db, func(tx *sql.Tx) (claimResponse, error) {
+				if allowed, err := e.canary.binding(ctx, tx); err != nil || !allowed || !e.canary.live() {
+					return claimResponse{Status: "disabled"}, err
+				}
+				result, err := e.authorizeNativeWriteWith(ctx, tx, p)
+				if err == nil && result.Status == "authorized" && e.canary.proof != nil {
+					proof := e.canary.proof()
+					result.Canary = &proof
+				}
+				return result, err
+			})
+		}
+		return e.claimScoped(ctx, p.claimRequest, p.SourceScope)
+	}
 	switch p.Agent {
 	case "antigravity", "codex", "claude", "pi":
 		// 旧 Hook 收到候选后会直接写入，必须在发出候选前确认它支持写入许可。
@@ -73,12 +92,20 @@ func (e *Engine) reserveNativeClaim(ctx context.Context, tx *sql.Tx, c candidate
 }
 
 func (e *Engine) authorizeNativeWrite(ctx context.Context, p scopedClaimRequest) (claimResponse, error) {
+	return e.authorizeNativeWriteWith(ctx, e.db, p)
+}
+
+type nativeAuthorizer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func (e *Engine) authorizeNativeWriteWith(ctx context.Context, q nativeAuthorizer, p scopedClaimRequest) (claimResponse, error) {
 	if !validKey(p.Agent, p.SessionID) || p.SourceScope == "" || p.ID == "" || p.WriteToken == "" ||
 		!validString(p.CurrentTitle, 2048) || !validString(p.Revision, 512) {
 		return claimResponse{Status: "stale"}, nil
 	}
 	now := e.now().UnixMilli()
-	result, err := e.db.ExecContext(ctx, `UPDATE title_operations AS op
+	result, err := q.ExecContext(ctx, `UPDATE title_operations AS op
 		SET write_started=1,updated_at=?,next_attempt_at=?,attempts=attempts+1
 		WHERE op_id=? AND host_target=? AND source_scope=? AND write_token=? AND claim_state='claimed'
 		AND write_started=0 AND attempts<2 AND before_title_digest=? AND expires_at>?

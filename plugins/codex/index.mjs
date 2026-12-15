@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ack, authorizeWrite, bridge, nativeOrigin, observeSession, readInput, readRuntime, safeID, hostSessionHint, sourceScope, submitEvent, submitNative, waitCandidate } from "./client.mjs";
+import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryMode, nativeOrigin, observeSession, readInput, readRuntime, safeID, hostSessionHint, sourceScope, submitEvent, submitNative, waitCandidate } from "./client.mjs";
 import { findCodex, withAppServer } from "./app-server.mjs";
 import { latestTurn, readThread, stopContext } from "./history.mjs";
 
@@ -23,7 +23,7 @@ async function prepare(mode, input, rpc, call, protectionEpoch) {
     surface: "cli", sourceScope: sourceScope(process.env.CODEX_HOME || join(homedir(), ".codex")),
   };
   if (mode === "start") {
-    if (snapshot.currentTitle && (await readThread(call, sessionId))?.name === snapshot.currentTitle) {
+    if (!canaryMode() && snapshot.currentTitle && (await readThread(call, sessionId))?.name === snapshot.currentTitle) {
       await submitNative(rpc, snapshot);
     }
     const latest = await latestTurn(call, thread);
@@ -33,6 +33,7 @@ async function prepare(mode, input, rpc, call, protectionEpoch) {
   const context = await stopContext(call, thread, snapshot.revision);
   if (!context?.turns.length) return;
   const event = { ...snapshot, ...context };
+  if (canaryMode()) return event;
   const result = await submitEvent(rpc, event, {
     fresh: () => current(call, snapshot),
   });
@@ -48,7 +49,7 @@ export async function handleCodex(mode, input, rpc, withNative, polling) {
   let retries = 0;
   const poll = async (method, params, signal) => {
     const reply = await rpc(method, params, signal);
-    if (mode === "stop" && ["none", "stale"].includes(reply?.status) && retries < 2) {
+    if (!canaryMode() && mode === "stop" && ["none", "stale"].includes(reply?.status) && retries < 2) {
       retries++;
       const submitted = await withNative(call => submitEvent(rpc, snapshot, { signal, fresh: () => current(call, snapshot) }));
       if (submitted?.accepted && reply.status === "stale") return { status: "ingress_pending" };
@@ -64,7 +65,7 @@ export async function handleCodex(mode, input, rpc, withNative, polling) {
       }
       return;
     }
-    if (!await authorizeWrite(rpc, snapshot, candidate) || !await current(call, snapshot)) return;
+    if (!await authorizeWrite(rpc, snapshot, candidate) || !await current(call, snapshot) || !authorizedWriteCurrent(candidate)) return;
     await call("thread/name/set", { threadId: snapshot.sessionId, name: candidate.title });
     const observed = await readThread(call, snapshot.sessionId);
     if (observed?.name === candidate.title) return (await ack(rpc, snapshot, candidate, observed.name))?.accepted === true;

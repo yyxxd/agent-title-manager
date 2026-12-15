@@ -11,17 +11,18 @@ import (
 type Gate func(context.Context, string) (bool, error)
 
 type Integration struct {
-	Enabled           Gate
-	Changes           func() <-chan struct{}
-	Validate          NativeHandleValidator
-	ValidatePiAt      func(context.Context, string, string, string) bool
-	ReadPiAt          func(context.Context, string, string, string) (string, error)
-	ReadNative        NativeTitleReader
-	ReadNativeAt      NativeTitleReader
-	ReadAntigravityAt func(context.Context, string, string, string) (string, error)
-	ReadNativeInScope func(context.Context, string, string, string, string) (string, error)
-	MatchManaged      func(context.Context, string, string, string, string) (bool, error)
-	ObserverProfile   string
+	Enabled                Gate
+	Changes                func() <-chan struct{}
+	Validate               NativeHandleValidator
+	ValidatePiAt           func(context.Context, string, string, string) bool
+	ReadPiAt               func(context.Context, string, string, string) (string, error)
+	ReadNative             NativeTitleReader
+	ReadNativeAt           NativeTitleReader
+	ReadAntigravityAt      func(context.Context, string, string, string) (string, error)
+	ReadNativeInScope      func(context.Context, string, string, string, string) (string, error)
+	MatchManaged           func(context.Context, string, string, string, string) (bool, error)
+	ObserverProfile        string
+	RegistryAccountAllowed func(string) bool
 
 	run    runCLI
 	origin func(context.Context, string, string, string) string

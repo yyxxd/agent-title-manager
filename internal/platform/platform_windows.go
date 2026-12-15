@@ -15,6 +15,11 @@ func HideProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 }
 
+func HasSingleFileLink(file *os.File) bool {
+	var info windows.ByHandleFileInformation
+	return windows.GetFileInformationByHandle(windows.Handle(file.Fd()), &info) == nil && info.NumberOfLinks == 1
+}
+
 func UnredirectedPath(path string, info os.FileInfo) bool {
 	for current := path; ; {
 		attr, ok := info.Sys().(*syscall.Win32FileAttributeData)

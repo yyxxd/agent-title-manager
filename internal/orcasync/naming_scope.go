@@ -15,9 +15,8 @@ func nativeScopeDigest(path string) string {
 		return ""
 	}
 	path = filepath.Clean(path)
-	if canonical, err := filepath.EvalSymlinks(path); err == nil {
-		path = canonical
-	} else if !os.IsNotExist(err) {
+	path = canonicalScopePath(path)
+	if path == "" {
 		return ""
 	}
 	if runtime.GOOS == "windows" {
@@ -25,6 +24,24 @@ func nativeScopeDigest(path string) string {
 	}
 	sum := sha256.Sum256([]byte(path))
 	return hex.EncodeToString(sum[:])
+}
+
+// Preserve the same scope when a slot first appears under a Windows 8.3
+// alias. Canonicalize the existing ancestor even while the leaf is missing.
+func canonicalScopePath(path string) string {
+	canonical, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		return canonical
+	}
+	parent := filepath.Dir(path)
+	if !os.IsNotExist(err) || parent == path {
+		return ""
+	}
+	root := canonicalScopePath(parent)
+	if root == "" {
+		return ""
+	}
+	return filepath.Join(root, filepath.Base(path))
 }
 
 func (i *Integration) BindingMatchesScope(ctx context.Context, agent, session string, binding Binding, scope string) bool {

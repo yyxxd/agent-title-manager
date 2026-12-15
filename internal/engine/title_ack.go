@@ -7,10 +7,18 @@ import (
 )
 
 func (e *Engine) ackScoped(ctx context.Context, p ackRequest, scope string, tokens ...string) (accepted, error) {
+	if c := e.canary; c != nil && (p.ID != c.eventID || p.Agent != c.target.Agent || p.SessionID != c.target.NativeID || scope != c.target.NativeScope) {
+		return accepted{}, ErrCanaryWriteBlocked
+	}
 	if !validKey(p.Agent, p.SessionID) || p.ID == "" || !validString(p.ID, 128) || !validString(p.ObservedTitle, 2048) {
 		return accepted{}, errors.New("回执无效")
 	}
 	result, err := transact(ctx, e.db, func(tx *sql.Tx) (accepted, error) {
+		if c := e.canary; c != nil {
+			if allowed, err := c.binding(ctx, tx); err != nil || !allowed {
+				return accepted{}, err
+			}
+		}
 		token := ""
 		if len(tokens) != 0 {
 			token = tokens[0]
@@ -20,8 +28,10 @@ func (e *Engine) ackScoped(ctx context.Context, p ackRequest, scope string, toke
 			return accepted{}, err
 		}
 		now := e.now()
-		if err := expireInitialClaims(ctx, tx, now.Add(-initialClaimWindow).UnixMilli(), now.UnixMilli()); err != nil {
-			return accepted{}, err
+		if e.canary == nil {
+			if err := expireInitialClaims(ctx, tx, now.Add(-initialClaimWindow).UnixMilli(), now.UnixMilli()); err != nil {
+				return accepted{}, err
+			}
 		}
 		var status, base, title, revision, orcaID, origin string
 		var orcaBase *string

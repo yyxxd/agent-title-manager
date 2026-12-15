@@ -26,6 +26,7 @@ func (e *Engine) requestSessionReconcile(ctx context.Context, p reconcileRequest
 		return SessionReconcile{}, errors.New("会话来源标识无效")
 	}
 	now := e.now().UnixMilli()
+	prefix := e.reconcileCanaryPrefix()
 	result, err := transact(ctx, e.db, func(tx *sql.Tx) (SessionReconcile, error) {
 		var present bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_sources WHERE source_id=?)`, p.SourceID).Scan(&present); err != nil {
@@ -35,16 +36,26 @@ func (e *Engine) requestSessionReconcile(ctx context.Context, p reconcileRequest
 			return SessionReconcile{}, errors.New("会话来源不存在")
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO session_reconciles VALUES(?,?,'queued',?,?,'')
-			ON CONFLICT(source_id) WHERE status IN ('queued','running') DO NOTHING`, rand.Text(), p.SourceID, now, now); err != nil {
+			ON CONFLICT(source_id) WHERE status IN ('queued','running') DO NOTHING`, prefix+rand.Text(), p.SourceID, now, now); err != nil {
 			return SessionReconcile{}, err
 		}
 		return readSessionReconcile(tx.QueryRowContext(ctx, `SELECT request_id,source_id,status,requested_at,updated_at,reason
-			FROM session_reconciles WHERE source_id=? AND status IN ('queued','running')`, p.SourceID))
+			FROM session_reconciles WHERE source_id=? AND status IN ('queued','running') AND instr(request_id,?)=1`, p.SourceID, prefix))
 	})
+	if prefix != "" && errors.Is(err, sql.ErrNoRows) {
+		return SessionReconcile{}, ErrCanaryWriteBlocked
+	}
 	if err == nil {
 		e.notifyChange("records.reconcile")
 	}
 	return result, err
+}
+
+func (e *Engine) reconcileCanaryPrefix() string {
+	if e.canary != nil {
+		return e.canary.eventID + "-"
+	}
+	return ""
 }
 
 func readSessionReconcile(row *sql.Row) (SessionReconcile, error) {
@@ -67,8 +78,8 @@ func (e *Engine) ClaimSessionReconcile(ctx context.Context, source SessionSource
 		return SessionReconcile{}, errors.New("会话来源无效")
 	}
 	return readSessionReconcile(e.db.QueryRowContext(ctx, `UPDATE session_reconciles SET status='running',updated_at=?
-		WHERE source_id=? AND status='queued' RETURNING request_id,source_id,status,requested_at,updated_at,reason`,
-		e.now().UnixMilli(), source.id()))
+		WHERE source_id=? AND status='queued' AND instr(request_id,?)=1 RETURNING request_id,source_id,status,requested_at,updated_at,reason`,
+		e.now().UnixMilli(), source.id(), e.reconcileCanaryPrefix()))
 }
 
 func (e *Engine) FinishSessionReconcile(ctx context.Context, source SessionSource, request string, reason string) error {
@@ -80,7 +91,8 @@ func (e *Engine) FinishSessionReconcile(ctx context.Context, source SessionSourc
 		status = "failed"
 	}
 	result, err := e.db.ExecContext(ctx, `UPDATE session_reconciles SET status=?,updated_at=?,reason=?
-		WHERE source_id=? AND request_id=? AND status='running'`, status, e.now().UnixMilli(), reason, source.id(), request)
+		WHERE source_id=? AND request_id=? AND status='running' AND instr(request_id,?)=1`,
+		status, e.now().UnixMilli(), reason, source.id(), request, e.reconcileCanaryPrefix())
 	if err != nil {
 		return err
 	}

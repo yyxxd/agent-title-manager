@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { ack, authorizeWrite, bridge, observeSession, readInput, readRuntime, hostSessionHint, requestCandidate, sourceScope, submitEvent, submitNative, textOf, validCandidate } from "./client.mjs";
+import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryMode, observeSession, readInput, readRuntime, hostSessionHint, requestCandidate, sourceScope, submitEvent, submitNative, textOf, validCandidate } from "./client.mjs";
 import { identify, originalGoal, readObservedTitle, snapshot } from "./transcript.mjs";
 
 const START_SOURCES = new Set(["startup", "resume", "fork"]);
@@ -63,6 +63,7 @@ export async function handleClaude(mode, input, rpc, runBackground = background,
     return {};
   }
   if (mode === "native") {
+    if (canaryMode()) return {};
     const native = snapshot(identified, input);
     if (native?.currentTitle) {
       if (snapshot(identified, input)?.currentTitle === native.currentTitle) {
@@ -73,7 +74,7 @@ export async function handleClaude(mode, input, rpc, runBackground = background,
     return {};
   }
   if (mode === "stop" && input.hook_event_name === "Stop" && !input.stop_hook_active) {
-    await submitStop(input, identified, rpc);
+    if (!canaryMode()) await submitStop(input, identified, rpc);
     return {};
   }
 
@@ -81,7 +82,7 @@ export async function handleClaude(mode, input, rpc, runBackground = background,
   const prompt = mode === "prompt" && input.hook_event_name === "UserPromptSubmit";
   if (!start && !prompt) return {};
   const state = snapshot(identified, input);
-  if (start && state?.currentTitle) {
+  if (!canaryMode() && start && state?.currentTitle) {
     runBackground("native", input);
     return {};
   }
@@ -92,7 +93,7 @@ export async function handleClaude(mode, input, rpc, runBackground = background,
   if (!validCandidate(candidate, state)) return {};
   if (!await authorizeWrite(rpc, scoped, candidate)) return {};
   const latest = snapshot(identified, input);
-  if (latest?.currentTitle !== currentTitle || latest?.revision !== revision) return {};
+  if (latest?.currentTitle !== currentTitle || latest?.revision !== revision || !authorizedWriteCurrent(candidate)) return {};
   runBackground("confirm", { session_id: sessionId, transcript_path: identified.path,
     id: candidate.id, title: candidate.title, baseTitle: currentTitle,
     ...(candidate.writeToken && { writeToken: candidate.writeToken }) });

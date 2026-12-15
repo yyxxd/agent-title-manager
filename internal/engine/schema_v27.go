@@ -9,5 +9,11 @@ ALTER TABLE session_recovery_attempts ADD COLUMN native_scope TEXT NOT NULL DEFA
 ALTER TABLE session_recovery_attempts ADD COLUMN phase TEXT NOT NULL DEFAULT '';
 CREATE UNIQUE INDEX recovery_by_token ON session_recovery_attempts(token) WHERE token<>'';
 CREATE INDEX recovery_by_inbox ON session_recovery_attempts(inbox_key) WHERE inbox_key<>'';
-UPDATE session_recovery_attempts SET done=0,due=0;
 PRAGMA user_version=27;`
+
+func registryRecoveryMigration(resume bool) string {
+	if resume {
+		return schemaV27 + "\nUPDATE session_recovery_attempts SET done=0,due=0;"
+	}
+	return schemaV27
+}

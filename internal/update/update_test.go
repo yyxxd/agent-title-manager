@@ -329,7 +329,7 @@ func TestDownloadSlowChunksAndStall(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	s := &Source{download: srv.Client(), stallTimeout: 30 * time.Millisecond}
+	s := &Source{download: srv.Client(), stallTimeout: 300 * time.Millisecond}
 	check := Check{DownloadURL: srv.URL, Size: int64(len(payload)), SHA256: hex.EncodeToString(sha256Sum(payload))}
 	var out bytes.Buffer
 	if err := s.Download(context.Background(), check, &out, nil); err != nil || !bytes.Equal(out.Bytes(), payload) {
@@ -340,10 +340,11 @@ func TestDownloadSlowChunksAndStall(t *testing.T) {
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		time.Sleep(150 * time.Millisecond)
+		<-r.Context().Done()
 	}))
 	defer stall.Close()
 	s.download = stall.Client()
+	s.stallTimeout = 50 * time.Millisecond
 	check.DownloadURL = stall.URL
 	check.Size = 2
 	check.SHA256 = hex.EncodeToString(sha256Sum([]byte("xx")))

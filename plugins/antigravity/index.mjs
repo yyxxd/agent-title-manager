@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ack, authorizeWrite, bridge, observeSession, readInput, readRuntime, hostSessionHint, requestCandidate, sourceScope, submitEvent, submitNative, validCandidate, waitCandidate } from "./client.mjs";
+import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryMode, observeSession, readInput, readRuntime, hostSessionHint, requestCandidate, sourceScope, submitEvent, submitNative, validCandidate, waitCandidate } from "./client.mjs";
 import { diagnostic } from "./diagnostics.mjs";
 import { completedTurn, identify, originalGoal, readObservedTitle, snapshot, waitSnapshot } from "./transcript.mjs";
 import { writeTitle, writeTitleOfficial } from "./annotations.mjs";
@@ -65,10 +65,12 @@ export async function processTurn(input, identified, state, rpc, options = {}) {
   rpc = diagnosedRPC(rpc);
   state = { ...state, sourceScope: options.scope ?? sourceScope(identified.appDataDir), originalGoal: originalGoal(identified) };
   const fresh = () => completedTurn(identified)?.revision === state.revision && readObservedTitle(identified) === state.currentTitle;
-  const refresh = () => submitEvent(rpc, state, { fresh, signal });
-  const submitted = await refresh();
-  if (!submitted || submitted.accepted === false) return false;
-  diagnostic("submit.accepted");
+  const refresh = canaryMode() ? undefined : () => submitEvent(rpc, state, { fresh, signal });
+  if (refresh) {
+    const submitted = await refresh();
+    if (!submitted || submitted.accepted === false) return false;
+    diagnostic("submit.accepted");
+  }
   const result = options.waitCandidate
     ? await options.waitCandidate(rpc, state, { fresh, signal, refresh })
     : await waitCandidate(rpc, state, { fresh, signal, refresh });
@@ -110,10 +112,10 @@ async function confirm(input, identified, state, candidate, rpc, { signal, canWr
     diagnostic("readback.stale");
     return false;
   }
-  if (signal?.aborted || canWrite && !await canWrite()) return false;
+  if (signal?.aborted || canWrite && !await canWrite() || !authorizedWriteCurrent(candidate)) return false;
   let written = false;
   let official = false;
-  if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
+  if (!canaryMode() && process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
     try {
       written = await writeTitleOfficial(identified.sessionId, candidate.title, state.currentTitle);
       official = written;
@@ -122,7 +124,7 @@ async function confirm(input, identified, state, candidate, rpc, { signal, canWr
       diagnostic("write.official.failed", error);
     }
   }
-  if (!written) {
+  if (!written && authorizedWriteCurrent(candidate)) {
     diagnostic("write.pbtxt.fallback");
     written = writeTitle(identified.appDataDir, identified.sessionId, candidate.title, state.currentTitle);
   }
@@ -156,7 +158,7 @@ export async function handleAntigravity(mode, input, rpc, runBackground = backgr
     const ready = await waitSnapshot(identify(input), input);
     if (!ready) diagnostic("snapshot.stop.unavailable");
     else {
-      const leaseRequired = Boolean(process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN);
+      const leaseRequired = !canaryMode() && Boolean(process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN);
       const lease = leaseRequired && acquireLease(ready.identified.appDataDir, ready.identified.sessionId, ready.state.revision);
       if (leaseRequired && !lease) return { decision: "" };
       try {
@@ -188,7 +190,7 @@ export async function handleAntigravity(mode, input, rpc, runBackground = backgr
     if (candidate?.id === input.id && candidate?.revision === input.revision) await confirm(input, identified, state, candidate, rpc);
   } else if (validCandidate(candidate, state)) {
     runBackground("confirm", { ...input, id: candidate.id, title: candidate.title, revision: candidate.revision });
-  } else if (mode === "start" && state.currentTitle && identified.kind === "cli") {
+  } else if (!canaryMode() && mode === "start" && state.currentTitle && identified.kind === "cli") {
     await submitNative(rpc, hookSnapshot(identified, state));
   }
   return {};

@@ -149,6 +149,16 @@ func BeginSyncWrite(ctx context.Context, target string) error {
 		return ErrSyncStale
 	}
 	return i.withEndpoint(ctx, target, func(tx *sql.Tx, e endpointEvidence) error {
+		if c := i.engine.canary; c != nil {
+			ok, err := c.binding(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if !ok || !c.live() || c.eventID != i.job.id || i.job.orcaID != c.target.OrcaID ||
+				!c.match(i.job.agent, i.job.sessionID, i.job.scope) || e.started {
+				return ErrCanaryWriteBlocked
+			}
+		}
 		if e.target == "" {
 			return ErrSyncStale
 		}

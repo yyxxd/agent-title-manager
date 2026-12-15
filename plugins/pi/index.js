@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { ack, authorizeWrite, bridge, fingerprint, isTextConfirmation, nativeOrigin, observeSession, readRuntime, recentTurns, safeID, hostSessionHint, sourceScope, submitEvent, submitNative, textOf, waitCandidate } from "./client.mjs";
+import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryMode, fingerprint, isTextConfirmation, nativeOrigin, observeSession, readRuntime, recentTurns, safeID, hostSessionHint, sourceScope, submitEvent, submitNative, textOf, waitCandidate } from "./client.mjs";
 
 const userMessage = entry => entry.type === "message" && entry.message.role === "user";
 
@@ -41,12 +41,13 @@ async function applySettled({ pi, rpc, ctx, signal, setName, resume, startLeaf, 
   const leaf = ctx.sessionManager.getLeafId();
   const fresh = () => !signal.aborted && ctx.isIdle() && ctx.sessionManager.getSessionId() === state.sessionId &&
     ctx.sessionManager.getLeafId() === leaf && (pi.getSessionName() ?? "") === state.currentTitle;
-  if (!resume && !(await submitEvent(rpc, state, { signal, fresh }))?.accepted) return;
-  const { candidate, status } = await waitCandidate(rpc, state, { ...polling, fresh, signal, resume,
-    refresh: () => submitEvent(rpc, state, { signal, fresh }) });
+  const canary = canaryMode();
+  if (!canary && !resume && !(await submitEvent(rpc, state, { signal, fresh }))?.accepted) return;
+  const { candidate, status } = await waitCandidate(rpc, state, { ...polling, fresh, signal, resume: resume || canary,
+    refresh: canary ? undefined : () => submitEvent(rpc, state, { signal, fresh }) });
   if (status === "failed" && !resume && fresh()) ctx.ui.notify("自动命名失败，当前标题保留。", "warning");
   if (!candidate || !fresh()) return;
-  if (!await authorizeWrite(rpc, state, candidate, signal) || !fresh()) return;
+  if (!await authorizeWrite(rpc, state, candidate, signal) || !fresh() || !authorizedWriteCurrent(candidate)) return;
   setName(candidate.title);
   const observed = ctx.sessionManager.getSessionName();
   if (ctx.sessionManager.getSessionId() !== state.sessionId || observed !== candidate.title) return;
@@ -71,7 +72,7 @@ export function register(pi, rpc, polling, discovery = false) {
     const signal = controller.signal;
     const job = { pi, rpc, ctx, signal, setName, resume, startLeaf, polling };
     void (async () => {
-      if (syncNative) await syncExisting(job);
+      if (syncNative && !canaryMode()) await syncExisting(job);
       await applySettled(job);
     })().catch(() => {
       if (!signal.aborted) ctx.ui.notify("标题管理器未完成会话标题处理。", "warning");

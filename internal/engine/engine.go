@@ -18,6 +18,7 @@ import (
 )
 
 type Engine struct {
+	canary              *canaryRun
 	db                  *sql.DB
 	readDB              *sql.DB
 	dir                 string
@@ -166,6 +167,9 @@ func signal(ch chan struct{}) {
 
 // Handle dispatches RPC for the trusted host. Bridge callers must pass a separate allowlist.
 func (e *Engine) Handle(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	if e.canary != nil && !e.canary.permitsRPC(method) {
+		return nil, ErrCanaryWriteBlocked
+	}
 	value, err := e.handle(ctx, method, params)
 	if err == nil {
 		switch method {

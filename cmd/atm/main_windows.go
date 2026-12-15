@@ -7,11 +7,13 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/yyxxd/agent-title-manager/frontend"
 	"github.com/yyxxd/agent-title-manager/internal/applog"
+	"github.com/yyxxd/agent-title-manager/internal/canary"
 	"github.com/yyxxd/agent-title-manager/internal/desktop"
 	"github.com/yyxxd/agent-title-manager/internal/engine"
 	"github.com/yyxxd/agent-title-manager/internal/ipc"
@@ -21,6 +23,17 @@ import (
 )
 
 func main() {
+	if canary.Build {
+		if err := runCanary(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "--canary") {
+		fmt.Fprintln(os.Stderr, "canary commands require an atm_canary build")
+		os.Exit(1)
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Println(desktop.BuildVersion())
 		return

@@ -201,6 +201,13 @@ func registryNativeID(agent string, h registryHandle) string {
 }
 
 func (i *Integration) registryNativeBinding(ctx context.Context, path, agent string, r orcaRegistryRecord, h registryHandle) (string, string) {
+	if allow := i.RegistryAccountAllowed; allow != nil {
+		if !allow(r.AccountHome.Path) ||
+			r.LaunchedAccount.AccountHome != nil && !allow(r.LaunchedAccount.AccountHome.Path) ||
+			agent == "pi" && !allow(registryPiFile(h)) {
+			return "", ""
+		}
+	}
 	native := registryNativeID(agent, h)
 	if !nativeID.MatchString(native) {
 		return "", ""

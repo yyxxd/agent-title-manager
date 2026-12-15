@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('phase1', 'all', 'replay', 'registry', 'pi-native')][string]$Suite = 'phase1',
+    [ValidateSet('phase1', 'all', 'replay', 'registry', 'pi-native', 'canary')][string]$Suite = 'phase1',
     [string]$DependencyProxy = 'https://proxy.golang.org',
     [string]$PiSessionModule,
     [string]$PiModuleSHA256
@@ -73,7 +73,7 @@ try {
     $isolated.ORCA_CLI_COMMAND = Join-Path $scratch 'no-orca.exe'
     $isolated.ATM_UPDATE_URL = 'http://127.0.0.1:1/'
 
-    function Invoke-Isolated([string]$Exe, [string[]]$Arguments) {
+    function Invoke-Isolated([string]$Exe, [string[]]$Arguments, [int]$ExpectedExit = 0) {
         $info = [Diagnostics.ProcessStartInfo]::new()
         $info.FileName = $Exe
         $info.WorkingDirectory = $repo
@@ -84,13 +84,24 @@ try {
         $process = [Diagnostics.Process]::Start($info)
         try {
             $process.WaitForExit()
-            if ($process.ExitCode -ne 0) { throw "$([IO.Path]::GetFileName($Exe)) $($Arguments[0]) 失败 ($($process.ExitCode))" }
+            if ($process.ExitCode -ne $ExpectedExit) { throw "$([IO.Path]::GetFileName($Exe)) $($Arguments[0]) 失败 ($($process.ExitCode))" }
         } finally { $process.Dispose() }
     }
 
     Invoke-Isolated $node @('-e', 'const assert = require("node:assert/strict"); assert.equal(require("node:os").homedir(), process.env.USERPROFILE); assert.equal(process.env.HOME, process.env.USERPROFILE); console.log("isolated Node home verified")')
     Invoke-Isolated $go @('run', './tests/acceptance/isolation')
-    if ($Suite -eq 'pi-native') {
+    if ($Suite -eq 'canary') {
+        Invoke-Isolated $go @('test', '-count=1', '-tags', 'atm_canary', '-run', 'Canary', './cmd/atm', './cmd/atm-bridge', './internal/canary', './internal/engine', './internal/ipc')
+        Invoke-Isolated $go @('build', '-tags', 'atm_canary', '-o', (Join-Path $scratch 'atm-canary.exe'), './cmd/atm')
+        Invoke-Isolated $go @('build', '-tags', 'atm_canary', '-o', (Join-Path $scratch 'atm-canary-bridge.exe'), './cmd/atm-bridge')
+        Invoke-Isolated (Join-Path $scratch 'atm-canary.exe') @('--version')
+        Invoke-Isolated (Join-Path $scratch 'atm-canary.exe') @('--canary') 1
+        Invoke-Isolated $go @('build', '-o', (Join-Path $scratch 'atm-normal-check.exe'), './cmd/atm')
+        Invoke-Isolated (Join-Path $scratch 'atm-normal-check.exe') @('--version')
+        Invoke-Isolated (Join-Path $scratch 'atm-normal-check.exe') @('--canary') 1
+        Invoke-Isolated $node @('--test', 'plugins/tests/canary-permit.test.mjs')
+        Invoke-Isolated $node @('scripts/check-architecture.mjs')
+    } elseif ($Suite -eq 'pi-native') {
         $isolated.PI_OFFLINE = '1'
         Invoke-Isolated $node @('./tests/acceptance/pi-native.mjs', $PiSessionModule, $PiModuleSHA256)
     } elseif ($Suite -eq 'registry') {
