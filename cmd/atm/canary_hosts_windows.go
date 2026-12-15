@@ -56,6 +56,7 @@ func canaryEndpoints(cfg canary.Config) (func(context.Context) (string, error), 
 	endpoint := &orcasync.CanaryEndpoint{Run: cfg.RunOrca, Agent: t.Agent, NativeID: t.NativeID, NativeHandle: handle,
 		OrcaID: t.OrcaID, Surface: proof.Surface, Workspace: proof.Workspace, Handle: proof.Handle, PaneKey: proof.PaneKey,
 		BotOwner: proof.BotOwner, RuntimeID: proof.RuntimeID, Profile: proof.Profile, PID: proof.Process.PID,
+		CreatedAfter: t.CreatedAfter, NativeBeforeTitle: t.BeforeTitle,
 		Validate: func(_ context.Context, agent, session, locator string) bool {
 			return agent == t.Agent && session == t.NativeID && (locator == handle ||
 				t.Agent == "pi" && platform.SamePath(locator, handle)) && cfg.AllowsNativeSession()

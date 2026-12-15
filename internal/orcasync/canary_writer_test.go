@@ -79,6 +79,49 @@ func TestCanaryEndpointChatFencesManualTitleAndRuntime(t *testing.T) {
 	}
 }
 
+func TestCanaryFreshClaudeOriginRequiresCreatedExactNativeSession(t *testing.T) {
+	profile := t.TempDir()
+	path := filepath.Join(profile, "agent-session-domain.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const title = "Inventory count"
+	record := fmt.Sprintf(`{"schemaVersion":2,"sessionId":"trial","provider":"claude","createdAt":20,
+		"location":{"executionHostId":"local"},"conversationName":%q,
+		"providerHandleChain":[{"origin":"created","handle":{"provider":"claude","sessionId":%q}}]}`, title, nativeFixture)
+	if _, err := db.Exec(`CREATE TABLE agent_session_records(session_id TEXT PRIMARY KEY, record_json TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO agent_session_records VALUES('trial',?)`, record); err != nil {
+		t.Fatal(err)
+	}
+	at := place{Kind: "chat", Title: new(string)}
+	*at.Title = title
+	endpoint := CanaryEndpoint{Profile: profile, Agent: "claude", OrcaID: "trial", NativeID: nativeFixture, CreatedAfter: 20}
+	if got := endpoint.approvedOrigin(t.Context(), at); got != titleAuto {
+		t.Fatalf("fresh generated title origin is %q", got)
+	}
+	tooLate := endpoint
+	tooLate.CreatedAfter++
+	alreadyNamed := endpoint
+	alreadyNamed.NativeBeforeTitle = "Existing native title"
+	rebound := endpoint
+	rebound.NativeID = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+	for _, candidate := range []CanaryEndpoint{tooLate, alreadyNamed, rebound} {
+		if got := candidate.approvedOrigin(t.Context(), at); got != titleUnknown {
+			t.Fatalf("unproven origin is %q", got)
+		}
+	}
+	if _, err := db.Exec(`UPDATE agent_session_records SET record_json=json_set(record_json,'$.conversationNameSource','user')`); err != nil {
+		t.Fatal(err)
+	}
+	if got := endpoint.approvedOrigin(t.Context(), at); got != titleManual {
+		t.Fatalf("manual title origin is %q", got)
+	}
+}
+
 func TestCanaryEndpointTerminalRenamesOnlyTheExactLabel(t *testing.T) {
 	title, handle := "", "term-fixture"
 	writes := 0

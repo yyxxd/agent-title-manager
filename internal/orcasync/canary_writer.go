@@ -17,6 +17,8 @@ type CanaryEndpoint struct {
 	Validate                                                                                                 NativeHandleValidator
 	Agent, NativeID, NativeHandle, OrcaID, Surface, Workspace, Handle, PaneKey, BotOwner, RuntimeID, Profile string
 	PID                                                                                                      uint32
+	CreatedAfter                                                                                             int64
+	NativeBeforeTitle                                                                                        string
 }
 
 func (c CanaryEndpoint) observe(ctx context.Context) (place, error) {
@@ -61,9 +63,44 @@ func (c CanaryEndpoint) approvedOrigin(ctx context.Context, at place) string {
 		return titleAuto
 	}
 	if at.Kind == "chat" {
-		return titleOrigin(ctx, filepath.Join(c.Profile, "agent-session-domain.db"), c.Agent, c.OrcaID, *at.Title)
+		db := filepath.Join(c.Profile, "agent-session-domain.db")
+		origin := titleOrigin(ctx, db, c.Agent, c.OrcaID, *at.Title)
+		if origin == titleUnknown && c.Agent == "claude" && c.BotOwner == "" && c.CreatedAfter > 0 &&
+			c.NativeBeforeTitle == "" && freshClaudeTitle(ctx, db, c.OrcaID, c.NativeID, *at.Title, c.CreatedAfter) {
+			return titleAuto
+		}
+		return origin
 	}
 	return titleUnknown
+}
+
+// Orca's generated Claude Chat name can omit conversationNameSource. Grant
+// this exception only to the exact newly created canary and an unset native title.
+func freshClaudeTitle(ctx context.Context, path, session, native, title string, createdAfter int64) bool {
+	if !nativeID.MatchString(native) || title == "" {
+		return false
+	}
+	db, err := openOrcaDatabase(path)
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+	defer cancel()
+	var match int
+	err = db.QueryRowContext(ctx, `SELECT count(*) FROM agent_session_records
+		WHERE session_id=? AND json_extract(record_json,'$.schemaVersion')=2
+		AND json_extract(record_json,'$.sessionId')=session_id AND json_extract(record_json,'$.provider')='claude'
+		AND json_extract(record_json,'$.location.executionHostId')='local'
+		AND json_type(record_json,'$.createdAt')='integer' AND json_extract(record_json,'$.createdAt')>=?
+		AND json_extract(record_json,'$.conversationName')=?
+		AND json_type(record_json,'$.conversationNameSource') IS NULL
+		AND json_type(record_json,'$.providerContextBoundary') IS NULL
+		AND json_array_length(record_json,'$.providerHandleChain')=1
+		AND json_extract(record_json,'$.providerHandleChain[0].origin')='created'
+		AND json_extract(record_json,'$.providerHandleChain[0].handle.provider')='claude'
+		AND json_extract(record_json,'$.providerHandleChain[0].handle.sessionId')=?`, session, createdAfter, title, native).Scan(&match)
+	return err == nil && match == 1
 }
 
 func (c CanaryEndpoint) Binding(ctx context.Context) (Binding, bool) {
