@@ -47,6 +47,9 @@ func (e *Engine) ackScoped(ctx context.Context, p ackRequest, scope string, toke
 		if p.ObservedTitle != title {
 			return accepted{}, nil
 		}
+		if c := e.canary; c != nil && !c.nativeTitleMatches(ctx, title) {
+			return accepted{}, nil
+		}
 		if status == "applied" {
 			var existing string
 			if err := tx.QueryRowContext(ctx, `SELECT sync_status FROM events WHERE id=?`, p.ID).Scan(&existing); err != nil {

@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"path/filepath"
+
+	"github.com/yyxxd/agent-title-manager/internal/platform"
 )
 
 // CanaryModel explicitly selects the approved settings already in the copy.
@@ -13,7 +16,7 @@ type CanaryModel struct {
 }
 
 func ValidCanaryAutomationTarget(t CanaryTarget, model CanaryModel) bool {
-	if t.Title != "" || model.Provider != "api" || model.APIBaseURL == "" {
+	if t.Title != "" || !filepath.IsAbs(t.ProjectDir) || model.Provider != "api" || model.APIBaseURL == "" {
 		return false
 	}
 	validation := t
@@ -27,7 +30,7 @@ func ValidCanaryAutomationTarget(t CanaryTarget, model CanaryModel) bool {
 // StartCanaryModel installs the model fence before ingress begins.
 func (e *Engine) StartCanaryModel(model CanaryModel) error {
 	c := e.canary
-	if c == nil || c.model != nil || !c.live() || !ValidCanaryAutomationTarget(c.target, model) ||
+	if c == nil || c.model != nil || c.readNative == nil || !c.live() || !ValidCanaryAutomationTarget(c.target, model) ||
 		c.target.OrcaID != "" && e.syncer == nil {
 		return ErrCanaryWriteBlocked
 	}
@@ -61,7 +64,7 @@ func (c *canaryRun) inboxKey() string { return c.eventID + ":submit" }
 func (c *canaryRun) matchesSubmission(p submission) bool {
 	return c.model != nil && p.Observation != nil && p.ProtectionEpoch != nil && c.match(p.Agent, p.SessionID, p.Observation.Scope) &&
 		!p.NativeOnly && !p.ReviewOnly && p.Revision == c.target.Revision &&
-		p.CurrentTitle == c.target.BeforeTitle
+		p.CurrentTitle == c.target.BeforeTitle && filepath.IsAbs(p.Project) && platform.SamePath(c.target.ProjectDir, p.Project)
 }
 
 func (c *canaryRun) checkEnqueue(ctx context.Context, tx *sql.Tx, agent, session string, body []byte) error {

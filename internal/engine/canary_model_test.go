@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 )
@@ -35,6 +36,7 @@ func TestCanaryAutomationUsesFormalModelAndFreezesForeignWork(t *testing.T) {
 	}
 	target := canaryTargetFixture()
 	target.Title = ""
+	target.ProjectDir = filepath.Join(dir, "project")
 	model := CanaryModel{"api", settings.APIBaseURL}
 	syncer := func(ctx context.Context, id, before, desired string) error {
 		if id != target.OrcaID || before != "" || desired != goodTitle {
@@ -57,6 +59,9 @@ func TestCanaryAutomationUsesFormalModelAndFreezesForeignWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer core.Close()
+	var nativeTitle atomic.Value
+	nativeTitle.Store("")
+	core.SetCanaryNativeReadback(func(context.Context) (string, error) { return nativeTitle.Load().(string), nil })
 	p := canaryRegisterFixture(t, core, target)
 	if err := core.StartCanaryModel(model); err != nil {
 		t.Fatal(err)
@@ -71,9 +76,14 @@ func TestCanaryAutomationUsesFormalModelAndFreezesForeignWork(t *testing.T) {
 	in := event(target.Revision, "")
 	in.Agent, in.SessionID = target.Agent, target.NativeID
 	in.TitleOrigin = "auto"
+	in.Project = filepath.Join(dir, "outside")
 	epoch := int64(0)
 	in.ProtectionEpoch = &epoch
 	in.Observation = &eventObservation{Scope: target.NativeScope}
+	if _, _, err := core.EnqueueInbox(ctx, "wrong-project", in.Agent, in.SessionID, in); !errors.Is(err, ErrCanaryWriteBlocked) {
+		t.Fatalf("outside project admitted: %v", err)
+	}
+	in.Project = target.ProjectDir
 	entry, duplicate, err := core.EnqueueInbox(ctx, "fresh", in.Agent, in.SessionID, in)
 	if err != nil || duplicate {
 		t.Fatalf("enqueue %v %v", duplicate, err)
@@ -98,11 +108,20 @@ func TestCanaryAutomationUsesFormalModelAndFreezesForeignWork(t *testing.T) {
 		t.Fatal("candidate did not come from the single formal model request")
 	}
 	p.ID, p.WriteToken = claim.Candidate.ID, claim.Candidate.WriteToken
+	nativeTitle.Store("manual change")
+	if got := call[claimResponse](t, core, "title.claim", p); got.Status == "authorized" {
+		t.Fatal("independent read shows changed title")
+	}
+	nativeTitle.Store("")
 	if got := call[claimResponse](t, core, "title.claim", p); got.Status != "authorized" {
 		t.Fatalf("write authorization: %+v", got)
 	}
 	ack := scopedAckRequest{ackRequest: ackRequest{Agent: p.Agent, SessionID: p.SessionID, ID: p.ID, ObservedTitle: goodTitle},
 		SourceScope: p.SourceScope, WriteToken: p.WriteToken}
+	if got := call[accepted](t, core, "title.ack", ack); got.Accepted {
+		t.Fatal("unpersisted title accepted as successful")
+	}
+	nativeTitle.Store(goodTitle)
 	if got := call[accepted](t, core, "title.ack", ack); !got.Accepted {
 		t.Fatal("native readback was not accepted")
 	}

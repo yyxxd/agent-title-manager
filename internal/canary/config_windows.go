@@ -90,7 +90,7 @@ func Load(path string) (Config, error) {
 		}
 	case "allow-live":
 		if !engine.ValidCanaryAutomationTarget(c.Target, c.Model) || c.Target.CreatedAfter > time.Now().UnixMilli() ||
-			c.NativeTitleFile != "" || c.OrcaTitleFile != "" || !c.validPiWriteFile() {
+			c.NativeTitleFile != "" || c.OrcaTitleFile != "" {
 			return c, errConfig
 		}
 	case "allow-test":

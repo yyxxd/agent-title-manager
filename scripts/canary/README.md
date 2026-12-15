@@ -145,6 +145,7 @@ $envMap.ATM_CANARY_PIPE = ($observer.StandardOutput.ReadLine() | ConvertFrom-Jso
 ```powershell
 # $target 取下一节的结构，只保留已核验的临时 Pi 目标，Title 用空字符串。
 $target.Title = ''
+$target.ProjectDir = $VerifiedTemporaryProject  # 私有根 projects 下新建的真实工作目录
 $envMap.PI_CODING_AGENT_DIR = $TemporaryPiRoot
 $liveOptions = $read.Clone()
 $liveOptions.NativeWriteFile = $VerifiedTemporaryPiSessionFile
@@ -159,6 +160,21 @@ $revoke = Start-Canary '--canary-revoke'
 $revoke.WaitForExit()
 if ($revoke.ExitCode -ne 0) { throw 'Emergency revocation failed' }
 ```
+
+Pi 进程内回读之后，ATM 还会从已核验的 JSONL 独立读取实际落盘的标题。文件头必须记录匹配的会话 ID、创建时间和工作目录。工作目录必须位于私有根 `projects` 下。发出一次原生写入许可后，冷却或回复丢失均不会产生第二次许可。未确认的操作保留待核验记录。
+
+### 真实宿主后续门禁
+
+| 入口 | 拟使用的唯一写者 | 当前阻断与验收条件 |
+| --- | --- | --- |
+| Codex 原生 | 官方 App Server 的 `thread/name/set` | 当前请求只有线程和新名称。需证明受控临时宿主在同一会话内串行核对线程、轮次、原标题并改名，或使用宿主条件更新。写后开启独立 App Server 连接回读。 |
+| Claude 原生 | 官方 Hook 的 `sessionTitle` | 应交给只持有该临时会话的 Claude 进程。Hook 返回和宿主应用之间存在时间差，需证明该会话排他承接，并对已改标题和过期轮次拒写。独立观察者只确认已落盘标题。 |
+| AGY 原生 | 精确测试实例的官方 `UpdateConversation` | 需宿主条件更新或已验证的单实例排他路径，同时固定账户、app-data 槽位和 ID。独立 `GetConversation` 回读前保留待核验，禁用旧目录及写文件回退。 |
+| Pi 原生 | 官方扩展在持有会话的进程中同步调用 `setSessionName` | 仅限已核验临时项目、文件和空闲分支，结合独立 JSONL 落盘回读验收。 |
+| Orca Chat 和 Bot | Orca 在绑定代次下更新显示标题并处理 provider | 1.4.310 的 `agentSession.rename` 仅部分比较用户标题，`changed=false` 仍可能排队写 provider。选择 Orca 写时，原生端只回读。选择原生写时，Orca 需有仅更新显示标题且不传播到 provider 的受保护接口。 |
+| Orca Terminal 和 Bot 终端 | 原生宿主负责原生会话标题，Orca 负责独立终端标签 | 固定运行时、tab、pane、实时 handle 和绑定代次。独立验证标签写入条件与回读。标签与 Chat 和原生会话标题是不同字段。 |
+
+开启真实 Orca 写入口前，从显式本机 profile 读取运行时和管道元数据，使用系统 API 校对管道服务 PID、SID、映像和启动时间，与本机 CLI 的 runtimeId 交叉验证。认证保留在内存。模型候选来自正式 inbox。每个目标持久登记一笔写操作，超时、断线或丢 ACK 后只走两端查询。目标发生手动修改时，宿主条件更新或宿主串行化负责原子拒写。
 
 正式 Orca 真实写入当前在配置阶段拒绝。安装包静态代码显示 serve 检查 profile 一致性，daemon 使用 socket、token 和 nonce，也存在将聊天名称变化排入原生 provider 的路径。后续仍需验证实际 transport 归属，并确认测试目标没有竞争写入及重复 provider 写。现有隔离回放会走正式事件和模型生成，再分别确认原生及 Orca 回执。真实 Orca 写入门禁只有在可证实的宿主传输下才可接通。
 

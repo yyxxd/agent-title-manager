@@ -60,6 +60,15 @@ func (c Config) validPiWriteFile() bool {
 	return c.Target.NativeScope == hex.EncodeToString(digest[:])
 }
 
+func (c Config) AllowsNativeSession() bool {
+	project := c.Target.ProjectDir
+	if !c.validPiWriteFile() || !within(filepath.Join(c.Root, "projects"), project) || !c.Allows(project) {
+		return false
+	}
+	info, err := os.Stat(project)
+	return err == nil && info.IsDir()
+}
+
 // OrcaReadSnapshot permits SQLite to open only private snapshot files. The
 // profile identity and host account roots are checked separately.
 func (c Config) OrcaReadSnapshot() (string, error) {

@@ -57,31 +57,39 @@ function Get-SourceHashes {
     }
     $hashes
 }
-$snapshot = Join-Path $CanaryRoot ('orca-snapshot-' + [guid]::NewGuid().ToString('N'))
-$null = [IO.Directory]::CreateDirectory($snapshot)
-try {
-    $before = Get-SourceHashes
-    foreach ($name in $names) {
-        if (-not $before[$name]) { continue }
-        $copy = Join-Path $snapshot $name
-        $source = Open-SharedRead (Join-Path $OrcaProfile $name)
-        try {
-            $target = [IO.File]::Open($copy, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-            try { $source.CopyTo($target) } finally { $target.Dispose() }
-        } finally { $source.Dispose() }
-        if ((Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -ne $before[$name]) {
-            throw 'Source changed during snapshot'
+function Copy-StableSnapshot {
+    $snapshot = Join-Path $CanaryRoot ('orca-snapshot-' + [guid]::NewGuid().ToString('N'))
+    $null = [IO.Directory]::CreateDirectory($snapshot)
+    $complete = $false
+    try {
+        $before = Get-SourceHashes
+        foreach ($name in $names) {
+            if (-not $before[$name]) { continue }
+            $copy = Join-Path $snapshot $name
+            $source = Open-SharedRead (Join-Path $OrcaProfile $name)
+            try {
+                $target = [IO.File]::Open($copy, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+                try { $source.CopyTo($target) } finally { $target.Dispose() }
+            } finally { $source.Dispose() }
+            if ((Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -ne $before[$name]) { return }
+        }
+        if ((ConvertTo-Json (Get-SourceHashes) -Compress) -cne (ConvertTo-Json $before -Compress)) { return }
+        $complete = $true
+        return (Join-Path $snapshot 'agent-session-domain.db')
+    } finally {
+        if (-not $complete) {
+            foreach ($name in $names) {
+                $path = Join-Path $snapshot $name
+                if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
+            }
+            [IO.Directory]::Delete($snapshot)
         }
     }
-    if ((ConvertTo-Json (Get-SourceHashes) -Compress) -cne (ConvertTo-Json $before -Compress)) {
-        throw 'Source changed during snapshot'
-    }
-    Write-Output (Join-Path $snapshot 'agent-session-domain.db')
-} catch {
-    foreach ($name in $names) {
-        $path = Join-Path $snapshot $name
-        if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
-    }
-    [IO.Directory]::Delete($snapshot)
-    throw
 }
+
+for ($attempt = 1; $attempt -le 5; $attempt++) {
+    $result = Copy-StableSnapshot
+    if ($result) { return $result }
+    if ($attempt -lt 5) { Start-Sleep -Milliseconds (150 * $attempt) }
+}
+throw 'Source changed during all snapshot attempts'

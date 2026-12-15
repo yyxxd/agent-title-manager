@@ -20,7 +20,8 @@ func (e *Engine) claimWithPermit(ctx context.Context, p scopedClaimRequest) (cla
 		}
 		if p.WriteToken != "" {
 			return transact(ctx, e.db, func(tx *sql.Tx) (claimResponse, error) {
-				if allowed, err := e.canary.binding(ctx, tx); err != nil || !allowed || !e.canary.live() {
+				if allowed, err := e.canary.binding(ctx, tx); err != nil || !allowed || !e.canary.live() ||
+					!e.canary.nativeTitleMatches(ctx, p.CurrentTitle) {
 					return claimResponse{Status: "disabled"}, err
 				}
 				result, err := e.authorizeNativeWriteWith(ctx, tx, p)
@@ -73,10 +74,10 @@ func (e *Engine) reserveNativeClaim(ctx context.Context, tx *sql.Tx, c candidate
 		ON CONFLICT(op_id) DO UPDATE SET
 			write_token=CASE WHEN title_operations.source_version=excluded.source_version
 				AND title_operations.source_revision=excluded.source_revision
-				AND NOT (title_operations.write_started=1 AND title_operations.source_scope<>''
+				AND NOT (? AND title_operations.write_started=1 AND title_operations.source_scope<>''
 					AND title_operations.next_attempt_at<=excluded.updated_at AND title_operations.attempts<2)
 				THEN title_operations.write_token ELSE excluded.write_token END,
-			write_started=CASE WHEN title_operations.write_started=1 AND title_operations.source_scope<>''
+			write_started=CASE WHEN ? AND title_operations.write_started=1 AND title_operations.source_scope<>''
 				AND title_operations.next_attempt_at<=excluded.updated_at AND title_operations.attempts<2
 				THEN 0 ELSE title_operations.write_started END,
 			source_version=excluded.source_version,source_revision=excluded.source_revision
@@ -87,7 +88,8 @@ func (e *Engine) reserveNativeClaim(ctx context.Context, tx *sql.Tx, c candidate
 				(title_operations.source_revision=excluded.source_revision AND title_operations.source_version=excluded.source_version))
 		RETURNING write_token`, "event:"+c.ID, agent, session, policy, DigestTitle(c.BaseTitle), c.Title,
 		nativeTarget(agent, session, scope), now.UnixMilli(), now.UnixMilli(), revision, version, scope,
-		epoch, now.Add(initialClaimWindow).UnixMilli(), rand.Text(), scope == "", now.UnixMilli()).Scan(&token)
+		epoch, now.Add(initialClaimWindow).UnixMilli(), rand.Text(), scope == "",
+		e.canary == nil, e.canary == nil, now.UnixMilli()).Scan(&token)
 	return token, err
 }
 

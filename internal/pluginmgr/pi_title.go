@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/yyxxd/agent-title-manager/internal/platform"
 )
@@ -26,6 +27,17 @@ func ReadPiTitle(ctx context.Context, id, handle string) (string, error) {
 }
 
 func ReadPiTitleAt(ctx context.Context, id, handle, account string) (string, error) {
+	return readPiTitleAt(ctx, id, handle, account, "", 0)
+}
+
+func ReadCanaryPiTitle(ctx context.Context, id, handle, account, project string, createdAfter int64) (string, error) {
+	if !filepath.IsAbs(project) || createdAfter <= 0 {
+		return "", ErrNativePending
+	}
+	return readPiTitleAt(ctx, id, handle, account, project, createdAfter)
+}
+
+func readPiTitleAt(ctx context.Context, id, handle, account, project string, createdAfter int64) (string, error) {
 	file, err := openPiSessionAt(ctx, id, handle, account)
 	if err != nil {
 		return "", err
@@ -38,6 +50,15 @@ func ReadPiTitleAt(ctx context.Context, id, handle, account string) (string, err
 	header, err := readPiHeader(file)
 	if err != nil || header.Version != 3 || header.ID != id || header.Type != "session" {
 		return "", ErrNativePending
+	}
+	if project != "" {
+		var cwd string
+		var created time.Time
+		if info.Size() > 16<<20 || !platform.HasSingleFileLink(file) || json.Unmarshal(header.CWD, &cwd) != nil ||
+			!filepath.IsAbs(cwd) || !platform.SamePath(project, cwd) || json.Unmarshal(header.Timestamp, &created) != nil ||
+			created.IsZero() || created.UnixMilli() < createdAfter || created.After(time.Now()) {
+			return "", ErrNativePending
+		}
 	}
 	var last [1]byte
 	if _, err := file.ReadAt(last[:], info.Size()-1); err != nil || last[0] != '\n' {
@@ -91,9 +112,11 @@ func readPiHeader(file *os.File) (piHeader, error) {
 }
 
 type piHeader struct {
-	Type    string `json:"type"`
-	ID      string `json:"id"`
-	Version int    `json:"version"`
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Version   int             `json:"version"`
+	CWD       json.RawMessage `json:"cwd"`
+	Timestamp json.RawMessage `json:"timestamp"`
 }
 
 var piSessionID = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)

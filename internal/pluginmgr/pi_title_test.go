@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const nativeFixture = "12345678-1234-1234-1234-123456789abc"
@@ -31,6 +32,37 @@ func piTitleFile(t *testing.T, title string) (string, func(string)) {
 	}
 	write(title)
 	return file, write
+}
+
+func TestCanaryPiTitleReadbackBindsNewWorkspaceSession(t *testing.T) {
+	handle, _ := piTitleFile(t, "")
+	account := filepath.Dir(filepath.Dir(handle))
+	project := t.TempDir()
+	created := time.Now().UTC().Add(-time.Second)
+	header, err := json.Marshal(map[string]any{
+		"type": "session", "id": nativeFixture, "version": 3, "cwd": project, "timestamp": created,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(handle, append(header, []byte("\n{\"type\":\"session_info\",\"name\":\"persisted\"}\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadCanaryPiTitle(t.Context(), nativeFixture, handle, account, project, created.UnixMilli()); err != nil || got != "persisted" {
+		t.Fatalf("verified title read: %q, %v", got, err)
+	}
+	if _, err := ReadCanaryPiTitle(t.Context(), nativeFixture, handle, account, account, created.UnixMilli()); !errors.Is(err, ErrNativePending) {
+		t.Fatalf("different workspace: %v", err)
+	}
+	if _, err := ReadCanaryPiTitle(t.Context(), nativeFixture, handle, account, project, created.UnixMilli()+1); !errors.Is(err, ErrNativePending) {
+		t.Fatalf("existing session: %v", err)
+	}
+	if err := os.Link(handle, filepath.Join(account, "second-link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadCanaryPiTitle(t.Context(), nativeFixture, handle, account, project, created.UnixMilli()); !errors.Is(err, ErrNativePending) {
+		t.Fatalf("hard-linked session: %v", err)
+	}
 }
 
 func TestPiTitleReaderRequiresCompleteKnownSession(t *testing.T) {

@@ -88,11 +88,22 @@ func checkCanarySourceRoots(cfg canary.Config) error {
 func serveCanary(cfg canary.Config, scope, nonce string) error {
 	var active func() bool
 	var write func(context.Context, string, string, string) error
+	var readNative func(context.Context) (string, error)
 	if cfg.Mode == "allow-live" {
 		// No direct/default CLI is allowed to reach a real Orca profile.
 		// Enable a dual target only once its checked transport can be wired.
 		if cfg.Target.OrcaID != "" || cfg.Target.Agent != "pi" {
 			return fmt.Errorf("%w: no verified writable host transport", engine.ErrCanaryWriteBlocked)
+		}
+		readNative = func(ctx context.Context) (string, error) {
+			if !cfg.AllowsNativeSession() {
+				return "", engine.ErrCanaryWriteBlocked
+			}
+			return pluginmgr.ReadCanaryPiTitle(ctx, cfg.Target.NativeID, cfg.NativeWriteFile,
+				os.Getenv("PI_CODING_AGENT_DIR"), cfg.Target.ProjectDir, cfg.Target.CreatedAfter)
+		}
+		if before, err := readNative(context.Background()); err != nil || before != cfg.Target.BeforeTitle {
+			return fmt.Errorf("%w: native session baseline unavailable", engine.ErrCanaryWriteBlocked)
 		}
 	}
 	if cfg.Mode == "allow-test" || cfg.Mode == "allow-live" {
@@ -122,6 +133,7 @@ func serveCanary(cfg canary.Config, scope, nonce string) error {
 	defer cancel()
 	handler := core.Handle
 	if cfg.Mode == "allow-live" {
+		core.SetCanaryNativeReadback(readNative)
 		if err := core.StartCanaryModel(cfg.Model); err != nil {
 			return err
 		}

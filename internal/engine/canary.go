@@ -22,17 +22,19 @@ var ErrCanaryWriteBlocked = errors.New("canary write or side effect blocked")
 type CanaryTarget struct {
 	Agent, Entry, SourceScope, NativeScope, NativeID, OrcaID      string
 	Revision, SourceRevision, Title, BeforeTitle, OrcaBeforeTitle string
+	ProjectDir                                                    string
 	Generation, CreatedAfter                                      int64
 }
 
 type canaryRun struct {
-	target  CanaryTarget
-	active  func() bool
-	eventID string
-	stage   sync.Mutex
-	revoked atomic.Bool
-	proof   func() CanaryWriteProof
-	model   *CanaryModel
+	target     CanaryTarget
+	active     func() bool
+	eventID    string
+	stage      sync.Mutex
+	revoked    atomic.Bool
+	proof      func() CanaryWriteProof
+	readNative func(context.Context) (string, error)
+	model      *CanaryModel
 }
 
 type CanaryWriteProof struct {
@@ -45,6 +47,21 @@ func (e *Engine) SetCanaryProof(proof func() CanaryWriteProof) {
 	if e.canary != nil {
 		e.canary.proof = proof
 	}
+}
+
+// SetCanaryNativeReadback installs independent physical verification before serving IPC.
+func (e *Engine) SetCanaryNativeReadback(read func(context.Context) (string, error)) {
+	if e.canary != nil {
+		e.canary.readNative = read
+	}
+}
+
+func (c *canaryRun) nativeTitleMatches(ctx context.Context, expected string) bool {
+	if c.readNative == nil {
+		return c.model == nil
+	}
+	got, err := c.readNative(ctx)
+	return err == nil && got == expected
 }
 
 func (c *canaryRun) permitsRPC(method string) bool {

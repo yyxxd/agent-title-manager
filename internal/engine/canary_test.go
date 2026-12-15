@@ -101,6 +101,16 @@ func TestCanaryFreezesOldQueuesAndCannotReusePermitAfterRestart(t *testing.T) {
 	if got := call[claimResponse](t, e, "title.claim", claim); got.Status == "authorized" {
 		t.Fatal("duplicate native authorization")
 	}
+	afterRetry := e.now().Add(nativeRetryDelay + time.Millisecond)
+	e.setTestClock(func() time.Time { return afterRetry })
+	retryClaim := claim
+	retryClaim.ID, retryClaim.WriteToken = "", ""
+	if replay := call[claimResponse](t, e, "title.claim", retryClaim).Candidate; replay != nil {
+		claim.WriteToken = replay.WriteToken
+	}
+	if got := call[claimResponse](t, e, "title.claim", claim); got.Status == "authorized" {
+		t.Fatal("ambiguous native send received a second authorization after cooldown")
+	}
 	ack := scopedAckRequest{ackRequest: ackRequest{Agent: claim.Agent, SessionID: claim.SessionID,
 		ID: claim.ID, ObservedTitle: target.Title}, SourceScope: claim.SourceScope, WriteToken: claim.WriteToken}
 	if got := call[accepted](t, e, "title.ack", ack); !got.Accepted {
