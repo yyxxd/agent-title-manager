@@ -38,6 +38,7 @@ type codexBindingRecovery struct {
 	attach    func(context.Context, engine.ConfirmedBinding) error
 	read      func(context.Context, codexSettlement) (string, error)
 	current   func(context.Context, codexSettlement) (bool, error)
+	submit    func(context.Context, codexSettlement) error
 }
 
 func (i *Integration) RunCodexObserver(parent context.Context, dir string, node NodeCommand, core *engine.Engine) error {
@@ -60,6 +61,9 @@ func (i *Integration) RunCodexObserver(parent context.Context, dir string, node 
 	recover.current = func(ctx context.Context, row codexSettlement) (bool, error) {
 		page, _, err := readCodexSettlements(ctx, path, cursor.start, time.Now().Add(-codexHookGrace).UnixMilli(), "", row.orcaID, 1)
 		return err == nil && len(page) == 1 && page[0] == row, err
+	}
+	recover.submit = func(ctx context.Context, row codexSettlement) error {
+		return i.restoreCodexOrcaTurn(ctx, core, dir, node, recover.current, row)
 	}
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
@@ -182,6 +186,11 @@ func (i *Integration) recoverCodexBinding(ctx context.Context, recover codexBind
 		return false, err
 	}
 	if applied.ID == "" {
+		if recover.submit != nil {
+			if err := recover.submit(ctx, row); err != nil {
+				return false, err
+			}
+		}
 		return false, errCodexAckPending
 	}
 	if applied.SourceScope != "" && applied.SourceScope != nativeScopeDigest(row.account) {

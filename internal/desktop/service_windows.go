@@ -43,6 +43,7 @@ type Backend struct {
 	InboxRecover               func(context.Context) error
 	InboxClaimDue              func(context.Context, int) ([]engine.InboxEntry, error)
 	InboxPending               func(context.Context, string, string, string) (bool, error)
+	RegistryNeedsBinding       func(context.Context, string) (bool, error)
 	InboxUpdate                func(context.Context, string, string, string, bool) error
 	InboxRetry                 func(context.Context, string, string, string, string, string) (string, error)
 }
@@ -222,6 +223,9 @@ func (s *Service) startChangeEmitter() {
 				}
 				return
 			case latest = <-s.changeInput:
+				if (latest.Reason == "records.source.alert" || latest.Reason == "records.source.recovered") && s.emit != nil {
+					s.emit("records:sources-changed", latest)
+				}
 				if timer == nil {
 					timer = time.NewTimer(150 * time.Millisecond)
 				} else {
@@ -243,6 +247,7 @@ func (s *Service) startChangeEmitter() {
 
 var engineMethods = []string{"providers.test", "providers.models", "providers.reasoning", "providers.subscriptionModels", "providers.endpoints", "stats.daily", "stats.range", "records.list", "records.open", "records.counts", "records.markRead", "sync.retry", "sync.adopt"}
 var pluginMethods = []string{"plugins.list", "plugins.install", "plugins.update", "plugins.enable", "plugins.disable"}
+var registryMethods = []string{"records.sessions.list", "records.sessions.detail", "records.sources.health", "records.reconcile", "records.reconcile.status"}
 
 func (s *Service) Call(ctx context.Context, method string, body string) (any, error) {
 	if len(body) > 256*1024 || !json.Valid([]byte(body)) || !strings.HasPrefix(strings.TrimSpace(body), "{") {
@@ -262,7 +267,13 @@ func (s *Service) Call(ctx context.Context, method string, body string) (any, er
 			value = engine.AttachCachedRecordNames(value, s.backend.RecordNameCache.CachedRecordNames(ctx, keys))
 		}
 		return value, err
-	case slices.Contains(engineMethods, method):
+	case method == "records.sessions.list" || method == "records.sessions.detail":
+		value, err := s.backend.Engine(ctx, method, json.RawMessage(body))
+		if err == nil && s.backend.RecordNameCache != nil {
+			value = engine.AttachCachedRecordNames(value, s.backend.RecordNameCache.CachedRecordNames(ctx, engine.RecordIdentities(value)))
+		}
+		return value, err
+	case slices.Contains(engineMethods, method) || slices.Contains(registryMethods, method):
 		return s.backend.Engine(ctx, method, json.RawMessage(body))
 	case slices.Contains(pluginMethods, method):
 		return s.backend.Plugins(ctx, method, json.RawMessage(body))

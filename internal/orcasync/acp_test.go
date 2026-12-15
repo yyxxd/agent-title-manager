@@ -41,8 +41,9 @@ func TestACPSettlementPagesRecoverUnreadableAccount(t *testing.T) {
 	}
 	good, unavailable := filepath.Join(home, "good"), filepath.Join(home, "unavailable")
 	at := now.Add(-24 * time.Hour)
+	manualDomain := "manual_fixture-" + strings.Repeat("0", 113)
 	putACPFixture(t, db, filepath.Join(good, "antigravity-cli"), unavailable, acpChat, acpNative, "", at)
-	putACPFixture(t, db, filepath.Join(good, "antigravity-cli"), good, manualChat, manualNative, "", at)
+	putACPFixture(t, db, filepath.Join(good, "antigravity-cli"), good, manualDomain, manualNative, "", at)
 	i := Integration{Enabled: alwaysEnabled}
 	first, err := i.readACPSettlementPage(t.Context(), settlementQuery{Since: cursor.start, Limit: 1})
 	if err != nil || len(first.Rows) != 0 || first.Next != acpChat {
@@ -56,7 +57,7 @@ func TestACPSettlementPagesRecoverUnreadableAccount(t *testing.T) {
 		t.Fatalf("lost checkpoint across restart: %+v, %v", restarted, err)
 	}
 	second, err := i.readACPSettlementPage(t.Context(), settlementQuery{Since: restarted.start, After: restarted.after, Limit: 1})
-	if err != nil || len(second.Rows) != 1 || second.Rows[0].Orca != manualChat {
+	if err != nil || len(second.Rows) != 1 || second.Rows[0].Orca != manualDomain {
 		t.Fatalf("same-time session missing: %+v, %v", second, err)
 	}
 	if err := os.MkdirAll(filepath.Join(unavailable, "antigravity-cli"), 0700); err != nil {

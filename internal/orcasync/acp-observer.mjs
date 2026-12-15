@@ -12,8 +12,12 @@ const { observeSettlements, settlementCursor } = await load("settlements.mjs");
 const { diagnostic } = await load("diagnostics.mjs");
 if (typeof settlementCursor !== "function") throw new Error("ACP observer requires the matching Antigravity adapter");
 function match(row, since) {
-  const identified = identify({ conversationId: row.native, transcriptPath: transcriptPath(row.root, row.native) }, row.root);
+  const identified = identify({ conversationId: row.native, transcriptPath: row.transcriptFile ?? transcriptPath(row.root, row.native) }, row.root);
   if (!identified) return;
+  if (row.titleRoot && row.titleRoot !== row.root) {
+    identified.transcriptRoot = row.root;
+    identified.appDataDir = row.titleRoot;
+  }
   const turn = completedTurn(identified);
   if (!turn?.answer.at || turn.answer.at <= since || Math.abs(turn.answer.at - row.at) > 5000) return;
   const state = snapshot(identified);
@@ -33,9 +37,9 @@ const observer = observeSettlements({
   read: readPage,
   current: async (row, since) => (await rpc(null, "settlements.page", { since, only: row.orca, limit: 1 })).rows[0],
   match,
-  change: row => JSON.stringify([row.orca, row.native, row.at, row.root]),
+  change: row => JSON.stringify([row.orca, row.native, row.at, row.root, row.titleRoot, row.scope, row.transcriptFile]),
   process: (row, identified, state, options) =>
-    processTurn({}, identified, state, (method, params, signal) => rpc(row, method, params, signal), options),
+    processTurn({}, identified, state, (method, params, signal) => rpc(row, method, params, signal), { ...options, scope: row.scope }),
 });
 const controller = new AbortController();
 input.once("close", () => { observer.stop(); controller.abort(); });

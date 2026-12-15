@@ -1,11 +1,28 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ack, authorizeWrite, bridge, readInput, readRuntime, hostSessionHint, requestCandidate, sourceScope, submitEvent, submitNative, validCandidate, waitCandidate } from "./client.mjs";
+import { ack, authorizeWrite, bridge, observeSession, readInput, readRuntime, hostSessionHint, requestCandidate, sourceScope, submitEvent, submitNative, validCandidate, waitCandidate } from "./client.mjs";
 import { diagnostic } from "./diagnostics.mjs";
 import { completedTurn, identify, originalGoal, readObservedTitle, snapshot, waitSnapshot } from "./transcript.mjs";
 import { writeTitle, writeTitleOfficial } from "./annotations.mjs";
 import { acquireLease, releaseLease } from "./leases.mjs";
+import { roots, safeID, samePath, transcriptPath } from "./paths.mjs";
+
+async function registerHookSession(mode, input, rpc) {
+  if (!["start", "--apply-worker"].includes(mode)) return;
+  const id = input?.conversationId ?? input?.conversation_id;
+  if (!safeID(id)) return;
+  const supplied = input.transcriptPath ?? input.transcript_path;
+  const configured = typeof supplied === "string" && roots().find(root => samePath(supplied, transcriptPath(root.dir, id)));
+  const located = identify(input)?.appDataDir ?? configured?.dir;
+  const root = located ?? roots().find(candidate => candidate.kind === "cli")?.dir;
+  const termination = input.terminationReason ?? input.termination_reason;
+  const state = ["USER_CANCELED", "USER_CANCELLED"].includes(termination) ? "cancelled" :
+    termination === "ERROR" ? "failed" : located ? "awaiting_content" : "identity_unverified";
+  const reason = state === "cancelled" ? "cancelled" : state === "failed" ? "provider_failed" :
+    located ? "content_pending" : "path_unverified";
+  await observeSession(rpc, { agent: "antigravity", sessionId: id, sourceScope: sourceScope(root), state, reason });
+}
 
 function background(mode, payload) {
   const env = { ...process.env, ATM_ANTIGRAVITY_WORKER: "1" };
@@ -46,7 +63,7 @@ function diagnosedRPC(rpc) {
 export async function processTurn(input, identified, state, rpc, options = {}) {
   const { signal } = options;
   rpc = diagnosedRPC(rpc);
-  state = { ...state, sourceScope: sourceScope(identified.appDataDir), originalGoal: originalGoal(identified) };
+  state = { ...state, sourceScope: options.scope ?? sourceScope(identified.appDataDir), originalGoal: originalGoal(identified) };
   const fresh = () => completedTurn(identified)?.revision === state.revision && readObservedTitle(identified) === state.currentTitle;
   const refresh = () => submitEvent(rpc, state, { fresh, signal });
   const submitted = await refresh();
@@ -93,6 +110,7 @@ async function confirm(input, identified, state, candidate, rpc, { signal, canWr
     diagnostic("readback.stale");
     return false;
   }
+  if (signal?.aborted || canWrite && !await canWrite()) return false;
   let written = false;
   let official = false;
   if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
@@ -188,7 +206,9 @@ async function main() {
       backgroundPayload(mode === "stop" ? "--apply-worker" : mode, input);
     } else {
       stage = "worker";
-      await handleAntigravity(mode, input, bridge(readRuntime(import.meta.url), 1000));
+      const rpc = bridge(readRuntime(import.meta.url), 1000);
+      await registerHookSession(mode, input, rpc);
+      await handleAntigravity(mode, input, rpc);
       diagnostic("worker.completed");
     }
   } catch (error) {

@@ -1,21 +1,35 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createAbortError, type RecordItem, type RecordList } from '../rpc';
+import { sessionsListKey } from '../lib/cacheKeys';
+import { createAbortError } from '../rpc';
 import { createRecordsController } from './recordsController';
+import type { SessionListResponse, SessionRecord } from './types';
 
-const makeItem = (patch: Partial<RecordItem> = {}): RecordItem => ({
-  id: 'rec-1',
+const makeSession = (patch: Partial<SessionRecord> = {}): SessionRecord => ({
+  sessionKey: '6NPM7NH5KFD4YF3CQ9Q63TAT5C',
+  firstSeenAt: 1797290104000,
+  lastSeenAt: 1797290104000,
   agent: 'codex',
-  sessionId: 'sess-1',
+  entry: 'native',
+  historical: false,
+  generation: 1,
+  verified: true,
+  revision: 'rev-1',
+  state: 'ready',
+  reason: '',
   title: '优化切页记录缓存',
-  status: 'applied',
-  updatedAt: '2026-12-02T10:00:00Z',
-  attempts: [],
+  protection: '',
+  locked: false,
+  namingStatus: 'applied',
+  namingReason: '',
+  nativeStatus: 'confirmed',
+  orcaStatus: 'synced',
   ...patch,
 });
 
-const makeList = (items: RecordItem[]): RecordList => ({
+const makeList = (items: SessionRecord[]): SessionListResponse => ({
   items,
-  counts: { total: items.length, unread: 0, attention: 0, failed: 0, syncFailed: 0, protected: 0 },
+  total: items.length,
+  attentionCount: 0,
 });
 
 function deferred<T>() {
@@ -31,8 +45,8 @@ function deferred<T>() {
 describe('recordsController abort and cache behavior', () => {
   it('aborts in-flight requests on filter change and dispose without surfacing AbortError', async () => {
     const signals: (AbortSignal | undefined)[] = [];
-    const req1 = deferred<RecordList>();
-    const req2 = deferred<RecordList>();
+    const req1 = deferred<SessionListResponse>();
+    const req2 = deferred<SessionListResponse>();
     const ctrl = createRecordsController({
       fetchRecords: (_params, options) => {
         signals.push(options?.signal);
@@ -60,8 +74,10 @@ describe('recordsController abort and cache behavior', () => {
   });
 
   it('renders cached records immediately and skips fetch when cache is fresh', async () => {
-    const cachedList = makeList([makeItem({ id: 'cached-1', title: '缓存记录' })]);
-    const fetchRecords = vi.fn(() => Promise.resolve(makeList([makeItem({ id: 'fresh-2', title: '新记录' })])));
+    const cachedList = makeList([makeSession({ sessionKey: 'cached-1', title: '缓存记录' })]);
+    const fetchRecords = vi.fn(() =>
+      Promise.resolve(makeList([makeSession({ sessionKey: 'fresh-2', title: '新记录' })])),
+    );
     const markRead = vi.fn(() => Promise.resolve({ accepted: true }));
 
     const freshCtrl = createRecordsController({
@@ -89,7 +105,12 @@ describe('recordsController abort and cache behavior', () => {
     staleCtrl.start();
     expect(fetchRecords).toHaveBeenCalledTimes(1);
     await Promise.resolve();
-    expect(staleCtrl.getSnapshot().data?.items[0].id).toBe('fresh-2');
+    expect(staleCtrl.getSnapshot().data?.items[0].sessionKey).toBe('fresh-2');
     staleCtrl.dispose();
+  });
+
+  it('separates cache keys across view values', () => {
+    expect(sessionsListKey({ limit: 50 })).not.toBe(sessionsListKey({ limit: 50, view: 'attention' }));
+    expect(sessionsListKey({ limit: 50, view: 'changes' })).not.toBe(sessionsListKey({ limit: 50, view: 'locked' }));
   });
 });

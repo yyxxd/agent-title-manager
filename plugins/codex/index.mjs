@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ack, authorizeWrite, bridge, nativeOrigin, readInput, readRuntime, safeID, hostSessionHint, sourceScope, submitEvent, submitNative, waitCandidate } from "./client.mjs";
+import { ack, authorizeWrite, bridge, nativeOrigin, observeSession, readInput, readRuntime, safeID, hostSessionHint, sourceScope, submitEvent, submitNative, waitCandidate } from "./client.mjs";
 import { findCodex, withAppServer } from "./app-server.mjs";
 import { latestTurn, readThread, stopContext } from "./history.mjs";
 
@@ -55,9 +55,9 @@ export async function handleCodex(mode, input, rpc, withNative, polling) {
     }
     return reply;
   };
-  const { candidate } = await waitCandidate(poll, snapshot, { ...polling, resume: mode === "start" });
-  if (!candidate) return;
-  await withNative(async call => {
+  const { candidate, status } = await waitCandidate(poll, snapshot, { ...polling, resume: mode === "start" });
+  if (!candidate) return ["applied", "kept", "locked", "disabled", "failed", "needs_review"].includes(status);
+  return withNative(async call => {
     if (!(await current(call, snapshot))) {
       if (Number.isSafeInteger(snapshot.protectionEpoch)) {
         await rpc("title.defer", { agent: snapshot.agent, sessionId: snapshot.sessionId, id: candidate.id });
@@ -67,7 +67,7 @@ export async function handleCodex(mode, input, rpc, withNative, polling) {
     if (!await authorizeWrite(rpc, snapshot, candidate) || !await current(call, snapshot)) return;
     await call("thread/name/set", { threadId: snapshot.sessionId, name: candidate.title });
     const observed = await readThread(call, snapshot.sessionId);
-    if (observed?.name === candidate.title) await ack(rpc, snapshot, candidate, observed.name);
+    if (observed?.name === candidate.title) return (await ack(rpc, snapshot, candidate, observed.name))?.accepted === true;
   });
 }
 
@@ -101,6 +101,9 @@ async function main() {
       try { await rpc("hook.observed", { registration }); }
       catch { process.stderr.write("标题管理器未能记录 Codex Hook 运行状态。\n"); }
     }
+    await observeSession(rpc, { agent: "codex", sessionId: payload.session_id,
+      sourceScope: sourceScope(process.env.CODEX_HOME || join(homedir(), ".codex")),
+      revision: safeID(payload.turn_id) ? payload.turn_id : "", state: "awaiting_content", reason: "content_pending" });
     const eligibility = await rpc("event.eligibility", { agent: "codex", sessionId: payload.session_id });
     if (eligibility?.locked || !Number.isSafeInteger(eligibility?.epoch)) return;
     const binary = findCodex(config.codexPath);

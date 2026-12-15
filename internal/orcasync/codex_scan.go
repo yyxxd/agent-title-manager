@@ -27,7 +27,9 @@ func codexSettlementSQL(since, before int64, after, only string, limit int) (str
 		args = append(args, only)
 	}
 	return `WITH current_sessions AS MATERIALIZED (
- SELECT r.session_id,json_extract(r.record_json,'$.providerHandleChain[#-1].handle.threadId') AS thread,
+ SELECT r.session_id,CASE WHEN json_extract(r.record_json,'$.providerHandleChain[#-1].handle.transport')='codex-app-server'
+ THEN json_extract(r.record_json,'$.providerHandleChain[#-1].handle.nativeId')
+ ELSE json_extract(r.record_json,'$.providerHandleChain[#-1].handle.threadId') END AS thread,
  json_extract(r.record_json,'$.accountHome.path') AS account,
  CASE WHEN json_type(r.record_json,'$.lastTurn.at')='integer' THEN json_extract(r.record_json,'$.lastTurn.at') END AS completed
  FROM agent_session_records r WHERE ` + filter + `
@@ -38,7 +40,10 @@ func codexSettlementSQL(since, before int64, after, only string, limit int) (str
  AND json_extract(r.record_json,'$.provider')='codex'
  AND json_extract(r.record_json,'$.location.executionHostId')='local'
  AND json_extract(r.record_json,'$.accountHome.variable')='CODEX_HOME'
- AND json_extract(r.record_json,'$.providerHandleChain[#-1].handle.provider')='codex'
+ AND ((json_extract(r.record_json,'$.providerHandleChain[#-1].handle.transport')='codex-app-server'
+	AND json_extract(r.record_json,'$.providerHandleChain[#-1].handle.agent')='codex')
+	OR (json_extract(r.record_json,'$.providerHandleChain[#-1].handle.transport') IS NULL
+	AND json_extract(r.record_json,'$.providerHandleChain[#-1].handle.provider')='codex'))
  AND json_extract(r.record_json,'$.lastTurn.state')='settled'
  AND json_extract(r.record_json,'$.lastTurn.outcome')='success'
  ) ELSE 0 END

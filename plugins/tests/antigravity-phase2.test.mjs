@@ -23,10 +23,10 @@ async function transcript(t, rows) {
 test("GEMINI_HOME roots and safeStat reject untrusted paths", async t => {
   const home = join(homedir(), ".atm-home-test");
   const environment = { ...process.env, GEMINI_HOME: join(home, "managed") };
-  assert.equal(roots(environment).some(root => root.source === "environment"), true);
-  assert.equal(roots(environment).some(root => root.dir === "\\\\server\\share"), false);
+  assert.equal(roots(environment).some(root => root.dir === environment.GEMINI_HOME), true);
+  assert.equal(roots({ ...environment, GEMINI_HOME: "\\\\server\\share" }).some(root => root.dir === "\\\\server\\share"), false);
   environment.GEMINI_HOME = process.platform === "win32" ? "C:\\outside\\managed" : "/var/tmp/outside/managed";
-  assert.equal(roots(environment).some(root => root.source === "environment"), false);
+  assert.equal(roots(environment).some(root => root.dir === environment.GEMINI_HOME), false);
   assert.throws(() => safeStat("\\\\server\\share", "\\\\server\\share\\x"), error => error.code === "root_unregistered");
   assert.throws(() => safeStat(home, join(home, "..", "escaped")), error => error.code === "path_escaped");
 });
@@ -41,6 +41,22 @@ test("transcript cleans system XML and preserves turn boundaries", async t => {
   assert.equal(state.turnCount, 1);
   assert.equal(state.turns.at(-2).text, "真实诉求");
   assert.equal(state.turns.at(-1).text, "最新回复");
+});
+
+test("AGY chunked transcript follows numeric order and rejects incomplete segments", async t => {
+  const fixture = await transcript(t, []);
+  const chunks = join(fixture.path, "..", "chunks", "transcript_full");
+  await mkdir(chunks, { recursive: true });
+  await writeFile(join(chunks, "10.jsonl"), JSON.stringify({
+    type: "PLANNER_RESPONSE", source: "MODEL", step_index: 2, content: "结束",
+  }) + "\n");
+  await writeFile(join(chunks, "2.jsonl"), JSON.stringify({
+    type: "USER_INPUT", source: "USER_EXPLICIT", step_index: 1, content: "开始",
+  }) + "\n");
+  const resolve = () => identify({ conversationId: fixture.id, transcriptPath: chunks }, fixture.root);
+  assert.deepEqual(snapshot(resolve())?.turns?.map(turn => turn.text), ["开始", "结束"]);
+  await writeFile(join(chunks, "10.jsonl"), '{"type":"PLANNER_RESPONSE"');
+  assert.equal(snapshot(resolve()), undefined);
 });
 
 test("writeTitleOfficial performs read CAS, update, and independent readback", async t => {

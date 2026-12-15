@@ -103,9 +103,14 @@ func readNameRecord(ctx context.Context, db *sql.DB, id string) (nameRecord, boo
 		       CASE WHEN json_extract(record_json, '$.location.executionHostId') = 'local'
 		        AND json_array_length(record_json, '$.providerHandleChain') = 1
 		        AND json_extract(record_json, '$.providerHandleChain[0].origin') = 'created'
-		        AND json_extract(record_json, '$.providerHandleChain[0].handle.provider') = 'codex'
 		        AND json_type(record_json, '$.providerContextBoundary') IS NULL
-		       THEN json_extract(record_json, '$.providerHandleChain[0].handle.threadId') END
+		       THEN CASE
+				WHEN json_extract(record_json, '$.providerHandleChain[0].handle.transport') = 'codex-app-server'
+					AND json_extract(record_json, '$.providerHandleChain[0].handle.agent') = 'codex'
+					THEN json_extract(record_json, '$.providerHandleChain[0].handle.nativeId')
+				WHEN json_extract(record_json, '$.providerHandleChain[0].handle.provider') = 'codex'
+					THEN json_extract(record_json, '$.providerHandleChain[0].handle.threadId') END
+		       END
 		FROM agent_session_records WHERE session_id = ? LIMIT 2`, id)
 	if err != nil {
 		return r, false

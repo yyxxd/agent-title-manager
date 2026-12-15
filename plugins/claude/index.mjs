@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { ack, authorizeWrite, bridge, readInput, readRuntime, hostSessionHint, requestCandidate, sourceScope, submitEvent, submitNative, textOf, validCandidate } from "./client.mjs";
+import { ack, authorizeWrite, bridge, observeSession, readInput, readRuntime, hostSessionHint, requestCandidate, sourceScope, submitEvent, submitNative, textOf, validCandidate } from "./client.mjs";
 import { identify, originalGoal, readObservedTitle, snapshot } from "./transcript.mjs";
 
 const START_SOURCES = new Set(["startup", "resume", "fork"]);
@@ -23,12 +25,11 @@ async function submitStop(input, identified, rpc) {
   do {
     const state = snapshot(identified, input);
     if (state?.revision && state.turns.length && (!finishing || state.turns.at(-1)?.text === finishing)) {
-      await submitEvent(rpc, { ...state, sourceScope: sourceScope(identified.configDir),
+      return (await submitEvent(rpc, { ...state, sourceScope: sourceScope(identified.configDir),
         hostSessionHint: hostSessionHint(), originalGoal: originalGoal(identified) }, { fresh: () => {
         const current = snapshot(identified, input);
         return current?.revision === state.revision && current.currentTitle === state.currentTitle;
-      } });
-      return;
+      } }))?.accepted === true;
     }
     if (Date.now() >= deadline) return;
     await delay(120);
@@ -107,11 +108,20 @@ async function main() {
   try {
     const input = await readInput();
     const rpc = bridge(readRuntime(import.meta.url), 750);
+    if (input.hook_event_name === "SessionStart" || input.hook_event_name === "Stop") {
+      await observeSession(rpc, { agent: "claude", sessionId: input.session_id,
+        sourceScope: sourceScope(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude")),
+        state: "awaiting_content", reason: "content_pending" });
+    }
     output = await handleClaude(process.argv[2], input, rpc);
   } catch {
     process.stderr.write("标题管理器未完成 Claude 标题处理。\n");
   }
   process.stdout.write(JSON.stringify(output) + "\n");
+}
+
+export function recoverClaudeTranscript(input, identified, rpc) {
+  return submitStop(input, identified, rpc);
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) await main();

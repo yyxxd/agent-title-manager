@@ -38,6 +38,10 @@ func (i *Integration) BindingMatchesScope(ctx context.Context, agent, session st
 		_, err := i.readScopedTerminal(ctx, agent, session, binding.Handle, scope)
 		return err == nil
 	}
+	if agent == "antigravity" {
+		locator, err := acpLocation(ctx, binding.ID, session)
+		return err == nil && locator.Scope == scope
+	}
 	account, err := NativeNamingScope(ctx, agent, session, binding)
 	return err == nil && nativeScopeDigest(account) == scope
 }
@@ -60,18 +64,21 @@ func NativeNamingScope(ctx context.Context, agent, session string, binding Bindi
 	if binding.Surface == "terminal" {
 		return "", nil
 	}
-	if binding.Surface != "chat" || !nativeID.MatchString(binding.ID) || !nativeID.MatchString(session) {
+	if binding.Surface != "chat" || !nativeID.MatchString(session) {
 		return "", ErrNativePending
 	}
 	if agent == "antigravity" {
 		return acpRoot(ctx, binding.ID, session)
 	}
-	var variable, field string
+	if !nativeID.MatchString(binding.ID) {
+		return "", ErrNativePending
+	}
+	var variable, field, transport string
 	switch agent {
 	case "codex":
-		variable, field = "CODEX_HOME", "threadId"
+		variable, field, transport = "CODEX_HOME", "threadId", "codex-app-server"
 	case "claude":
-		variable, field = "CLAUDE_CONFIG_DIR", "sessionId"
+		variable, field, transport = "CLAUDE_CONFIG_DIR", "sessionId", "claude-sdk"
 	case "pi":
 		// The verified Pi handle is already scoped to the adapter's session root.
 		return "", nil
@@ -90,8 +97,13 @@ func NativeNamingScope(ctx context.Context, agent, session string, binding Bindi
 		AND json_extract(record_json,'$.schemaVersion')=2 AND json_extract(record_json,'$.provider')=?
 		AND json_extract(record_json,'$.location.executionHostId')='local'
 		AND json_extract(record_json,'$.accountHome.variable')=?
-		AND json_extract(record_json,'$.providerHandleChain[#-1].handle.provider')=?
-		AND json_extract(record_json,?)=?`, binding.ID, agent, variable, agent, "$.providerHandleChain[#-1].handle."+field, session).Scan(&account)
+		AND ((json_extract(record_json,'$.providerHandleChain[#-1].handle.transport')=?
+			AND json_extract(record_json,'$.providerHandleChain[#-1].handle.agent')=?
+			AND json_extract(record_json,'$.providerHandleChain[#-1].handle.nativeId')=?)
+		OR (json_extract(record_json,'$.providerHandleChain[#-1].handle.transport') IS NULL
+			AND json_extract(record_json,'$.providerHandleChain[#-1].handle.provider')=?
+			AND json_extract(record_json,?)=?))`, binding.ID, agent, variable, transport, agent, session,
+		agent, "$.providerHandleChain[#-1].handle."+field, session).Scan(&account)
 	if err != nil || !filepath.IsAbs(account) {
 		return "", ErrNativePending
 	}

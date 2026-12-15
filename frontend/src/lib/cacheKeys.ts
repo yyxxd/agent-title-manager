@@ -1,11 +1,12 @@
 import type { ApiProtocol, NativeProvider } from '../rpc';
-import type { RecordsQueryParams } from '../records/recordsController';
+import type { SessionRecordsQueryParams } from '../records/types';
 import { pageCache } from './pageCache';
 
 export const CACHE_KEYS = {
   plugins: 'plugins.list',
   settings: 'settings.get',
   recordCounts: 'records.counts',
+  sourcesHealth: 'records.sources.health',
   desktop: 'desktop.get',
   update: 'desktop.update.get',
 } as const;
@@ -27,18 +28,25 @@ export const statsRangeKey = (start: string, end: string) => `stats.range:${star
 export const subscriptionModelsKey = (provider: NativeProvider) => `providers.subscriptionModels:${provider}`;
 export const endpointsKey = (protocol: ApiProtocol, baseUrl: string, apiModel = '') =>
   `providers.endpoints:${JSON.stringify([protocol, baseUrl, apiModel])}`;
-export const recordsListKey = (params: RecordsQueryParams) =>
-  `records.list:${JSON.stringify([
-    params.filter,
+export const sessionsListKey = (params: SessionRecordsQueryParams) =>
+  `records.sessions.list:${JSON.stringify([
+    params.view ?? 'all',
     params.agent ?? '',
-    params.query,
-    params.before?.updated ?? 0,
-    params.before?.rowId ?? 0,
+    params.entry ?? '',
+    params.sourceId ?? '',
+    params.state ?? '',
+    params.query ?? '',
+    params.before?.firstSeenAt ?? 0,
+    params.before?.sessionKey ?? '',
     params.limit,
   ])}`;
 
+export const sessionDetailKey = (sessionKey: string) => `records.sessions.detail:${sessionKey}`;
+
 export function invalidateRecordsRelated() {
   pageCache.invalidatePrefix('records.list:');
+  pageCache.invalidatePrefix('records.sessions.');
+  pageCache.invalidate(CACHE_KEYS.sourcesHealth);
   pageCache.invalidate(CACHE_KEYS.recordCounts);
   pageCache.invalidatePrefix('stats.');
 }

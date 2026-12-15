@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
-const [agent, sessionId, pluginDir, hostDir, explicitRoot, expectedScope] = process.argv.slice(1);
+const [agent, sessionId, pluginDir, hostDir, explicitRoot, expectedScope, transcriptRoot] = process.argv.slice(1);
 const importAdapter = (filename) => import(pathToFileURL(join(pluginDir, filename)).href);
 
 function matchesScope(path) {
@@ -87,10 +87,21 @@ async function readClaude() {
 async function readAntigravity() {
   const { identify, locateNative, readObservedTitle } = await importAdapter("transcript.mjs");
   const { transcriptPath } = await importAdapter("paths.mjs");
-  const session = explicitRoot
-    ? identify({ conversationId: sessionId, transcriptPath: transcriptPath(explicitRoot, sessionId) }, explicitRoot)
-    : locateNative(sessionId);
-  return session && matchesScope(session.appDataDir) ? readObservedTitle(session) : undefined;
+  const { readTitle } = await importAdapter("annotations.mjs");
+  const transcript = transcriptRoot || explicitRoot;
+  let session;
+  if (explicitRoot) {
+    const normal = transcriptPath(transcript, sessionId);
+    const full = normal.replace(/transcript\.jsonl$/, "transcript_full.jsonl");
+    session = identify({ conversationId: sessionId, transcriptPath: full }, transcript)
+      ?? identify({ conversationId: sessionId, transcriptPath: join(dirname(normal), "chunks", "transcript_full") }, transcript)
+      ?? identify({ conversationId: sessionId, transcriptPath: normal }, transcript)
+      ?? identify({ conversationId: sessionId, transcriptPath: join(dirname(normal), "chunks", "transcript") }, transcript);
+  } else {
+    session = locateNative(sessionId);
+  }
+  if (!session || !matchesScope(explicitRoot || session.appDataDir)) return;
+  return transcriptRoot ? readTitle(explicitRoot, sessionId) : readObservedTitle(session);
 }
 
 try {

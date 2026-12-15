@@ -68,6 +68,12 @@ func (e *Engine) EnqueueInbox(ctx context.Context, key, agent, session string, p
 	now := e.now().UnixMilli()
 	duplicate := false
 	entry, err := transact(ctx, e.db, func(tx *sql.Tx) (InboxEntry, error) {
+		if p, _ := registrySubmissionFromJSON(body); p.Token != "" {
+			key, err = linkRegistrySubmission(ctx, tx, agent, session, p)
+			if err != nil {
+				return InboxEntry{}, err
+			}
+		}
 		var existing InboxEntry
 		var historical bool
 		read := func() error {

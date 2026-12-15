@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/yyxxd/agent-title-manager/frontend"
@@ -75,9 +76,10 @@ func run() error {
 			OnChange:     func(callback func(engine.ChangeEvent)) func() { return core.OnChange(callback) },
 			InboxEnqueue: core.EnqueueInbox, InboxRecover: core.RecoverProcessingInbox, InboxClaimDue: core.ClaimDueInbox,
 			InboxPending: core.InboxPending, InboxUpdate: core.UpdateInbox, InboxRetry: core.MarkInboxRetry,
-			ObserveCodexHook:   plugins.ObserveCodexHook,
-			AutoUpdateBuiltins: func(ctx context.Context) (any, error) { return plugins.AutoUpdateBuiltins(ctx) },
-			OrcaEnabled:        orca.Active, ResolveTitleOrigin: orca.ResolveTitleOrigin,
+			RegistryNeedsBinding: core.RegistryNeedsBinding,
+			ObserveCodexHook:     plugins.ObserveCodexHook,
+			AutoUpdateBuiltins:   func(ctx context.Context) (any, error) { return plugins.AutoUpdateBuiltins(ctx) },
+			OrcaEnabled:          orca.Active, ResolveTitleOrigin: orca.ResolveTitleOrigin,
 			RetryBinding: orca.RetryBinding, NativeTitleMatches: orca.NativeTitleMatches,
 			BindingMatchesScope:        orca.BindingMatchesScope,
 			ReadProtectionTitles:       orca.ReadProtectionTitles,
@@ -87,6 +89,10 @@ func run() error {
 			AttachBinding:              core.AttachBinding, Close: core.Close,
 			UnboundRetryTarget: core.UnboundRetryTarget, VerifyRebind: orca.VerifyRebind, QueueRebind: core.QueueRebind,
 			Observe: func(ctx context.Context) {
+				var registry sync.WaitGroup
+				registry.Go(func() { startSessionRegistry(ctx, core, plugins, orca) })
+				registry.Go(func() { core.RunRegistryReceipts(ctx) })
+				defer registry.Wait()
 				desktop.RunObservers(ctx, plugins.Changes,
 					desktop.Observer{Name: "Antigravity Desktop", Select: plugins.DesktopObserverEntry, Run: plugins.RunDesktopObserver},
 					desktop.Observer{Name: "Orca Codex", Select: func(ctx context.Context) (string, error) {
@@ -130,7 +136,9 @@ func orcaIntegration(plugins *pluginmgr.Manager) *orcasync.Integration {
 			return plugins.Enabled(ctx, agent)
 		},
 		Changes: plugins.Changes, Validate: plugins.ValidateNativeHandle,
+		ValidatePiAt: plugins.ValidatePiAt, ReadPiAt: pluginmgr.ReadPiTitleAt,
 		ReadNative: plugins.ReadNativeTitle, ReadNativeAt: plugins.ReadNativeTitleAt,
+		ReadAntigravityAt: plugins.ReadAntigravityTitleAt,
 		ReadNativeInScope: plugins.ReadNativeTitleInScope,
 	}
 }

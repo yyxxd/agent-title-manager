@@ -1,9 +1,10 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { Attempt, RecordItem } from '../rpc';
+import type { Attempt } from '../rpc';
 import { attemptEffortInfo } from './messages';
 import { RecordDetail } from './RecordDetail';
+import type { SessionRecord } from './types';
 
 const baseAttempt = (patch: Partial<Attempt> = {}): Attempt => ({
   provider: 'api',
@@ -15,13 +16,26 @@ const baseAttempt = (patch: Partial<Attempt> = {}): Attempt => ({
   ...patch,
 });
 
-const makeRecord = (attempts: Attempt[]): RecordItem => ({
-  id: 'rec-effort-1',
+const makeSession = (attempts: Attempt[]): SessionRecord => ({
+  sessionKey: 'rec-effort-1',
+  firstSeenAt: 1797290104000,
+  lastSeenAt: 1797290104000,
   agent: 'codex',
-  sessionId: 'sess-effort-1',
+  entry: 'native',
+  historical: false,
+  generation: 1,
+  verified: true,
+  revision: 'rev-1',
+  state: 'ready',
+  reason: '',
   title: '优化接口请求超时重试',
-  status: 'applied',
-  updatedAt: '2026-12-02T10:00:00Z',
+  protection: '',
+  locked: false,
+  namingStatus: 'applied',
+  namingReason: '',
+  nativeStatus: 'confirmed',
+  orcaStatus: 'synced',
+  sessionId: 'sess-effort-1',
   attempts,
 });
 
@@ -87,7 +101,8 @@ describe('RecordDetail effort rendering', () => {
     const legacyHtml = renderToStaticMarkup(
       createElement(RecordDetail, {
         id: 'detail-legacy',
-        item: makeRecord([
+        sessionKey: 'rec-effort-1',
+        fallbackSession: makeSession([
           baseAttempt({ requestedEffort: null, actualEffort: null, effortSource: null }),
         ]),
       }),
@@ -98,7 +113,8 @@ describe('RecordDetail effort rendering', () => {
     const mixedHtml = renderToStaticMarkup(
       createElement(RecordDetail, {
         id: 'detail-mixed',
-        item: makeRecord([
+        sessionKey: 'rec-effort-1',
+        fallbackSession: makeSession([
           baseAttempt({
             model: 'gpt-5',
             requestedEffort: 'high',

@@ -1,5 +1,5 @@
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
-import { isAbsolute, relative } from "node:path";
+import { closeSync, fstatSync, openSync, readSync, readdirSync } from "node:fs";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fingerprint, isTextConfirmation, recentTurns } from "./client.mjs";
 import { readTitle } from "./annotations.mjs";
@@ -34,7 +34,14 @@ export function identify(input, dataDir) {
   if (validPath) {
     let controlled = false;
     for (const root of candidates) {
-      const path = transcriptPath(root.dir, id);
+      const normal = transcriptPath(root.dir, id);
+      if (dataDir && ["transcript_full", "transcript"].some(stem => samePath(file, join(dirname(normal), "chunks", stem)))) {
+        const chunks = chunkSnapshot(root.dir, file);
+        if (!chunks) return;
+        return { sessionId: id, path: file, transcriptRoot: root.dir, appDataDir: root.dir, chunks: chunks.stamp };
+      }
+      const full = normal.replace(/transcript\.jsonl$/, "transcript_full.jsonl");
+      const path = dataDir && samePath(full, file) ? full : normal;
       if (!samePath(file, path)) {
         const rel = relative(root.dir, file);
         if (!isAbsolute(rel) && !rel.split(/[\\/]/).includes("..")) controlled = true;
@@ -64,6 +71,45 @@ export function identify(input, dataDir) {
   if (dataDir === undefined) return locateNative(id);
 }
 
+const chunkSort = new Intl.Collator("en", { numeric: true });
+
+function chunkSnapshot(root, dir) {
+  if (!safeStat(root, dir)?.isDirectory()) return;
+  const names = readdirSync(dir).filter(name => name.length > 6 && /\.jsonl$/i.test(name))
+    .sort((a, b) => chunkSort.compare(a, b) || (a < b ? -1 : Number(a > b)));
+  if (!names.length || names.length > 256) return;
+  const files = [];
+  let total = 0;
+  for (const name of names) {
+    const path = join(dir, name);
+    const info = safeStat(root, path);
+    if (!info?.isFile() || info.nlink !== 1 || (total += info.size) > 8 * 1024 * 1024) return;
+    files.push({ path, info });
+  }
+  return { files, stamp: JSON.stringify(files.map(({ path, info }) => [path, info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs])) };
+}
+
+function readChunks(identified) {
+  const root = identified.transcriptRoot;
+  const snapshot = chunkSnapshot(root, identified.path);
+  if (snapshot?.stamp !== identified.chunks) return { lines: [], partial: true };
+  const lines = [];
+  for (const { path, info } of snapshot.files) {
+    const fd = openSync(path, "r");
+    try {
+      const actual = fstatSync(fd);
+      if (!sameFileIdentity(info, actual) || info.size !== actual.size || info.mtimeMs !== actual.mtimeMs) return { lines: [], partial: true };
+      const bytes = Buffer.alloc(info.size);
+      if (readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length || (bytes.length && bytes.at(-1) !== 10)) return { lines: [], partial: true };
+      const chunk = bytes.toString("utf8").split("\n").filter(line => line.trim());
+      for (const line of chunk) JSON.parse(line);
+      for (const line of chunk) lines.push(line);
+    } finally { closeSync(fd); }
+  }
+  return chunkSnapshot(root, identified.path)?.stamp === identified.chunks
+    ? { lines, partial: false, truncated: false } : { lines: [], partial: true };
+}
+
 export function locateNative(id) {
   if (!safeID(id)) return;
   const found = roots().flatMap(root => {
@@ -82,7 +128,8 @@ export function locateNative(id) {
 }
 
 function readWindow(identified, limit, head) {
-  const info = safeStat(identified.appDataDir, identified.path);
+  if (identified.chunks) return readChunks(identified);
+  const info = safeStat(identified.transcriptRoot ?? identified.appDataDir, identified.path);
   if (!info) return { lines: [], partial: false };
   const fd = openSync(identified.path, "r");
   try {

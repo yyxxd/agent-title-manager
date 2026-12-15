@@ -1,0 +1,100 @@
+package engine
+
+const representedRegistryKey = `'legacy-'||atm_digest(hex(agent)||':'||hex(naming_id))`
+const registryInboxScope = `CASE WHEN json_valid(ix.payload_json) THEN coalesce(
+	nullif(json_extract(ix.payload_json,'$.observation.scope'),''),json_extract(ix.payload_json,'$.sourceScope'),'') ELSE '' END`
+
+// A scoped native sighting and its naming row are projected together. If more
+// than one entry can account for it, prefer the native entry for the naming
+// history and keep distinct Orca/Bot identities visible.
+const registryRecordRows = `
+WITH scoped AS (
+	SELECT r.id,r.agent,r.session_key,r.source_id,r.entry,r.first_seen,r.last_seen,r.historical,
+		r.generation,r.verified,r.revision,r.state,r.reason,
+		coalesce(b.native_id,CASE WHEN r.entry='native' THEN r.source_session END,'') AS scoped_id,
+		coalesce(b.scope,CASE WHEN r.entry='native' THEN src.scope END,'') AS scoped_account,
+		CASE WHEN r.generation>1 THEN coalesce(b.started_at,0) ELSE 0 END AS bound_after
+	FROM session_registry r LEFT JOIN session_sources src ON src.source_id=r.source_id
+	LEFT JOIN session_registration_bindings b ON b.registry_id=r.id AND b.generation=r.generation AND b.ended_at IS NULL
+), candidates AS (
+	SELECT r.*,o.session_id IS NOT NULL AS owns_naming,CASE WHEN o.session_id IS NOT NULL OR EXISTS(SELECT 1 FROM event_inbox ix
+		WHERE ix.agent=r.agent AND ix.session_id=r.scoped_id AND ix.created_at>=r.bound_after AND ` + registryInboxScope + `=r.scoped_account)
+		THEN r.scoped_id ELSE '' END AS naming_id
+	FROM scoped r LEFT JOIN ingress_observations o ON o.agent=r.agent AND o.session_id=r.scoped_id AND o.scope=r.scoped_account
+), linked AS (
+	SELECT *,row_number() OVER (PARTITION BY agent,naming_id,scoped_account ORDER BY entry<>'native',id) AS link_rank FROM candidates
+), intake AS (
+	SELECT agent,session_id,min(created_at) AS first_seen,max(updated_at) AS last_seen,max(id) AS latest
+	FROM event_inbox GROUP BY agent,session_id
+), legacy AS (
+	SELECT s.agent,s.session_id,s.session_kind FROM sessions s
+	UNION ALL SELECT i.agent,i.session_id,'' FROM intake i
+	WHERE NOT EXISTS(SELECT 1 FROM sessions s WHERE s.agent=i.agent AND s.session_id=i.session_id)
+), represented AS (
+	SELECT id,agent,naming_id FROM linked l WHERE naming_id<>'' AND (owns_naming OR NOT EXISTS(
+		SELECT 1 FROM sessions s WHERE s.agent=l.agent AND s.session_id=l.naming_id))
+	UNION SELECT r.id,r.agent,o.session_id FROM session_registration_bindings b
+	JOIN session_registry r ON r.id=b.registry_id
+	JOIN ingress_observations o ON o.agent=r.agent AND o.session_id=b.native_id AND o.scope=b.scope
+	WHERE b.ended_at IS NOT NULL
+), records AS (
+	SELECT id,session_key,source_id,agent,entry,first_seen,last_seen,historical,generation,verified,revision,state AS discovered_state,reason AS discovered_reason,
+		CASE WHEN link_rank=1 THEN naming_id ELSE '' END AS naming_id,scoped_account,bound_after
+	FROM linked
+	UNION ALL
+	SELECT 0,'legacy-'||atm_digest(hex(l.agent)||':'||hex(l.session_id)),'',l.agent,
+		CASE l.session_kind WHEN 'bot' THEN 'bot' WHEN 'project' THEN 'orca'
+			ELSE CASE WHEN length(s.orca_id)>0 THEN 'orca' ELSE 'native' END END,
+		coalesce(i.first_seen,(SELECT min(created) FROM events WHERE agent=l.agent AND session_id=l.session_id),0),
+		coalesce(i.last_seen,(SELECT max(updated) FROM events WHERE agent=l.agent AND session_id=l.session_id),0),
+		coalesce(i.latest,0)<=(SELECT last_inbox_id FROM session_registry_cutover WHERE id=1),0,0,coalesce(s.revision,''),
+		CASE WHEN s.revision<>'' THEN 'ready' ELSE 'discovered' END,
+		'legacy_unverified',l.session_id,coalesce(o.scope,''),0
+	FROM legacy l LEFT JOIN sessions s USING(agent,session_id)
+	LEFT JOIN intake i USING(agent,session_id) LEFT JOIN ingress_observations o USING(agent,session_id)
+	WHERE NOT EXISTS(SELECT 1 FROM represented a WHERE a.agent=l.agent AND a.naming_id=l.session_id)
+), projected AS (
+	SELECT r.*,
+		CASE WHEN recovery.phase='format_error' THEN 'format_error' WHEN incoming.status='terminal_failed' THEN 'failed'
+			WHEN incoming.status='skipped_protected' THEN 'protected' ELSE r.discovered_state END AS state,
+		CASE WHEN recovery.phase='format_error' THEN 'format_changed' WHEN incoming.status='terminal_failed' THEN 'ingress_failed'
+			WHEN incoming.status='skipped_protected' THEN 'ingress_protected' ELSE r.discovered_reason END AS reason,
+		coalesce(recovery.phase,'') AS recovery_status,
+		CASE WHEN s.protection_reason IS NULL THEN '' ELSE s.protection_reason END AS protection,
+		coalesce(s.title,'') AS title,CASE WHEN incoming.status IN ('terminal_failed','skipped_protected') THEN incoming.error_code ELSE '' END AS inbox_reason,
+		(coalesce(s.manual,0) OR EXISTS(SELECT 1 FROM represented h JOIN sessions hs
+			ON hs.agent=h.agent AND hs.session_id=h.naming_id WHERE h.id=r.id AND hs.manual=1)) AS locked,
+		coalesce(e.id,'') AS event_id,coalesce(e.status,'') AS naming_status,
+		coalesce(nullif(s.session_kind,''),CASE WHEN r.entry IN ('orca','bot') THEN r.entry ELSE '' END) AS kind,
+		coalesce(nullif(s.orca_id,''),CASE WHEN r.entry IN ('orca','bot') AND r.id<>0
+			THEN (SELECT source_session FROM session_registry WHERE id=r.id) END,'') AS orca_id,
+		coalesce(nullif(r.naming_id,''),(SELECT source_session FROM session_registry WHERE id=r.id),'') AS public_id,
+		CASE WHEN e.status='needs_review' THEN e.title ELSE '' END AS suggested_title,
+		coalesce(retry.sync_status,e.sync_status,'') AS orca_status,coalesce(retry.sync_error,e.sync_error,'') AS sync_error,
+		coalesce(retry.orca_origin,e.orca_origin,'') AS orca_origin,
+		CASE WHEN incoming.status IN ('terminal_failed','skipped_protected') THEN incoming.status ELSE coalesce(e.decision_reason,'') END AS naming_reason,
+		coalesce(e.failure_code,'') AS failure_code,e.failure_length,e.failure_limit,
+		(EXISTS(SELECT 1 FROM events e WHERE e.agent=r.agent AND e.session_id=s.session_id AND ` + renameEvidence + `)) AS has_change,
+		(coalesce(e.status IN ('failed','interrupted','needs_review'),0) OR retry.id IS NOT NULL OR
+			r.discovered_state IN ('failed','format_error','identity_unverified') OR coalesce(recovery.phase='format_error',0) OR
+			coalesce(incoming.status='terminal_failed',0) OR
+			coalesce(e.sync_status='blocked' OR ` + recordAdoptable + `,0)) AS attention,
+		CASE WHEN op.readback_confirmed=1 THEN 'confirmed' WHEN op.claim_state='claimed' AND op.write_started=1 THEN 'readback_pending'
+			WHEN op.claim_state IS NOT NULL THEN op.claim_state
+			WHEN e.status='applied' THEN 'legacy_applied' ELSE 'unobserved' END AS native_status
+	FROM records r LEFT JOIN ingress_observations source ON source.agent=r.agent AND source.session_id=r.naming_id AND source.scope=r.scoped_account
+	LEFT JOIN session_recovery_attempts recovery ON recovery.source_id=r.source_id AND recovery.session_id=
+		(SELECT source_session FROM session_registry WHERE id=r.id) AND recovery.generation=r.generation AND recovery.revision=r.revision
+	LEFT JOIN sessions s ON s.agent=r.agent AND s.session_id=r.naming_id AND (r.id=0 OR source.session_id IS NOT NULL)
+	LEFT JOIN events e ON e.rowid=(SELECT rowid FROM events WHERE agent=r.agent AND session_id=r.naming_id
+		AND s.session_id IS NOT NULL ORDER BY (status='kept' AND decision_reason='pending_proposal') ASC,created DESC,rowid DESC LIMIT 1)
+	LEFT JOIN title_operations op ON op.op_id='event:'||e.id
+	LEFT JOIN events retry ON retry.rowid=(SELECT e.rowid FROM events e WHERE e.agent=r.agent AND e.session_id=s.session_id
+		AND ` + recordRetryable + ` ORDER BY e.created DESC,e.rowid DESC LIMIT 1)
+	LEFT JOIN event_inbox incoming ON incoming.id=(SELECT ix.id FROM event_inbox ix
+		WHERE ix.agent=r.agent AND ix.session_id=r.naming_id AND ` + registryInboxScope + `=r.scoped_account
+		AND ix.created_at>=r.bound_after
+		AND ix.created_at>=coalesce((SELECT max(ne.created) FROM events ne
+			WHERE ne.agent=r.agent AND ne.session_id=s.session_id),0)
+		ORDER BY ix.created_at DESC,ix.id DESC LIMIT 1)
+)`

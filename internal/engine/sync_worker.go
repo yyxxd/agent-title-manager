@@ -193,9 +193,16 @@ func (e *Engine) finishSync(ctx context.Context, job syncJob, syncErr error) (bo
 			status, claim, next = "stale", Invalidated, 0
 		}
 		ended = status != "pending"
+		verifiedEqual := false
+		if status == "unchanged" && pinned != "" && !started {
+			verifiedEqual, err = registryRecoveredEvent(ctx, tx, job.id)
+			if err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE title_operations SET claim_state=?,next_attempt_at=?,attempts=attempts+1,
 			error_code=?,updated_at=?,readback_confirmed=?,ownership_epoch=ownership_epoch+?
-			WHERE op_id=? AND claim_state='claimed'`, claim, next, message, now, status == "synced", status == "synced", job.operationID()); err != nil {
+			WHERE op_id=? AND claim_state='claimed'`, claim, next, message, now, status == "synced" || verifiedEqual, status == "synced", job.operationID()); err != nil {
 			return err
 		}
 		if status == "synced" {

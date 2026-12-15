@@ -123,7 +123,7 @@ BEGIN
 END;
 PRAGMA user_version=12;`
 
-const schemaVersion = 24
+const schemaVersion = 27
 
 const schemaV13 = `
 ALTER TABLE events ADD COLUMN review_only INTEGER NOT NULL DEFAULT 0;
@@ -261,8 +261,8 @@ func initialize(db *sql.DB) error {
 			return err
 		}
 		fallthrough
-	case 21, 22, 23:
-		migrations := []string{schemaV22, schemaV23, schemaV24}
+	case 21, 22, 23, 24, 25, 26:
+		migrations := []string{schemaV22, schemaV23, schemaV24, schemaV25, schemaV26, schemaV27}
 		for _, migration := range migrations[max(0, version-21):] {
 			if _, err = tx.Exec(migration); err != nil {
 				return err
@@ -278,6 +278,7 @@ func initialize(db *sql.DB) error {
 		}
 	}
 	for _, recovery := range []string{
+		"UPDATE session_reconciles SET status='queued' WHERE status='running'",
 		"UPDATE attempts SET status='interrupted' WHERE status='running'",
 		"UPDATE events SET status='interrupted',payload=NULL WHERE review_only=1 AND status='queued'",
 		"UPDATE events SET status='interrupted',payload=NULL,updated=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE status='running'",

@@ -81,6 +81,17 @@ func (m *Manager) ReadNativeTitleInScope(ctx context.Context, agent, sessionID, 
 }
 
 func (m *Manager) ReadNativeTitleAt(ctx context.Context, agent, id, root string) (string, error) {
+	return m.readNativeTitleAt(ctx, agent, id, root, "")
+}
+
+func (m *Manager) ReadAntigravityTitleAt(ctx context.Context, id, titleRoot, transcriptRoot string) (string, error) {
+	if !filepath.IsAbs(transcriptRoot) {
+		return "", ErrNativePending
+	}
+	return m.readNativeTitleAt(ctx, "antigravity", id, titleRoot, transcriptRoot)
+}
+
+func (m *Manager) readNativeTitleAt(ctx context.Context, agent, id, root, transcriptRoot string) (string, error) {
 	if !filepath.IsAbs(root) || (agent != "codex" && agent != "claude" && agent != "antigravity") {
 		return "", ErrNativePending
 	}
@@ -95,7 +106,7 @@ func (m *Manager) ReadNativeTitleAt(ctx context.Context, agent, id, root string)
 	if err != nil {
 		return "", err
 	}
-	return adapterTitle(ctx, node, agent, id, dir, "", root)
+	return adapterTitle(ctx, node, agent, id, dir, "", root, "", transcriptRoot)
 }
 
 func adapterTitle(ctx context.Context, node, agent, sessionID, adapterDir, hostDir string, scope ...string) (string, error) {

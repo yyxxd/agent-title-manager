@@ -1,40 +1,35 @@
-import { errorText, isAbortError, type RecordCursor, type RecordList } from '../rpc';
-import type { AgentFilter, RecordFilter } from './messages';
+import { errorText, isAbortError } from '../rpc';
+import type {
+  AgentFilter, EntryFilter, RecordFilter, SessionCursor, SessionListResponse,
+  SessionRecordsQueryParams, StateFilter,
+} from './types';
 
-export type RecordsQueryParams = {
-  limit: number;
-  filter: RecordFilter;
-  agent?: Exclude<AgentFilter, ''>;
-  query: string;
-  before?: RecordCursor;
-  grouped: true;
-};
-
-export function buildRecordsParams(input: {
-  filter: RecordFilter;
-  agent: AgentFilter;
-  query: string;
-  before?: RecordCursor;
-  limit?: number;
-}): RecordsQueryParams {
-  const params: RecordsQueryParams = {
-    limit: input.limit ?? 50,
-    filter: input.filter,
-    query: input.query.trim(),
-    grouped: true,
-  };
+export function buildSessionRecordsParams(input: {
+  view?: RecordFilter; entry: EntryFilter; agent: AgentFilter; state: StateFilter;
+  sourceId: string; query: string; before?: SessionCursor; limit?: number;
+}): SessionRecordsQueryParams {
+  const params: SessionRecordsQueryParams = { limit: input.limit ?? 50 };
+  if (input.view && input.view !== 'all') params.view = input.view;
   if (input.agent) params.agent = input.agent;
+  if (input.entry) params.entry = input.entry;
+  if (input.sourceId.trim()) params.sourceId = input.sourceId.trim();
+  if (input.state) params.state = input.state;
+  const trimmedQuery = input.query.trim().slice(0, 256);
+  if (trimmedQuery) params.query = trimmedQuery;
   if (input.before) params.before = input.before;
   return params;
 }
 
 export type RecordsSnapshot = {
-  filter: RecordFilter;
+  view: RecordFilter;
+  entry: EntryFilter;
   agent: AgentFilter;
+  state: StateFilter;
+  sourceId: string;
   query: string;
   debouncedQuery: string;
-  cursors: RecordCursor[];
-  data?: RecordList;
+  cursors: SessionCursor[];
+  data?: SessionListResponse;
   error?: string;
   loading: boolean;
   hasUpdates: boolean;
@@ -47,8 +42,8 @@ export type RecordsFetchOptions = {
 
 export type RecordsControllerDeps = {
   initialFilter?: RecordFilter;
-  fetchRecords: (params: RecordsQueryParams, options?: RecordsFetchOptions) => Promise<RecordList>;
-  getCached?: (params: RecordsQueryParams) => { data?: RecordList; fresh: boolean } | undefined;
+  fetchRecords: (params: SessionRecordsQueryParams, options?: RecordsFetchOptions) => Promise<SessionListResponse>;
+  getCached?: (params: SessionRecordsQueryParams) => { data?: SessionListResponse; fresh: boolean } | undefined;
   shouldMarkRead?: () => boolean;
   markRead: () => Promise<{ accepted: boolean }>;
   onOpened: (unread: number) => void;
@@ -62,14 +57,17 @@ export function createRecordsController(deps: RecordsControllerDeps) {
   const focusThrottleMs = deps.focusThrottleMs ?? 300;
   const now = deps.now ?? (() => Date.now());
 
-  const initialFilter = deps.initialFilter ?? 'all';
+  const initialView: RecordFilter = deps.initialFilter ?? 'all';
   const initialCached = deps.getCached?.(
-    buildRecordsParams({ filter: initialFilter, agent: '', query: '' }),
+    buildSessionRecordsParams({ view: initialView, entry: '', agent: '', state: '', sourceId: '', query: '' }),
   );
 
   let state: RecordsSnapshot = {
-    filter: initialFilter,
+    view: initialView,
+    entry: '',
     agent: '',
+    state: '',
+    sourceId: '',
     query: '',
     debouncedQuery: '',
     cursors: [],
@@ -114,12 +112,24 @@ export function createRecordsController(deps: RecordsControllerDeps) {
     void deps.markRead().catch(() => undefined);
   }
 
+  function updateFilter<K extends 'view' | 'entry' | 'agent' | 'state' | 'sourceId'>(
+    key: K,
+    value: RecordsSnapshot[K],
+  ) {
+    if (state[key] === value && state.cursors.length === 0) return;
+    setState({ [key]: value, cursors: [], hasUpdates: false } as Partial<RecordsSnapshot>);
+    loadCurrent();
+  }
+
   function loadCurrent(force = false, silent = false) {
     if (disposed) return;
     abortActive();
-    const params = buildRecordsParams({
-      filter: state.filter,
+    const params = buildSessionRecordsParams({
+      view: state.view,
+      entry: state.entry,
       agent: state.agent,
+      state: state.state,
+      sourceId: state.sourceId,
       query: state.debouncedQuery,
       before: state.cursors.at(-1),
     });
@@ -157,10 +167,7 @@ export function createRecordsController(deps: RecordsControllerDeps) {
       (err: unknown) => {
         if (disposed || seq !== requestSeq || controller.signal.aborted || isAbortError(err)) return;
         if (activeAbort === controller) activeAbort = null;
-        setState({
-          error: errorText(err),
-          loading: false,
-        });
+        setState({ error: errorText(err), loading: false });
       },
     );
   }
@@ -174,9 +181,7 @@ export function createRecordsController(deps: RecordsControllerDeps) {
       };
     },
     start: () => {
-      if (deps.shouldMarkRead?.() ?? true) {
-        markAllReadAsync();
-      }
+      if (deps.shouldMarkRead?.() ?? true) markAllReadAsync();
       loadCurrent(false);
     },
     dispose: () => {
@@ -188,22 +193,17 @@ export function createRecordsController(deps: RecordsControllerDeps) {
     setPaused: (next: boolean) => {
       paused = next;
     },
-    selectFilter: (next: RecordFilter) => {
-      if (state.filter === next && state.cursors.length === 0) return;
-      setState({ filter: next, cursors: [], hasUpdates: false });
-      loadCurrent();
-    },
-    selectAgent: (next: AgentFilter) => {
-      if (state.agent === next && state.cursors.length === 0) return;
-      setState({ agent: next, cursors: [] });
-      loadCurrent();
-    },
+    selectView: (next: RecordFilter) => updateFilter('view', next),
+    selectEntry: (next: EntryFilter) => updateFilter('entry', next),
+    selectAgent: (next: AgentFilter) => updateFilter('agent', next),
+    selectState: (next: StateFilter) => updateFilter('state', next),
+    selectSourceId: (next: string) => updateFilter('sourceId', next.trim()),
     setQuery: (next: string) => {
       clearDebounce();
-      const trimmed = next.trim();
+      const trimmed = next.trim().slice(0, 256);
       if (trimmed === '') {
         const changed = state.debouncedQuery !== '' || state.cursors.length > 0;
-        setState({ query: next, debouncedQuery: '', cursors: [] });
+        setState({ query: next, debouncedQuery: '', cursors: [], hasUpdates: false });
         if (changed) loadCurrent();
         return;
       }
@@ -212,7 +212,7 @@ export function createRecordsController(deps: RecordsControllerDeps) {
         debounceTimer = undefined;
         if (disposed) return;
         if (state.debouncedQuery !== trimmed) {
-          setState({ debouncedQuery: trimmed, cursors: [] });
+          setState({ debouncedQuery: trimmed, cursors: [], hasUpdates: false });
           loadCurrent();
         }
       }, debounceMs);
@@ -220,24 +220,29 @@ export function createRecordsController(deps: RecordsControllerDeps) {
     clearQuery: () => {
       clearDebounce();
       const hadQuery = state.debouncedQuery !== '' || state.cursors.length > 0;
-      setState({ query: '', debouncedQuery: '', cursors: [] });
+      setState({ query: '', debouncedQuery: '', cursors: [], hasUpdates: false });
       if (hadQuery) loadCurrent();
     },
     resetFilters: () => {
       clearDebounce();
-      setState({ filter: 'all', agent: '', query: '', debouncedQuery: '', cursors: [], hasUpdates: false });
+      setState({
+        view: 'all', entry: '', agent: '', state: '', sourceId: '',
+        query: '', debouncedQuery: '', cursors: [], hasUpdates: false,
+      });
       loadCurrent();
     },
     refresh: () => {
       clearDebounce();
-      const trimmed = state.query.trim();
+      const trimmed = state.query.trim().slice(0, 256);
       setState({ debouncedQuery: trimmed, cursors: [], hasUpdates: false });
       loadCurrent(true);
     },
     nextPage: () => {
       const next = state.data?.next;
       if (!next) return;
-      setState({ cursors: state.cursors.at(-1) === next ? state.cursors : [...state.cursors, next] });
+      const prev = state.cursors.at(-1);
+      const sameCursor = prev && prev.firstSeenAt === next.firstSeenAt && prev.sessionKey === next.sessionKey;
+      setState({ cursors: sameCursor ? state.cursors : [...state.cursors, next] });
       loadCurrent();
     },
     prevPage: () => {
@@ -252,9 +257,7 @@ export function createRecordsController(deps: RecordsControllerDeps) {
         return;
       }
       loadCurrent(true, true);
-      if (typeof payload?.unread === 'number' && payload.unread > 0) {
-        markAllReadAsync();
-      }
+      if (typeof payload?.unread === 'number' && payload.unread > 0) markAllReadAsync();
     },
     onNamesUpdated: () => {
       if (disposed) return;
@@ -265,9 +268,7 @@ export function createRecordsController(deps: RecordsControllerDeps) {
       const current = now();
       if (current - lastFocusRefresh < focusThrottleMs) return;
       lastFocusRefresh = current;
-      if (state.cursors.length === 0 && !paused) {
-        loadCurrent(false, true);
-      }
+      if (state.cursors.length === 0 && !paused) loadCurrent(false, true);
     },
   };
 }

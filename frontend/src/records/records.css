@@ -41,6 +41,7 @@
   gap: var(--space-2);
   flex: 1 1 auto;
   justify-content: flex-end;
+  flex-wrap: wrap;
   min-width: 0;
 }
 
@@ -253,6 +254,114 @@
   margin-bottom: var(--space-4);
 }
 
+/* Source Alerts & Health */
+.source-alert-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+.source-health-card {
+  margin-bottom: var(--space-4);
+}
+
+.source-health-header {
+  min-height: 44px;
+  padding: var(--space-2) 18px;
+}
+
+.source-health-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  border: 0;
+  background: transparent;
+  padding: var(--space-1) 0;
+  color: var(--text);
+  min-width: 0;
+  flex-wrap: wrap;
+  text-align: left;
+}
+
+.source-health-toggle:hover {
+  color: var(--accent);
+}
+
+.source-health-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.source-health-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.source-health-row:last-child {
+  border-bottom: 0;
+}
+
+.source-health-info {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.source-health-title-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.source-health-name {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.source-health-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  flex-wrap: wrap;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.source-health-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.records-list-header {
+  min-height: 44px;
+  padding: var(--space-2) 18px;
+  flex-wrap: wrap;
+}
+
+.records-list-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.records-source-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
 /* Record List & Rows */
 .record-list {
   display: flex;
@@ -310,6 +419,11 @@
   text-overflow: ellipsis;
 }
 
+.record-title.is-untitled {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
 .record-meta {
   display: flex;
   align-items: center;
@@ -362,6 +476,43 @@
 
 .record-issue.is-warn {
   color: var(--warning);
+}
+
+.record-issue.is-muted {
+  color: var(--text-muted);
+}
+
+.record-side-tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.record-side-tag.is-accent {
+  color: var(--accent);
+}
+
+.record-side-tag.is-success {
+  color: var(--success);
+}
+
+.record-side-tag.is-warning {
+  color: var(--warning);
+}
+
+.record-side-tag.is-danger {
+  color: var(--danger);
+}
+
+.is-warn-text {
+  color: var(--warning);
+}
+
+.is-danger-text {
+  color: var(--danger);
 }
 
 .record-suggested {
@@ -473,6 +624,48 @@
 
 .record-copy-btn:hover {
   border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.record-detail-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  font-size: var(--text-xs);
+}
+
+.record-detail-loading {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.record-binding-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.record-binding-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  flex-wrap: wrap;
+}
+
+.record-binding-main {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.record-binding-gen {
+  font-size: var(--text-xs);
+  font-weight: 600;
   color: var(--text);
 }
 
@@ -703,6 +896,17 @@
     align-items: stretch;
     gap: var(--space-2);
     padding: var(--space-3) 14px;
+  }
+
+  .source-health-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-2);
+    padding: var(--space-3) 14px;
+  }
+
+  .source-health-actions {
+    justify-content: flex-start;
   }
 
   .record-right {

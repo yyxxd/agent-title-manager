@@ -168,6 +168,12 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 		if inboxStatus == InboxSkippedProtected && inboxError != "" {
 			return accepted{Accepted: true, Status: InboxSkippedProtected}, nil
 		}
+		if allowed, err := permitRegistryDelivery(ctx, tx, key, p); err != nil || !allowed {
+			if err != nil {
+				return accepted{}, err
+			}
+			return finish(accepted{Status: "binding_changed"}, InboxTerminalFailed, "binding_changed")
+		}
 		state, err := e.titleEligibility(ctx, tx, sessionRequest{Agent: p.Agent, SessionID: p.SessionID, Revision: p.Revision})
 		if err != nil {
 			return accepted{}, err

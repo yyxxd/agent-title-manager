@@ -181,6 +181,8 @@ func (e *Engine) handle(ctx context.Context, method string, params json.RawMessa
 		return nil, errors.New("请求过大")
 	}
 	switch method {
+	case "session.observe", "records.sessions.list", "records.sessions.detail", "records.sources.health", "records.reconcile", "records.reconcile.status":
+		return e.handleSessionRegistry(ctx, method, params)
 	case "event.eligibility":
 		return dispatch(params, func(p sessionRequest) (titleEligibility, error) { return e.eventEligibility(ctx, p) })
 	case "event.submit":
@@ -262,11 +264,6 @@ func dispatch[P any, R any](params json.RawMessage, fn func(P) (R, error)) (R, e
 		}
 	}
 	return fn(p)
-}
-
-type queryer interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
 func readContext(ctx context.Context) (context.Context, context.CancelFunc) {

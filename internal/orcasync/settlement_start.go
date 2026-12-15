@@ -59,7 +59,7 @@ func openSettlementCursor(profile, provider, source string, now time.Time) (sett
 	if errors.Is(err, os.ErrNotExist) {
 		err = nil
 	}
-	if c.after != "" && !nativeID.MatchString(c.after) {
+	if c.after != "" && !sessionID.MatchString(c.after) {
 		return c, errors.New("invalid settlement page checkpoint")
 	}
 	return c, err
@@ -69,7 +69,7 @@ func (c *settlementCursor) advance(next string) error {
 	if c.path == "" || c.after == next {
 		return nil
 	}
-	if next != "" && !nativeID.MatchString(next) {
+	if next != "" && !sessionID.MatchString(next) {
 		return errors.New("invalid settlement page position")
 	}
 	dir := filepath.Dir(c.path)

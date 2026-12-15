@@ -60,6 +60,16 @@ export function bridge({ bridgePath }, timeout = 1000) {
   };
 }
 
+export async function observeSession(rpc, { agent, sessionId, sourceScope, revision = "", state = "discovered", reason = "" }) {
+  if (!safeID(sessionId) || !sourceScope) return false;
+  try {
+    return (await rpc("session.observe", { agent, sessionId, sourceScope, revision, state, reason }))?.accepted === true;
+  } catch {
+    // 旧版桌面不识别登记请求，继续处理其原有命名事件。
+    return false;
+  }
+}
+
 export async function submitEvent(rpc, snapshot, { signal, fresh, pause = delay } = {}) {
   const intervals = [250, 750, 2000];
   for (let attempt = 0; ; attempt++) {
@@ -132,9 +142,9 @@ export function validCandidate(candidate, snapshot) {
 }
 
 export async function waitCandidate(rpc, snapshot, options = {}) {
-  const { fresh = () => true, signal, resume = false, now = Date.now, pause = delay, refresh } = options;
+  const { fresh = () => true, signal, resume = false, now = Date.now, pause = delay, refresh, timeout = 8 * 60_000 } = options;
   const started = now();
-  const deadline = started + 8 * 60_000;
+  const deadline = started + timeout;
   let interval = 1000;
   let refreshed = false;
   while (!signal?.aborted && fresh()) {

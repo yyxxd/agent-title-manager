@@ -83,10 +83,11 @@ func (e *Engine) authorizeNativeWrite(ctx context.Context, p scopedClaimRequest)
 		WHERE op_id=? AND host_target=? AND source_scope=? AND write_token=? AND claim_state='claimed'
 		AND write_started=0 AND attempts<2 AND before_title_digest=? AND expires_at>?
 		AND EXISTS(SELECT 1 FROM events e JOIN sessions s USING(agent,session_id)
-			JOIN ingress_observations src USING(agent,session_id)
+			JOIN ingress_observations source USING(agent,session_id)
 			WHERE e.id=? AND e.agent=? AND e.session_id=? AND e.status='claimed' AND e.title=op.after_title
 			AND s.manual=0 AND s.title=? AND s.revision=? AND s.revision=op.source_revision
-			AND s.protection_epoch=op.protection_epoch AND src.scope=op.source_scope AND src.version=op.source_version)`,
+			AND s.protection_epoch=op.protection_epoch AND source.scope=op.source_scope AND source.version=op.source_version
+			AND `+currentRegistryDestination+`)`,
 		now, now+nativeRetryDelay.Milliseconds(), "event:"+p.ID, nativeTarget(p.Agent, p.SessionID, p.SourceScope), p.SourceScope, p.WriteToken,
 		DigestTitle(p.CurrentTitle), now, p.ID, p.Agent, p.SessionID, p.CurrentTitle, p.Revision)
 	if err != nil {

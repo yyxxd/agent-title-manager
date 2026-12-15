@@ -14,8 +14,11 @@ type Integration struct {
 	Enabled           Gate
 	Changes           func() <-chan struct{}
 	Validate          NativeHandleValidator
+	ValidatePiAt      func(context.Context, string, string, string) bool
+	ReadPiAt          func(context.Context, string, string, string) (string, error)
 	ReadNative        NativeTitleReader
 	ReadNativeAt      NativeTitleReader
+	ReadAntigravityAt func(context.Context, string, string, string) (string, error)
 	ReadNativeInScope func(context.Context, string, string, string, string) (string, error)
 	MatchManaged      func(context.Context, string, string, string, string) (bool, error)
 	ObserverProfile   string
@@ -116,7 +119,11 @@ func (i *Integration) resolve(ctx context.Context, agent, session, handle, hint,
 	}
 	ctx, cancel := i.operation(ctx, agent)
 	defer cancel()
-	at, ok := discover(ctx, i.command(agent), i.Validate, agent, session, handle, hint, kind, delays)
+	validate := i.Validate
+	if agent == "pi" && i.ValidatePiAt != nil && hint != "" {
+		validate = i.piValidator(hint)
+	}
+	at, ok := discover(ctx, i.command(agent), validate, agent, session, handle, hint, kind, delays)
 	if !ok {
 		return Binding{}, false
 	}
@@ -170,8 +177,21 @@ func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, age
 		lock.Lock()
 		defer lock.Unlock()
 	}
+	validate, reader := i.Validate, i.ReadNative
+	if agent == "pi" && i.ValidatePiAt != nil && i.ReadPiAt != nil {
+		validate = i.piValidator(id)
+		reader = func(ctx context.Context, agent, native, handle string) (string, error) {
+			if account, known := i.piAccount(ctx, id, native, handle); known {
+				if account == "" {
+					return "", ErrNativePending
+				}
+				return i.ReadPiAt(ctx, native, handle, account)
+			}
+			return i.ReadNative(ctx, agent, native, handle)
+		}
+	}
 	return syncWithChecks(ctx, i.command(agent), id, expected, title, agent, session, handle, syncChecks{
-		validate: i.Validate, read: i.ReadNative, readAt: i.ReadNativeAt, origin: i.titleOrigin, matchManaged: i.MatchManaged,
+		validate: validate, read: reader, readAt: i.ReadNativeAt, origin: i.titleOrigin, matchManaged: i.MatchManaged,
 		scope: scope, readScoped: i.readScopedTerminal,
 		account: func(ctx context.Context, at place) (string, error) {
 			if scope == "" || at.Kind == "terminal" {
@@ -183,6 +203,13 @@ func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, age
 				return "", ErrNativePending
 			}
 			proven := account
+			if agent == "antigravity" {
+				locator, err := acpLocation(ctx, binding.ID, session)
+				if err != nil || locator.Scope != scope {
+					return "", ErrNativeStale
+				}
+				return account, nil
+			}
 			if agent == "pi" {
 				proven = handle
 			}

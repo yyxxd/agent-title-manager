@@ -1,4 +1,6 @@
-import { ack, authorizeWrite, bridge, fingerprint, isTextConfirmation, nativeOrigin, readRuntime, recentTurns, safeID, hostSessionHint, sourceScope, submitEvent, submitNative, textOf, waitCandidate } from "./client.mjs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { ack, authorizeWrite, bridge, fingerprint, isTextConfirmation, nativeOrigin, observeSession, readRuntime, recentTurns, safeID, hostSessionHint, sourceScope, submitEvent, submitNative, textOf, waitCandidate } from "./client.mjs";
 
 const userMessage = entry => entry.type === "message" && entry.message.role === "user";
 
@@ -52,23 +54,24 @@ async function applySettled({ pi, rpc, ctx, signal, setName, resume, startLeaf, 
   await ack(rpc, state, candidate, observed);
 }
 
-export function register(pi, rpc, polling) {
+export function register(pi, rpc, polling, discovery = false) {
   let active;
   let writing;
   let startLeaf;
+  let idlePoll;
   const cancel = () => { active?.abort(); active = undefined; };
   const setName = name => {
     writing = name;
     try { pi.setSessionName(name); } finally { writing = undefined; }
   };
-  const run = (ctx, resume) => {
+  const run = (ctx, resume, syncNative = resume) => {
     cancel();
     const controller = new AbortController();
     active = controller;
     const signal = controller.signal;
     const job = { pi, rpc, ctx, signal, setName, resume, startLeaf, polling };
     void (async () => {
-      if (resume) await syncExisting(job);
+      if (syncNative) await syncExisting(job);
       await applySettled(job);
     })().catch(() => {
       if (!signal.aborted) ctx.ui.notify("标题管理器未完成会话标题处理。", "warning");
@@ -76,20 +79,37 @@ export function register(pi, rpc, polling) {
       if (active === controller) active = undefined;
     });
   };
-  pi.on("session_start", (_event, ctx) => { startLeaf = undefined; run(ctx, true); });
+  const sight = (ctx, state, reason) => {
+    if (!discovery || !ctx.sessionManager.getSessionFile()) return;
+    void observeSession(rpc, { agent: "pi", sessionId: ctx.sessionManager.getSessionId(),
+      sourceScope: sourceScope(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent")), state, reason });
+  };
+  pi.on("session_start", (_event, ctx) => {
+    sight(ctx, "awaiting_content", "content_pending");
+    startLeaf = undefined;
+    run(ctx, true);
+    if (discovery) {
+      clearInterval(idlePoll);
+      idlePoll = setInterval(() => {
+        if (!active && ctx.isIdle()) run(ctx, true, false);
+      }, 5000);
+      idlePoll.unref?.();
+    }
+  });
   for (const name of ["session_shutdown", "session_before_switch", "session_before_fork", "session_before_tree"]) {
-    pi.on(name, cancel);
+    pi.on(name, () => { clearInterval(idlePoll); cancel(); });
   }
   pi.on("before_agent_start", (_event, ctx) => { cancel(); startLeaf = ctx.sessionManager.getLeafId(); });
   pi.on("session_info_changed", event => { if (event.name !== writing) cancel(); });
   pi.on("agent_settled", (event, ctx) => {
+    if (event.aborted) sight(ctx, "cancelled", "cancelled");
     if (!event.aborted && ctx.isIdle()) run(ctx, false);
     startLeaf = undefined;
   });
 }
 
 export default function (pi) {
-  try { register(pi, bridge(readRuntime(import.meta.url))); }
+  try { register(pi, bridge(readRuntime(import.meta.url)), undefined, true); }
   catch {
     pi.on("session_start", (_event, ctx) => ctx.ui.notify("标题管理器缺少桥接程序配置。", "warning"));
   }

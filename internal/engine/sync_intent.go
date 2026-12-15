@@ -155,6 +155,13 @@ func BeginSyncWrite(ctx context.Context, target string) error {
 		if (i.job.unnamedBot || i.job.manualRetry) && e.started {
 			return ErrSyncReadPending
 		}
+		if e.started {
+			if tracked, err := registryRecoveredEvent(ctx, tx, i.job.id); err != nil {
+				return err
+			} else if tracked {
+				return ErrSyncReadPending
+			}
+		}
 		_, err := tx.ExecContext(ctx, `UPDATE title_operations SET write_started=1,write_receipt=0,readback_confirmed=0
 			WHERE op_id=?`, i.job.operationID())
 		return err

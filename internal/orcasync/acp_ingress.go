@@ -54,6 +54,11 @@ func (i *Integration) handleACP(ctx context.Context, id, method string, fields m
 			return nil, err
 		}
 	case "title.claim", "title.ack":
+		locator, err := acpLocation(ctx, id, session)
+		var scope string
+		if err != nil || locator.TitleRoot == "" || json.Unmarshal(fields["sourceScope"], &scope) != nil || scope == "" || scope != locator.Scope {
+			return nil, ErrNativePending
+		}
 	default:
 		return nil, errors.New("Orca Chat 观察器方法无效")
 	}

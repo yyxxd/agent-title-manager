@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
+
 	"github.com/yyxxd/agent-title-manager/internal/engine"
 	"github.com/yyxxd/agent-title-manager/internal/orcasync"
-	"sync"
-	"time"
 )
 
 type eventKey struct {
@@ -78,6 +78,13 @@ func (s *Service) pluginEvent(ctx context.Context, method string, params json.Ra
 	agent := fieldString(fields, "agent")
 	if !s.pluginEnabled(ctx, agent) {
 		return nil, errors.New("Agent 插件未启用或目前不可用")
+	}
+	if method == "session.observe" {
+		canonical, err := canonicalParams(fields, "agent", "sessionId", "sourceScope", "revision", "state", "reason")
+		if err != nil {
+			return nil, err
+		}
+		return s.backend.Engine(ctx, method, canonical)
 	}
 	if method == "event.eligibility" {
 		canonical, err := canonicalParams(fields, "agent", "sessionId", "revision")
@@ -207,66 +214,10 @@ func (ingress *eventIngress) sessionPending(agent, session string) bool {
 func (backend Backend) orcaEnabled(ctx context.Context, agent string) bool {
 	return backend.OrcaEnabled != nil && backend.OrcaEnabled(ctx, agent)
 }
-func (event pendingEvent) forward(ctx context.Context, backend Backend, late *lateBindings) error {
-	agent := event.key.agent
-	var bound bool
-	if event.probe && backend.orcaEnabled(ctx, agent) && backend.ResolveTitleOrigin != nil {
-		timeout := 4 * time.Second
-		resolve := backend.ResolveTitleOrigin
-		if event.key.nativeOnly && backend.RetryBinding != nil {
-			timeout, resolve = 8*time.Second, backend.RetryBinding
-		}
-		bindingCtx, cancel := context.WithTimeout(ctx, timeout)
-		binding, approved := resolve(bindingCtx, agent, event.key.session, event.handle(), event.hint())
-		bound = approved && backend.bindingMatchesScope(bindingCtx, agent, event.key.session, binding, event.sourceScope())
-		cancel()
-		bound = bound && backend.orcaEnabled(ctx, agent)
-		if bound {
-			event.setBinding(binding)
-		}
-	}
-	if event.key.nativeOnly {
-		if !bound || backend.NativeTitleMatches == nil || !backend.orcaEnabled(ctx, agent) {
-			return nil
-		}
-		readCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
-		match, err := backend.NativeTitleMatches(readCtx, agent, event.key.session,
-			fieldString(event.fields, "orcaNativeHandle"), fieldString(event.fields, "currentTitle"))
-		cancel()
-		if err != nil || !match || !backend.orcaEnabled(ctx, agent) {
-			return err
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	enabled, err := backend.Enabled(ctx, agent)
-	if err != nil || !enabled {
-		return err
-	}
-	params, err := event.params(bound)
-	if err != nil {
-		return err
-	}
-	result, err := backend.Engine(ctx, "event.submit", params)
-	if err == nil && !event.key.nativeOnly && engine.EventWasAccepted(result) {
-		late.remember(event, event.probe && !bound && backend.orcaEnabled(ctx, agent))
-	}
-	return err
-}
 func (backend Backend) bindingMatchesScope(ctx context.Context, agent, session string, binding orcasync.Binding, scope string) bool {
 	return scope == "" || backend.BindingMatchesScope != nil && backend.BindingMatchesScope(ctx, agent, session, binding, scope)
 }
 func (event pendingEvent) handle() string { return fieldString(event.fields, "nativeHandle") }
-func (event pendingEvent) sourceScope() string {
-	if event.key.nativeOnly {
-		return fieldString(event.fields, "sourceScope")
-	}
-	var observation struct {
-		Scope string `json:"scope"`
-	}
-	_ = json.Unmarshal(event.fields["observation"], &observation)
-	return observation.Scope
-}
 func (event pendingEvent) hint() string {
 	wire, ok := event.fields["hostSessionHint"]
 	if !ok {
