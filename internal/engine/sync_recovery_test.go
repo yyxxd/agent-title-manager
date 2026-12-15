@@ -9,6 +9,60 @@ import (
 	"testing"
 )
 
+func TestStartupDoesNotWriteUntrackedSync(t *testing.T) {
+	dir := t.TempDir()
+	e := engineAt(t, dir, nil)
+	for id, state := range map[string]string{"pending": "pending", "failed": "failed", "requeued": "failed"} {
+		if _, err := e.db.Exec(`INSERT INTO sessions(agent,session_id,revision,title,manual,orca_id)
+			VALUES('codex',?,'revision','desired',0,'target')`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.db.Exec(`INSERT INTO events(id,agent,session_id,revision,base,title,status,orca_id,orca_base,
+			orca_origin,sync_status,sync_error,created,updated)
+			VALUES(?,'codex',?,'revision','before','desired','applied','target','old','auto',?,'previous evidence',1,2)`,
+			id, id, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.db.Exec(`INSERT INTO title_operations(op_id,agent,session_id,surface,policy_id,ownership_state,
+		before_title_digest,after_title,claim_state,created_at,updated_at)
+		VALUES('orca:requeued','codex','requeued','orca','orca_sync','atm_owned',?,'desired','failed',1,2)`, DigestTitle("old")); err != nil {
+		t.Fatal(err)
+	}
+	e.syncer = func(context.Context, string, string, string) error {
+		t.Fatal("fixture started a worker")
+		return nil
+	}
+	if !call[accepted](t, e, "sync.retry", idRequest{ID: "requeued"}).Accepted {
+		t.Fatal("proven unsent synchronization could not be queued")
+	}
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	after := engineAt(t, dir, nil)
+	after.syncer = func(context.Context, string, string, string) error {
+		t.Fatal("untracked synchronization reached its writer")
+		return nil
+	}
+	for id, want := range map[string]string{"pending": "readback_required", "failed": "failed"} {
+		var status, diagnostic string
+		err := after.db.QueryRow("SELECT sync_status,sync_error FROM events WHERE id=?", id).Scan(&status, &diagnostic)
+		if err != nil || status != want || diagnostic != "previous evidence" {
+			t.Fatalf("lost recovery evidence for %s: %q %q, %v", id, status, diagnostic, err)
+		}
+		if call[accepted](t, after, "sync.retry", idRequest{ID: id}).Accepted {
+			t.Fatalf("untracked synchronization %s could be retried", id)
+		}
+	}
+	job, err := after.nextSync()
+	if err != nil || job == nil || job.id != "requeued" {
+		t.Fatalf("proven unsent retry did not survive startup: %+v, %v", job, err)
+	}
+	if worked, err := after.processSync(); err != nil || worked {
+		t.Fatalf("untracked synchronization was scheduled: worked=%t, err=%v", worked, err)
+	}
+}
+
 func TestHistoricalSyncMigrationRetainsEvidenceWithoutSchedulingWrites(t *testing.T) {
 	dir := createV18(t)
 	db, err := sql.Open("sqlite", filepath.Join(dir, "engine.sqlite3"))

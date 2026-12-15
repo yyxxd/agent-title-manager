@@ -130,7 +130,7 @@ func InspectSyncEndpoint(ctx context.Context, target, title, origin string) erro
 			}
 			_, err := tx.ExecContext(ctx, "UPDATE title_operations SET readback_confirmed=1 WHERE op_id=?", i.job.operationID())
 			return err
-		case (i.job.unnamedBot || i.job.manualRetry) && e.started && title == i.job.expected:
+		case e.started && title == i.job.expected:
 			// An old title after a timeout is not evidence that the write failed.
 			return ErrSyncReadPending
 		case title != i.job.expected || e.target != "" && e.origin != origin:
@@ -162,17 +162,10 @@ func BeginSyncWrite(ctx context.Context, target string) error {
 		if e.target == "" {
 			return ErrSyncStale
 		}
-		if (i.job.unnamedBot || i.job.manualRetry) && e.started {
+		if e.started {
 			return ErrSyncReadPending
 		}
-		if e.started {
-			if tracked, err := registryRecoveredEvent(ctx, tx, i.job.id); err != nil {
-				return err
-			} else if tracked {
-				return ErrSyncReadPending
-			}
-		}
-		_, err := tx.ExecContext(ctx, `UPDATE title_operations SET write_started=1,write_receipt=0,readback_confirmed=0
+		_, err := tx.ExecContext(ctx, `UPDATE title_operations SET write_started=1
 			WHERE op_id=?`, i.job.operationID())
 		return err
 	})

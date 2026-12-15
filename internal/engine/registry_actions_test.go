@@ -14,8 +14,10 @@ func TestRegistryActionsUseLegacyTargetsEvenAfterNewCheck(t *testing.T) {
 		INSERT INTO events(id,agent,session_id,revision,base,title,status,orca_id,orca_base,orca_origin,sync_status,sync_error,created,updated)
 		VALUES('failure','codex','s','old','Before','Current','applied','orca','Before','auto','failed','C:/private/path',10,12),
 			('check','codex','s','new','Current','Current','kept','orca','Current','auto','','',20,20);
+		INSERT INTO title_operations(op_id,agent,session_id,surface,policy_id,ownership_state,before_title_digest,after_title,claim_state,created_at,updated_at)
+		VALUES('orca:failure','codex','s','orca','orca_sync','atm_owned',?,'Current','failed',10,12);
 		INSERT INTO attempts(event_id,agent,provider,model,source,requested_tier,status,started)
-		VALUES('failure','codex','api','example','worker','default','succeeded',10)`); err != nil {
+		VALUES('failure','codex','api','example','worker','default','succeeded',10)`, DigestTitle("Before")); err != nil {
 		t.Fatal(err)
 	}
 	list := call[registryList](t, e, "records.sessions.list", registryListRequest{})

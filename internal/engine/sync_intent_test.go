@@ -40,7 +40,7 @@ func TestSyncIntentResumeRequiresSameEndpointAndReceipt(t *testing.T) {
 		writes                                       int
 	}{
 		{name: "crash before write", title: "", origin: "auto", endpoint: "same", wantStatus: "synced", writes: 1},
-		{name: "crash after begin before host call", begin: true, title: "", origin: "auto", endpoint: "same", wantStatus: "synced", writes: 1},
+		{name: "crash after durable authorization leaves send unknown", begin: true, title: "", origin: "auto", endpoint: "same", wantStatus: "readback_required"},
 		{name: "receipt durable before crash", begin: true, receipt: true, title: "observed", origin: "manual", endpoint: "same", wantStatus: "synced"},
 		{name: "same text without receipt", begin: true, title: "observed", origin: "manual", endpoint: "same", wantStatus: "readback_required"},
 		{name: "matching text written by someone else", title: "observed", origin: "manual", endpoint: "same", wantStatus: "unchanged"},
@@ -89,6 +89,9 @@ func TestSyncIntentResumeRequiresSameEndpointAndReceipt(t *testing.T) {
 			}
 
 			after := engineAt(t, dir, nil)
+			if tc.begin && !tc.receipt && tc.title == "" && tc.wantStatus == "readback_required" {
+				after.setSyncRetryDelays(nil)
+			}
 			if tc.expired {
 				after.setTestClock(func() time.Time { return time.UnixMilli(job.expires + 1) })
 			}
