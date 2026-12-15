@@ -71,7 +71,7 @@ func (c CanaryEndpoint) Binding(ctx context.Context) (Binding, bool) {
 	if err != nil || c.approvedOrigin(ctx, at) != titleAuto {
 		return Binding{}, false
 	}
-	kind := c.Surface
+	kind := "project"
 	if c.BotOwner != "" {
 		kind = "bot"
 	}

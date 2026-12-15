@@ -59,7 +59,7 @@ func TestCanaryEndpointChatFencesManualTitleAndRuntime(t *testing.T) {
 		}
 		*wrong.got = good
 	}
-	if b, ok := c.Binding(t.Context()); !ok || b.Title != title {
+	if b, ok := c.Binding(t.Context()); !ok || b.Title != title || b.Kind != "project" || b.Surface != "chat" {
 		t.Fatalf("checked binding unavailable: %+v", b)
 	}
 	if _, err := db.Exec(`UPDATE agent_session_records SET record_json=json_set(record_json,'$.conversationName','Pi Chat','$.conversationNameSource','user')`); err != nil {
@@ -114,6 +114,9 @@ func TestCanaryEndpointTerminalRenamesOnlyTheExactLabel(t *testing.T) {
 	handle = c.Handle
 	if !w.TerminalLabel {
 		t.Fatal("terminal was not distinguished from chat")
+	}
+	if b, ok := c.Binding(t.Context()); !ok || b.Kind != "project" || b.Surface != "terminal" {
+		t.Fatalf("checked terminal binding unavailable: %+v", b)
 	}
 	if err := w.Rename(t.Context(), "", "Checked title"); err != nil {
 		t.Fatal(err)
