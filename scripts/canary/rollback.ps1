@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Probe', 'Backup', 'RestoreCopy', 'Rollback')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Probe', 'CaptureRegistration', 'RestoreRegistration', 'Backup', 'RestoreCopy', 'Rollback')][string]$Action,
     [string]$DataRoot,
     [string]$OldExe,
     [string]$CanaryExe,
@@ -9,6 +9,9 @@ param(
     [string]$Snapshot,
     [string]$SnapshotAfter,
     [string]$Destination,
+    [string[]]$RegistrationFiles,
+    [switch]$CaptureStartup,
+    [switch]$RestoreAcls,
     [switch]$ConfirmedStopped
 )
 $ErrorActionPreference = 'Stop'
@@ -89,6 +92,119 @@ function Get-TreeManifest([string]$Root) {
     }
 }
 
+function Get-AclManifest([string]$Root) {
+    $items = @((Get-Item -Force -LiteralPath $Root)) + @(Get-ChildItem -Force -Recurse -LiteralPath $Root)
+    foreach ($item in ($items | Sort-Object FullName)) {
+        [pscustomobject]@{
+            path = [IO.Path]::GetRelativePath($Root, $item.FullName)
+            sddl = (Get-Acl -LiteralPath $item.FullName).Sddl
+        }
+    }
+}
+
+function Restore-TreeAcls([string]$Root, [string]$AclManifest) {
+    Assert-LocalPath $AclManifest $true
+    $access = Get-Content -LiteralPath $AclManifest -Raw | ConvertFrom-Json
+    foreach ($record in $access) {
+        $path = [IO.Path]::GetFullPath((Join-Path $Root $record.path))
+        if ($path -ine $Root -and -not $path.StartsWith($Root + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'ACL entry escapes restored root'
+        }
+        Assert-LocalPath $path $true
+        $acl = Get-Acl -LiteralPath $path
+        $acl.SetSecurityDescriptorSddlForm($record.sddl)
+        Set-Acl -LiteralPath $path -AclObject $acl
+        if ((Get-Acl -LiteralPath $path).Sddl -ne $record.sddl) { throw 'ACL or ownership mismatch' }
+    }
+}
+
+function Save-Registration([string]$Folder) {
+    $files = @()
+    foreach ($path in ($RegistrationFiles | Select-Object -Unique)) {
+        Assert-LocalPath $path $true
+        if ((Get-Item -LiteralPath $path).PSIsContainer) { throw 'Select individual registration files' }
+        $copy = 'registration-' + $files.Count + '.copy'
+        $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+        $sddl = (Get-Acl -LiteralPath $path).Sddl
+        [IO.File]::Copy($path, (Join-Path $Folder $copy))
+        if ((Get-FileHash -LiteralPath (Join-Path $Folder $copy) -Algorithm SHA256).Hash -ne $hash -or
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $hash -or
+            (Get-Acl -LiteralPath $path).Sddl -ne $sddl) {
+            throw 'Registration changed during backup'
+        }
+        $files += [pscustomobject]@{ path = $path; copy = $copy; sha256 = $hash; sddl = $sddl }
+    }
+    $startup = $null
+    if ($CaptureStartup) {
+        $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+        $value = Get-ItemPropertyValue -LiteralPath $key -Name AgentTitleManager -ErrorAction SilentlyContinue
+        $startup = [pscustomobject]@{ key = $key; name = 'AgentTitleManager'; value = $value }
+    }
+    @{ files = $files; startup = $startup } | ConvertTo-Json -Depth 5 |
+        Set-Content -LiteralPath (Join-Path $Folder 'registration.manifest.json') -Encoding utf8NoBOM
+}
+
+function Read-Registration([string]$Folder) {
+    Assert-LocalPath $Folder $true
+    if (-not $Folder.StartsWith($Vault + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Inventory must be in the vault' }
+    $manifest = Join-Path $Folder 'registration.manifest.json'
+    Assert-LocalPath $manifest $true
+    Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+}
+
+function Restore-Registration {
+    $original = Read-Registration $Snapshot
+    $current = Read-Registration $SnapshotAfter
+    if ($Snapshot -ieq $SnapshotAfter -or -not $RegistrationFiles) { throw 'Specify two inventories and exact registration files' }
+    $verified = foreach ($file in ($RegistrationFiles | Select-Object -Unique)) {
+        Assert-LocalPath $file $true
+        $old = @($original.files | Where-Object { $_.path -ieq $file })
+        $new = @($current.files | Where-Object { $_.path -ieq $file })
+        if ($old.Count -ne 1 -or $new.Count -ne 1 -or $old[0].copy -notmatch '^registration-[0-9]+\.copy$' -or
+            $new[0].copy -notmatch '^registration-[0-9]+\.copy$') {
+            throw 'A requested file is missing from a verified inventory'
+        }
+        $backup = Join-Path $Snapshot $old[0].copy
+        $after = Join-Path $SnapshotAfter $new[0].copy
+        Assert-LocalPath $backup $true
+        Assert-LocalPath $after $true
+        if ((Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash -ne $old[0].sha256 -or
+            (Get-FileHash -LiteralPath $after -Algorithm SHA256).Hash -ne $new[0].sha256 -or
+            (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $new[0].sha256 -or
+            (Get-Acl -LiteralPath $file).Sddl -ne $new[0].sddl) {
+            throw 'A registration or its security changed after inventory'
+        }
+        [pscustomobject]@{ Path = $file; Backup = $backup; Original = $old[0]; Before = $new[0] }
+    }
+    foreach ($item in $verified) {
+        Assert-Stopped
+        if ((Get-FileHash -LiteralPath $item.Path -Algorithm SHA256).Hash -ne $item.Before.sha256 -or
+            (Get-Acl -LiteralPath $item.Path).Sddl -ne $item.Before.sddl) { throw 'Registration changed before restore' }
+        $stage = $item.Path + '.atm-restore-' + [guid]::NewGuid().ToString('N')
+        try {
+            [IO.File]::Copy($item.Backup, $stage)
+            Set-Acl -LiteralPath $stage -AclObject (Get-Acl -LiteralPath $item.Path)
+            [IO.File]::Replace($stage, $item.Path, [NullString]::Value)
+            $acl = Get-Acl -LiteralPath $item.Path
+            $acl.SetSecurityDescriptorSddlForm($item.Original.sddl)
+            Set-Acl -LiteralPath $item.Path -AclObject $acl
+            if ((Get-FileHash -LiteralPath $item.Path -Algorithm SHA256).Hash -ne $item.Original.sha256 -or
+                (Get-Acl -LiteralPath $item.Path).Sddl -ne $item.Original.sddl) { throw 'Restored registration mismatch' }
+        } finally {
+            if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
+        }
+    }
+    Write-Output 'Selected registration files restored and both inventories preserved'
+}
+
+if ($Action -eq 'CaptureRegistration') {
+    Assert-PrivateVault $Vault
+    $inventory = Join-Path $Vault ('registration-' + [guid]::NewGuid().ToString('N'))
+    $null = [IO.Directory]::CreateDirectory($inventory)
+    Save-Registration $inventory
+    Write-Output $inventory
+    exit 0
+}
 if ($Action -ne 'RestoreCopy') {
     Assert-LocalPath $DataRoot $true
     Assert-LocalPath $OldExe $true
@@ -115,6 +231,11 @@ if ($Action -ne 'RestoreCopy') {
 if ($Action -ne 'RestoreCopy' -and -not $ConfirmedStopped) {
     throw 'Confirm old native hooks, workers, and automatic restart were fenced before this step'
 }
+if ($Action -eq 'RestoreRegistration') {
+    Assert-Stopped
+    Restore-Registration
+    exit 0
+}
 if ($Action -eq 'Backup') {
     Assert-Stopped
     $folder = Join-Path $Vault ('snapshot-' + [guid]::NewGuid().ToString('N'))
@@ -126,7 +247,10 @@ if ($Action -eq 'Backup') {
         $copyHash = ConvertTo-Json -InputObject @(Get-TreeManifest $copy) -Depth 4
         if ($sourceHash -cne $copyHash) { throw 'Backup file/hash mismatch' }
         $copyHash | Set-Content -LiteralPath (Join-Path $folder ($pair[0] + '.manifest.json')) -Encoding utf8NoBOM
+        ConvertTo-Json -InputObject @(Get-AclManifest $pair[1]) -Depth 4 |
+            Set-Content -LiteralPath (Join-Path $folder ($pair[0] + '.acl.json')) -Encoding utf8NoBOM
     }
+    Save-Registration $folder
     Assert-Stopped
     Write-Output $folder
     exit 0
@@ -177,9 +301,17 @@ if ($manifest.Trim() -cne $prepared.Trim()) { throw 'Rollback staging hash misma
 Assert-NoReparseTree $DataRoot
 Assert-Stopped
 Move-Item -LiteralPath $DataRoot -Destination $Destination
+$placed = $false
 try {
     Move-Item -LiteralPath $staging -Destination $DataRoot
+    $placed = $true
+    if ($RestoreAcls) {
+        Restore-TreeAcls $DataRoot (Join-Path $Snapshot 'data.acl.json')
+    }
 } catch {
+    if ($placed -and (Test-Path -LiteralPath $DataRoot)) {
+        Move-Item -LiteralPath $DataRoot -Destination $staging
+    }
     if (-not (Test-Path -LiteralPath $DataRoot)) { Move-Item -LiteralPath $Destination -Destination $DataRoot }
     throw
 }

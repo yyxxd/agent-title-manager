@@ -36,8 +36,8 @@ func TestAntigravityIsolatedCmdHookRoundTripWithRealBridge(t *testing.T) {
 	t.Setenv("USERPROFILE", root)
 	t.Setenv("HOME", root)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-	defer cancel()
+	buildCtx, cancelBuild := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancelBuild()
 	source, err := filepath.Abs("../../plugins/antigravity")
 	if err != nil {
 		t.Fatal(err)
@@ -46,15 +46,17 @@ func TestAntigravityIsolatedCmdHookRoundTripWithRealBridge(t *testing.T) {
 	if err := os.MkdirAll(target, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyLocal(ctx, source, target); err != nil {
+	if err := copyLocal(buildCtx, source, target); err != nil {
 		t.Fatal(err)
 	}
 	bridge := filepath.Join(filepath.Dir(bundle), "atm-bridge.exe")
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", bridge, "./cmd/atm-bridge")
+	cmd := exec.CommandContext(buildCtx, "go", "build", "-o", bridge, "./cmd/atm-bridge")
 	cmd.Dir = "../.."
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build test bridge: %v\n%s", err, out)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
 
 	_, scope, err := ipc.Profile()
 	if err != nil || scope == "" {

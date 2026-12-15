@@ -48,7 +48,15 @@ func (i *Integration) ReadRegistryPage(ctx context.Context, core *engine.Engine,
 	if source != RegistrySource(source.Agent, source.Entry) {
 		return nil, "", fs.ErrPermission
 	}
-	db, err := openOrcaDatabase(path)
+	readPath := path
+	if i.RegistrySnapshot != nil {
+		var err error
+		readPath, err = i.RegistrySnapshot()
+		if err != nil || readPath == "" {
+			return nil, "", fs.ErrPermission
+		}
+	}
+	db, err := openOrcaDatabase(readPath)
 	if err != nil {
 		return nil, "", err
 	}
@@ -77,13 +85,19 @@ func (i *Integration) ReadRegistryPage(ctx context.Context, core *engine.Engine,
 		}
 		var record orcaRegistryRecord
 		if json.Unmarshal([]byte(raw), &record) != nil || record.SchemaVersion != 2 || record.SessionID != id {
-			if botOwnsConversation(ctx, path, id) == (source.Entry == "bot") {
+			if botOwnsConversation(ctx, readPath, id) == (source.Entry == "bot") {
 				result = append(result, engine.SessionSighting{SessionID: id, State: "format_error", Reason: "format_changed", Authoritative: true})
 			}
 			continue
 		}
-		bot := botOwnsConversation(ctx, path, id)
+		bot := botOwnsConversation(ctx, readPath, id)
 		if record.Location.WorkspaceKind == "folder" && !bot {
+			if i.RegistrySnapshot != nil {
+				if source.Entry == "orca" {
+					result = append(result, engine.SessionSighting{SessionID: id, State: "identity_unverified", Reason: "identity_conflict", Authoritative: true})
+				}
+				continue
+			}
 			// The orchestration ledger omits some direct Bot conversations.
 			if !loadedRoster {
 				roster, _ = localBotChats(ctx, i.command(source.Agent), func(string) bool { return true })

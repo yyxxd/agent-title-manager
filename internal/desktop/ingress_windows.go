@@ -34,6 +34,18 @@ type eventIngress struct {
 	pumpWake     chan struct{}
 }
 
+// StartCanaryIngress reuses the desktop delivery path without starting the
+// desktop service, recovering old inbox entries, or starting its observers.
+func StartCanaryIngress(ctx context.Context, backend Backend) (func(context.Context, string, json.RawMessage) (any, error), func()) {
+	service := &Service{backend: backend, ingress: startIngress(ctx, backend)}
+	return func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+		if method == "event.submit" {
+			return service.pluginEvent(ctx, method, params)
+		}
+		return backend.Engine(ctx, method, params)
+	}, service.ingress.stop
+}
+
 func startIngress(parent context.Context, backend Backend) *eventIngress {
 	pumpCtx, pumpCancel := context.WithCancel(parent)
 	ingress := &eventIngress{

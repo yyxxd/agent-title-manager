@@ -24,11 +24,13 @@ def column_names(connection, name):
 
 
 TABLES = {
+    "settings": ("id",),
     "sessions": ("agent", "session_id"),
     "events": ("id",),
     "attempts": ("id",),
     "title_operations": ("op_id",),
-    "event_inbox": ("idempotency_key",),
+    "event_inbox": ("id",),
+    "ingress_cutover": ("id",),
     "ingress_observations": ("agent", "session_id"),
 }
 OPTIONAL_QUEUE_TABLES = {
@@ -38,7 +40,8 @@ OPTIONAL_QUEUE_TABLES = {
 
 
 def rows(connection, table, keys, names):
-    columns = ",".join(f'"{name}"' for name in (*keys, *names))
+    identifiers = [f'"{name.replace(chr(34), chr(34) * 2)}"' for name in (*keys, *names)]
+    columns = ",".join(identifiers + [f"typeof({name})" for name in identifiers[len(keys):]])
     result = {}
     for row in connection.execute(f"SELECT {columns} FROM {table}"):
         key = row[: len(keys)]

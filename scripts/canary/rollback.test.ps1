@@ -13,9 +13,11 @@ Set-Acl -LiteralPath $vault -AclObject $acl
 $exe = Join-Path $install 'AgentTitleManager.exe'
 $file = Join-Path $data 'engine.sqlite3'
 $wal = "$file-wal"
+$hook = Join-Path $root 'synthetic-hook.json'
 Set-Content -LiteralPath $exe -Value 'disposable old binary marker'
 Set-Content -LiteralPath $file -Value 'disposable original data'
 Set-Content -LiteralPath $wal -Value 'disposable original WAL'
+Set-Content -LiteralPath $hook -Value '{"hook":"original"}'
 $pwshExe = (Get-Process -Id $PID).Path
 $pipe = "AgentTitleManager.v1.$sid." + [guid]::NewGuid().ToString('N').Substring(0, 16)
 
@@ -26,8 +28,22 @@ function Invoke-Tool([string]$Action, [string[]]$Arguments, [int]$Exit = 0) {
 }
 
 try {
+    $orca = Join-Path $root 'synthetic-orca'
+    $null = [IO.Directory]::CreateDirectory($orca)
+    Set-Content -LiteralPath (Join-Path $orca 'agent-session-domain.db') -Value 'disposable Orca database'
+    Set-Content -LiteralPath (Join-Path $orca 'agent-session-domain.db-wal') -Value 'disposable Orca WAL'
+    Set-Content -LiteralPath (Join-Path $orca 'orchestration.db') -Value 'disposable ownership database'
+    $sourceCopy = & $pwshExe -NoProfile -File (Join-Path $PSScriptRoot 'source-snapshot.ps1') -OrcaProfile $orca -CanaryRoot $vault
+    if ($LASTEXITCODE -or (Get-Content -LiteralPath "$sourceCopy-wal") -ne 'disposable Orca WAL') {
+        throw 'Read-source snapshot did not preserve the WAL'
+    }
     $live = @('-DataRoot', $data, '-OldExe', $exe, '-PipeName', $pipe, '-ConfirmedStopped')
     $before = Invoke-Tool Backup $live
+    $oldHook = Invoke-Tool CaptureRegistration @('-RegistrationFiles', $hook)
+    Set-Content -LiteralPath $hook -Value '{"hook":"fenced"}'
+    $newHook = Invoke-Tool CaptureRegistration @('-RegistrationFiles', $hook)
+    Invoke-Tool RestoreRegistration ($live + @('-RegistrationFiles', $hook, '-Snapshot', $oldHook, '-SnapshotAfter', $newHook)) | Out-Null
+    if ((Get-Content -LiteralPath $hook) -cne '{"hook":"original"}') { throw 'Selected Hook restore failed' }
     $copy = Join-Path $vault 'restored-copy'
     Invoke-Tool RestoreCopy @('-Snapshot', $before, '-Destination', $copy) | Out-Null
     if ((Get-Content -LiteralPath (Join-Path $copy 'engine.sqlite3-wal')) -cne 'disposable original WAL') {
@@ -43,7 +59,7 @@ try {
         throw 'Rejection moved live data'
     }
     Set-Content -LiteralPath $file -Value 'disposable newer data'
-    Invoke-Tool Rollback $swap | Out-Null
+    Invoke-Tool Rollback ($swap + @('-RestoreAcls')) | Out-Null
     if ((Get-Content -LiteralPath $file) -cne 'disposable original data' -or
         (Get-Content -LiteralPath (Join-Path $holding 'engine.sqlite3')) -cne 'disposable newer data') {
         throw 'Rollback failed to restore original and preserve newer files'

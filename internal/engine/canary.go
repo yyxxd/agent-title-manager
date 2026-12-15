@@ -32,6 +32,7 @@ type canaryRun struct {
 	stage   sync.Mutex
 	revoked atomic.Bool
 	proof   func() CanaryWriteProof
+	model   *CanaryModel
 }
 
 type CanaryWriteProof struct {
@@ -48,6 +49,8 @@ func (e *Engine) SetCanaryProof(proof func() CanaryWriteProof) {
 
 func (c *canaryRun) permitsRPC(method string) bool {
 	switch method {
+	case "event.submit":
+		return c.model != nil
 	case "session.observe", "records.sessions.list", "records.sessions.detail", "records.sources.health",
 		"records.reconcile", "records.reconcile.status", "event.eligibility", "title.claim", "title.ack":
 		return true
@@ -191,6 +194,9 @@ func (e *Engine) prepareCanaryClaim(ctx context.Context, p scopedClaimRequest) (
 	if !c.match(p.Agent, p.SessionID, p.SourceScope) || p.Revision != t.Revision ||
 		p.NativeWriteProtocol != 2 {
 		return false, nil
+	}
+	if c.model != nil {
+		return c.checkModelClaim(ctx, e.db, p)
 	}
 	if p.CurrentTitle != t.BeforeTitle && p.CurrentTitle != t.Title {
 		c.revoked.Store(true)

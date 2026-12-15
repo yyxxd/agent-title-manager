@@ -154,6 +154,11 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 	defer e.activeMu.Unlock()
 	var observed session
 	result, err := transact(ctx, e.db, func(tx *sql.Tx) (accepted, error) {
+		if c := e.canary; c != nil {
+			if err := c.checkSubmit(ctx, tx, key, p); err != nil {
+				return accepted{}, err
+			}
+		}
 		finish := func(result accepted, status, code string) (accepted, error) {
 			return result, updateInbox(ctx, tx, key, status, code, e.now().UnixMilli())
 		}
@@ -505,11 +510,15 @@ func (e *Engine) insertSubmission(ctx context.Context, tx *sql.Tx, p submission,
 	if s.manualChanged {
 		base = s.priorTitle
 	}
+	eventID := rand.Text()
+	if e.canary != nil {
+		eventID = e.canary.eventID
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO events(id,agent,session_id,revision,native_only,base,title,status,payload,
 		orca_id,orca_base,orca_origin,sync_status,created,updated,finalized,turns_hash,turn_count,confirmation_skips,native_handle,throttle_skips,
 		turn_hashes,goal_hash,decision_reason,queue_position)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,nullif(?,0))`,
-		rand.Text(), p.Agent, p.SessionID, p.Revision, p.NativeOnly, base, p.CurrentTitle,
+		eventID, p.Agent, p.SessionID, p.Revision, p.NativeOnly, base, p.CurrentTitle,
 		status, payload, p.OrcaID, p.OrcaTitle, p.OrcaOrigin, syncStatus, now, now, finalized,
 		turnsHash(p.OriginalGoal, p.Turns), len(p.Turns), skips, p.OrcaNativeHandle, throttleSkip, strings.Join(hashes, ","), goalHash, reason, s.queuePosition)
 	return err

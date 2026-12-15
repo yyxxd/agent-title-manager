@@ -23,6 +23,7 @@ type Integration struct {
 	MatchManaged           func(context.Context, string, string, string, string) (bool, error)
 	ObserverProfile        string
 	RegistryAccountAllowed func(string) bool
+	RegistrySnapshot       func() (string, error)
 
 	run    runCLI
 	origin func(context.Context, string, string, string) string

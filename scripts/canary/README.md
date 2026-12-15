@@ -46,9 +46,24 @@ $copy = Join-Path $Vault 'old-restore-check'
 python -I .\scripts\canary\compare.py (Join-Path $before 'data\engine.sqlite3') (Join-Path $copy 'engine.sqlite3')
 ```
 
-`Backup` 包含整个 ATM 数据树及旧程序目录，并比对文件哈希。保留 SQLite 的 WAL、SHM 及其余伴随文件，不手动删除。受影响的 Hook 配置和外部本地 Agent/Orca 文件需要各自的维护窗口、快照和恢复方案。此流程仅启用临时源，所以真实宿主文件应保持原样。逐键比较按旧表的所有列检查标题、锁、任务、回执和接收队列，同时检查旧库存在的对账与恢复队列。工具只输出差异计数。迁移前后比较结果应全零。若旧数据库版本比脚本支持范围更早或缺必要表，先审定旧版字段映射。
+`Backup` 包含整个 ATM 数据树及旧程序目录，记录文件哈希以及各文件和目录的 ACL、所有权与继承状态。保留 SQLite 的 WAL、SHM 及其余伴随文件。实际旧版 schema 24 的八张表全部纳入比较，包含 `settings` 与 `ingress_cutover`，按旧主键比较全部原列，凭据只按密文字节核对。存在的新版对账与恢复队列也作比较。工具只输出差异计数。迁移前后比较结果应全零。
+
+在停写前，用精确路径把四端注册文件和 ATM 登录启动单值保存到私有 vault。停写后、恢复前再捕获一次当前版本。两份快照分别保存原配置和维护期配置。工具恢复指定文件前会验证两份备份的哈希以及当前文件的哈希与 ACL。登录启动单值在核对两份清单后通过旧 ATM 自己的设置恢复。
+
+```powershell
+$beforeHooks = & $tool -Action CaptureRegistration -Vault $Vault -RegistrationFiles $HookFiles -CaptureStartup
+# 停写、排空、备份后，在恢复前捕获维护期的精确注册文件。
+$afterHooks = & $tool -Action CaptureRegistration -Vault $Vault -RegistrationFiles $HookFiles -CaptureStartup
+& $tool -Action RestoreRegistration @live -Vault $Vault -Snapshot $beforeHooks -SnapshotAfter $afterHooks -RegistrationFiles $HookFiles -ConfirmedStopped
+```
 
 复验旧版时，只在第二份可丢弃还原副本上启动经哈希核对的旧程序。旧版会自动恢复队列，运行前需要操作系统隔离带外访问。可用单独本地 Windows 测试账户加文件 ACL 和出站隔离，或另一已验证的隔离环境。先证明该副本使用独立的 `ATM_DATA_DIR`、Agent 根、Orca 路径和 IPC，无法读取原目录或访问真实实例、外部网和用户凭据。仅设置环境变量无法限制旧队列中保留的绝对路径。隔离证明不足时，执行 SQLite 完整性、外键、逐键和程序文件哈希检查，旧程序启动留待隔离具备后进行。
+
+也可直接用 0.9.2 基础提交的旧版设置和记录读取逻辑审计还原副本。工具先将副本导入私有临时目录，再以 `mode=ro` 和 `query_only` 打开。它不会进入旧程序的迁移、worker、IPC 或凭据解密流程，只汇报读取成功和汇总计数。安装文件的 Go 构建元数据带有 `vcs.modified=true`，这个命令证明基础源码可读取副本，不替代原安装二进制的验证。
+
+```powershell
+pwsh -NoProfile -File scripts/canary/legacy-audit.ps1 -Vault $Vault -Copy $copy -DependencyProxy $DependencyProxy
+```
 
 ## 一次迁移和只登记
 
@@ -74,7 +89,7 @@ foreach ($name in 'HOME','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP',
     $envMap[$name] = Join-Path $Root $name
     $null = New-Item -ItemType Directory -Path $envMap[$name] -Force
 }
-function New-CanaryLease([string]$Mode, [int]$Schema = 0, [hashtable]$Target) {
+function New-CanaryLease([string]$Mode, [int]$Schema = 0, [hashtable]$Target, [hashtable]$Options = @{}) {
     $config = @{
         Root = $Root; DataDir = $envMap.ATM_DATA_DIR; Mode = $Mode
         Lease = [guid]::NewGuid().ToString('N')
@@ -82,6 +97,7 @@ function New-CanaryLease([string]$Mode, [int]$Schema = 0, [hashtable]$Target) {
         PreviousSchema = $Schema
     }
     if ($Target) { $config.Target = $Target }
+    foreach ($key in $Options.Keys) { $config[$key] = $Options[$key] }
     $config | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $envMap.ATM_CANARY_CONFIG -Encoding utf8NoBOM
     Set-PrivateAcl $envMap.ATM_CANARY_CONFIG
 }
@@ -110,6 +126,41 @@ $envMap.ATM_CANARY_PIPE = ($observer.StandardOutput.ReadLine() | ConvertFrom-Jso
 ```
 
 迁移在独占锁下执行，不恢复旧任务。配置失效、过期、缺失或重用迁移租约时应退出。观察器只登记和报健康，此阶段核对扫描状态、旧锁和旧队列不变。用同一环境启动灰度 bridge，标准输入发送 `{"v":2,"method":"records.sources.health","params":{}}`。还可查 `records.sessions.list` 和 `records.sessions.detail`，发起 `records.reconcile` 进行对账。RPC 返回的 nonce 只给同一次测试的子进程，撤销后丢弃。
+
+## 真实来源登记与自动命名
+
+`observe-real` 接受逐项批准的 `ReadRoots`。只为已核对的 Agent 和 Orca 来源覆盖相应环境变量，普通 HOME、APPDATA、TEMP、ATM 数据和 bridge 保持在私有隔离根。Orca 的实际文件只读复制为带 WAL 的一致副本，SQLite 只打开副本。来源账号和隔离槽仍以正式 profile 的实际身份校验。不能从登记库证实归属的 folder 会话标记身份待核验。每次补拍后用新的观察租约与新的 `OrcaSnapshot` 路径。
+
+```powershell
+$envMap.ORCA_USER_DATA_PATH = $OrcaProfile
+$snapshot = & .\scripts\canary\source-snapshot.ps1 -OrcaProfile $OrcaProfile -CanaryRoot $Root
+$read = @{ ReadRoots = ($ApprovedReadRoots + @($OrcaProfile)); OrcaSnapshot = $snapshot }
+New-CanaryLease observe-real -Options $read
+$observer = Start-Canary '--canary'
+$envMap.ATM_CANARY_PIPE = ($observer.StandardOutput.ReadLine() | ConvertFrom-Json).pipeNonce
+```
+
+`allow-live` 通过正式 inbox、模型 worker 和 native claim/ack 工作。旧队列冻结，且新授权限一条已核验的临时 Pi 轮次。当前支持副本中已经配置的 API 模型，必须显式匹配原 API 地址，提供商回退和额外模型能力探测关闭。仅在后续获准的实际验收窗口为临时 Pi 进程配置灰度 bridge 和下面的环境，且确保仅该进程持有此临时会话文件。配置文件禁填候选标题或 Orca 文件替身。
+
+```powershell
+# $target 取下一节的结构，只保留已核验的临时 Pi 目标，Title 用空字符串。
+$target.Title = ''
+$envMap.PI_CODING_AGENT_DIR = $TemporaryPiRoot
+$liveOptions = $read.Clone()
+$liveOptions.NativeWriteFile = $VerifiedTemporaryPiSessionFile
+$liveOptions.Model = @{ Provider = 'api'; APIBaseURL = $ApprovedConfiguredApiBaseUrl }
+# 在新的租约生成前，先撤销观察进程并等待退出。
+New-CanaryLease allow-live -Target $target -Options $liveOptions
+$worker = Start-Canary '--canary'
+$envMap.ATM_CANARY_PIPE = ($worker.StandardOutput.ReadLine() | ConvertFrom-Json).pipeNonce
+$envMap.ATM_CANARY_AUTOMATION = '1'  # 只传给该临时 Pi 进程
+# 继续实际验收前核对临时 Pi 注册、完成轮次和同一模型候选的读回。
+$revoke = Start-Canary '--canary-revoke'
+$revoke.WaitForExit()
+if ($revoke.ExitCode -ne 0) { throw 'Emergency revocation failed' }
+```
+
+正式 Orca 真实写入当前在配置阶段拒绝。安装包静态代码显示 serve 检查 profile 一致性，daemon 使用 socket、token 和 nonce，也存在将聊天名称变化排入原生 provider 的路径。后续仍需验证实际 transport 归属，并确认测试目标没有竞争写入及重复 provider 写。现有隔离回放会走正式事件和模型生成，再分别确认原生及 Orca 回执。真实 Orca 写入门禁只有在可证实的宿主传输下才可接通。
 
 ## 单目标试写、复核与撤销
 
@@ -147,4 +198,4 @@ $holding = Join-Path $Vault ('hold-' + [guid]::NewGuid().ToString('N'))
 & $tool -Action Rollback @live -Vault $Vault -Snapshot $before -SnapshotAfter $after -Destination $holding -ConfirmedStopped
 ```
 
-工具先比对当前树和后快照，校验旧还原数据，再留存新树并切换到旧数据。还原旧版前复核 schema、旧锁和完整性，按事先记录逐项恢复开机启动、Hook 与旧二进制路径。新记录与未确认结果保留于后快照和 holding，逐键核对后再决定如何迁回。旧版不认识新 schema，禁止覆盖回写或将旧队列无条件重放。
+回滚前分别用 Backup 保存原数据根及实际灰度 `Root/data`，各自使用与本目录写者对应的精确 pipe 和进程位置。工具先比对当前树和后快照，校验旧还原数据，再留存新树并切换到旧数据。原位恢复需要原 ACL 时加 `-RestoreAcls`，先在隔离副本演练并确认所需授权。还原旧版前复核 schema、旧锁和完整性，按事先记录逐项恢复开机启动、Hook 与旧二进制路径。新记录与未确认结果保留于后快照和 holding，逐键核对后再决定如何迁回。旧版不认识新 schema，禁止覆盖回写或将旧队列无条件重放。

@@ -9,6 +9,7 @@ const exec = promisify(execFile);
 const terminalStatuses = new Set(["kept", "failed", "interrupted", "stale", "applied", "disabled", "locked", "needs_review", "upgrade_required"]);
 const canaryPermits = new WeakMap();
 export const canaryMode = () => Boolean(process.env.ATM_CANARY_CONFIG || process.env.ATM_CANARY_PIPE);
+export const canaryFixtureMode = () => canaryMode() && process.env.ATM_CANARY_AUTOMATION !== "1";
 const nativeWriteProtocol = () => canaryMode() ? 2 : 1;
 const confirmationTexts = new Set(["好", "好的", "可以", "收到", "谢谢", "继续", "ok", "okay", "thanks", "thank you", "continue", "嗯嗯"]);
 export const safeID = value => typeof value === "string" && /^[A-Za-z0-9_-]{1,120}$/.test(value);

@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryMode, fingerprint, isTextConfirmation, nativeOrigin, observeSession, readRuntime, recentTurns, safeID, hostSessionHint, sourceScope, submitEvent, submitNative, textOf, waitCandidate } from "./client.mjs";
+import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryFixtureMode, canaryMode, fingerprint, isTextConfirmation, nativeOrigin, observeSession, readRuntime, recentTurns, safeID, hostSessionHint, sourceScope, submitEvent, submitNative, textOf, waitCandidate } from "./client.mjs";
 
 const userMessage = entry => entry.type === "message" && entry.message.role === "user";
 
@@ -41,7 +41,7 @@ async function applySettled({ pi, rpc, ctx, signal, setName, resume, startLeaf, 
   const leaf = ctx.sessionManager.getLeafId();
   const fresh = () => !signal.aborted && ctx.isIdle() && ctx.sessionManager.getSessionId() === state.sessionId &&
     ctx.sessionManager.getLeafId() === leaf && (pi.getSessionName() ?? "") === state.currentTitle;
-  const canary = canaryMode();
+  const canary = canaryFixtureMode();
   if (!canary && !resume && !(await submitEvent(rpc, state, { signal, fresh }))?.accepted) return;
   const { candidate, status } = await waitCandidate(rpc, state, { ...polling, fresh, signal, resume: resume || canary,
     refresh: canary ? undefined : () => submitEvent(rpc, state, { signal, fresh }) });

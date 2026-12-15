@@ -71,8 +71,9 @@ type NativeRegistryItem struct {
 }
 
 type NativeRegistryScanner struct {
-	Root NativeRegistryRoot
-	seen map[string]registryFileCache
+	Root      NativeRegistryRoot
+	AllowFile func(string) bool
+	seen      map[string]registryFileCache
 }
 
 type registryFileCache struct {
@@ -195,6 +196,9 @@ func registryFilenameID(agent, rel string) string {
 func (scanner *NativeRegistryScanner) readRegistryItem(root *os.Root, rel, path, id string, startedAt int64) NativeRegistryItem {
 	r := scanner.Root
 	p := NativeRegistryItem{SessionID: id, State: "identity_unverified", Reason: "path_unverified", Historical: true}
+	if scanner.AllowFile != nil && !scanner.AllowFile(path) {
+		return p
+	}
 	before, err := os.Lstat(path)
 	if err != nil || !before.Mode().IsRegular() || !platform.UnredirectedPath(path, before) {
 		return p

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/yyxxd/agent-title-manager/internal/engine"
 	"github.com/yyxxd/agent-title-manager/internal/ipc"
@@ -25,6 +26,10 @@ type Config struct {
 	Expires                    time.Time
 	PreviousSchema             int
 	Target                     engine.CanaryTarget
+	Model                      engine.CanaryModel
+	ReadRoots                  []string
+	OrcaSnapshot               string
+	NativeWriteFile            string
 	NativeTitleFile            string
 	OrcaTitleFile              string
 
@@ -71,9 +76,21 @@ func Load(path string) (Config, error) {
 		!c.Live() || c.Expires.After(time.Now().Add(15*time.Minute)) || !privateRoot(c.Root) || !privateRoot(path) {
 		return c, errConfig
 	}
+	if c.RealSources() {
+		if err := c.validateReadSources(); err != nil {
+			return c, err
+		}
+	} else if len(c.ReadRoots) != 0 || c.OrcaSnapshot != "" || c.Model != (engine.CanaryModel{}) || c.NativeWriteFile != "" {
+		return c, errConfig
+	}
 	switch c.Mode {
-	case "migrate", "observe":
-		if c.Target != (engine.CanaryTarget{}) || c.NativeTitleFile != "" || c.OrcaTitleFile != "" {
+	case "migrate", "observe", "observe-real":
+		if c.Target != (engine.CanaryTarget{}) || c.Model != (engine.CanaryModel{}) || c.NativeTitleFile != "" || c.OrcaTitleFile != "" || c.NativeWriteFile != "" {
+			return c, errConfig
+		}
+	case "allow-live":
+		if !engine.ValidCanaryAutomationTarget(c.Target, c.Model) || c.Target.CreatedAfter > time.Now().UnixMilli() ||
+			c.NativeTitleFile != "" || c.OrcaTitleFile != "" || !c.validPiWriteFile() {
 			return c, errConfig
 		}
 	case "allow-test":
@@ -115,13 +132,18 @@ func (c Config) Proof() engine.CanaryWriteProof {
 }
 
 func (c Config) Allows(path string) bool {
-	if !localPath(c.Root) || !localPath(path) {
+	return within(c.Root, path) && safeLocalObject(path)
+}
+
+func within(root, path string) bool {
+	if !localPath(root) || !localPath(path) {
 		return false
 	}
-	rel, err := filepath.Rel(c.Root, path)
-	if err != nil || !filepath.IsLocal(rel) || rel == "." {
-		return false
-	}
+	rel, err := filepath.Rel(root, path)
+	return err == nil && filepath.IsLocal(rel) && rel != "."
+}
+
+func safeLocalObject(path string) bool {
 	info, err := os.Lstat(path)
 	if err != nil || !platform.UnredirectedPath(path, info) {
 		return false
@@ -158,21 +180,25 @@ func privateRoot(path string) bool {
 	if err != nil || userErr != nil || !owner.Equals(user.User.Sid) {
 		return false
 	}
-	sddl := sd.String()
-	_, acl, found := strings.Cut(sddl, "D:P")
-	if !found {
+	control, _, err := sd.Control()
+	if err != nil || control&windows.SE_DACL_PROTECTED == 0 {
 		return false
 	}
-	acl = strings.TrimPrefix(strings.TrimPrefix(acl, "AR"), "AI")
-	for strings.HasPrefix(acl, "(") {
-		ace, rest, ok := strings.Cut(acl[1:], ")")
-		f := strings.Split(ace, ";")
-		if !ok || len(f) != 6 || f[0] != "A" || f[5] != "SY" && f[5] != owner.String() {
+	acl, _, err := sd.DACL()
+	if err != nil || acl == nil || acl.AceCount == 0 {
+		return false
+	}
+	for index := uint32(0); index < uint32(acl.AceCount); index++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if windows.GetAce(acl, index, &ace) != nil || ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
 			return false
 		}
-		acl = rest
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		if !sid.Equals(owner) && !sid.IsWellKnown(windows.WinLocalSystemSid) {
+			return false
+		}
 	}
-	return acl == ""
+	return true
 }
 
 // Consume burns the authorization before any database write or pipe creation.
@@ -187,6 +213,18 @@ func (c Config) Consume() error {
 	}
 	_, err = f.WriteString(c.Mode)
 	return errors.Join(err, f.Sync(), f.Close())
+}
+
+// Revoke removes the proof file from the path checked by every participant.
+func (c Config) Revoke() error {
+	if !c.Live() {
+		return errConfig
+	}
+	destination := filepath.Join(c.Root, "revoked-"+c.Lease+".json")
+	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+		return errConfig
+	}
+	return os.Rename(c.path, destination)
 }
 
 func (c Config) Scope(nonce string) (string, error) {

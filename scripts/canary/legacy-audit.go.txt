@@ -1,0 +1,73 @@
+package engine
+
+import (
+	"database/sql"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestCanaryLegacyAuditSeed(t *testing.T) {
+	path := os.Getenv("ATM_LEGACY_AUDIT_DB")
+	if os.Getenv("ATM_LEGACY_AUDIT_FIXTURE") != "1" || !filepath.IsAbs(path) {
+		t.Fatal("fixture seeding requires an explicit private scratch path")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("fixture must be new")
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := initialize(db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO sessions(agent,session_id,revision,title,manual,protection_reason)
+		VALUES('pi','fixture','rev','temporary audit title',1,'manual_locked')`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCanaryLegacyAudit(t *testing.T) {
+	path := os.Getenv("ATM_LEGACY_AUDIT_DB")
+	if !filepath.IsAbs(path) {
+		t.Fatal("supply an absolute verified backup copy")
+	}
+	loc := filepath.ToSlash(path)
+	if filepath.VolumeName(path) != "" {
+		loc = "/" + loc
+	}
+	uri := (&url.URL{Scheme: "file", Path: loc, RawQuery: "mode=ro&_pragma=query_only(1)"}).String()
+	db, err := sql.Open("sqlite", uri)
+	if err != nil {
+		t.Fatal("could not open the read-only copy")
+	}
+	defer db.Close()
+	var version, sessions, locked int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 24 {
+		t.Fatal("the audit requires a schema 24 copy")
+	}
+	ctx := t.Context()
+	core := &Engine{db: db, readDB: db}
+	_, secret, err := loadSettings(ctx, db)
+	clear(secret)
+	if err != nil {
+		t.Fatal("old settings reader rejected the copy")
+	}
+	for _, filter := range []string{"all", "locked"} {
+		if _, err := core.records(ctx, listRequest{Limit: 1, Filter: filter}, false); err != nil {
+			t.Fatal("old record reader rejected the copy")
+		}
+	}
+	if db.QueryRow("SELECT count(*),coalesce(sum(manual<>0 OR protection_reason='manual_locked'),0) FROM sessions").
+		Scan(&sessions, &locked) != nil {
+		t.Fatal("could not count historical sessions and locks")
+	}
+	if _, err := db.Exec("UPDATE settings SET id=id WHERE 0"); err == nil {
+		t.Fatal("the audit handle unexpectedly accepted a write")
+	}
+	fmt.Printf("legacy source audit: schema=%d sessions=%d locked=%d settings=readable\n", version, sessions, locked)
+}

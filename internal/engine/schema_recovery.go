@@ -4,9 +4,9 @@ import "database/sql"
 
 func recoverStartupWork(tx *sql.Tx) error {
 	for _, recovery := range []string{
-		`UPDATE events SET status=CASE WHEN status IN ('candidate','claimed') THEN 'stale' ELSE status END,
+		`UPDATE events SET status=CASE WHEN status IN ('queued','running','candidate','claimed') THEN 'stale' ELSE status END,
 			sync_status=CASE WHEN sync_status IN ('pending','writing') THEN 'readback_required' ELSE sync_status END
-			WHERE id GLOB 'canary-*' AND (status IN ('candidate','claimed') OR sync_status IN ('pending','writing'))`,
+			WHERE id GLOB 'canary-*' AND (status IN ('queued','running','candidate','claimed') OR sync_status IN ('pending','writing'))`,
 		"UPDATE session_reconciles SET status='queued' WHERE status='running'",
 		"UPDATE attempts SET status='interrupted' WHERE status='running'",
 		"UPDATE events SET status='interrupted',payload=NULL WHERE review_only=1 AND status='queued'",

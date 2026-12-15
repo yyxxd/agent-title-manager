@@ -1,0 +1,114 @@
+package engine
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+)
+
+// CanaryModel explicitly selects the approved settings already in the copy.
+type CanaryModel struct {
+	Provider, APIBaseURL string
+}
+
+func ValidCanaryAutomationTarget(t CanaryTarget, model CanaryModel) bool {
+	if t.Title != "" || model.Provider != "api" || model.APIBaseURL == "" {
+		return false
+	}
+	validation := t
+	validation.Title = "canary validation"
+	if t.BeforeTitle == validation.Title || t.OrcaBeforeTitle == validation.Title {
+		validation.Title += " only"
+	}
+	return ValidCanaryTarget(validation)
+}
+
+// StartCanaryModel installs the model fence before ingress begins.
+func (e *Engine) StartCanaryModel(model CanaryModel) error {
+	c := e.canary
+	if c == nil || c.model != nil || !c.live() || !ValidCanaryAutomationTarget(c.target, model) ||
+		c.target.OrcaID != "" && e.syncer == nil {
+		return ErrCanaryWriteBlocked
+	}
+	settings, secret, err := loadSettings(e.ctx, e.db)
+	clear(secret)
+	if err != nil {
+		return err
+	}
+	if settings.Provider != model.Provider || settings.APIBaseURL != model.APIBaseURL || !apiReady(settings) {
+		return ErrCanaryWriteBlocked
+	}
+	e.activeModels = make(map[modelSession]*activeModel)
+	e.modelWake = make(chan struct{}, 1)
+	e.generate = e.runProvider
+	c.model = &model
+	e.wg.Add(1)
+	go e.worker(e.modelWake, e.processModel)
+	return nil
+}
+
+// RevokeCanary blocks new work and cancels this run's in-flight provider work.
+func (e *Engine) RevokeCanary() {
+	if e.canary != nil {
+		e.canary.revoked.Store(true)
+		e.cancel()
+	}
+}
+
+func (c *canaryRun) inboxKey() string { return c.eventID + ":submit" }
+
+func (c *canaryRun) matchesSubmission(p submission) bool {
+	return c.model != nil && p.Observation != nil && p.ProtectionEpoch != nil && c.match(p.Agent, p.SessionID, p.Observation.Scope) &&
+		!p.NativeOnly && !p.ReviewOnly && p.Revision == c.target.Revision &&
+		p.CurrentTitle == c.target.BeforeTitle
+}
+
+func (c *canaryRun) checkEnqueue(ctx context.Context, tx *sql.Tx, agent, session string, body []byte) error {
+	var p submission
+	if json.Unmarshal(body, &p) != nil || !c.matchesSubmission(p) || agent != p.Agent || session != p.SessionID {
+		return ErrCanaryWriteBlocked
+	}
+	if ok, err := c.binding(ctx, tx); !ok || err != nil {
+		return errors.Join(ErrCanaryWriteBlocked, err)
+	}
+	var untouched bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM event_inbox WHERE idempotency_key=?1)
+		OR NOT EXISTS(SELECT 1 FROM sessions WHERE agent=?2 AND session_id=?3
+		  UNION ALL SELECT 1 FROM events WHERE agent=?2 AND session_id=?3
+		  UNION ALL SELECT 1 FROM event_inbox WHERE agent=?2 AND session_id=?3
+		  UNION ALL SELECT 1 FROM title_operations WHERE agent=?2 AND session_id=?3
+		  UNION ALL SELECT 1 FROM ingress_observations WHERE agent=?2 AND session_id=?3)`,
+		c.inboxKey(), agent, session).Scan(&untouched)
+	if !untouched || err != nil {
+		return errors.Join(ErrCanaryWriteBlocked, err)
+	}
+	return nil
+}
+
+func (c *canaryRun) checkSubmit(ctx context.Context, tx *sql.Tx, key string, p submission) error {
+	if !c.matchesSubmission(p) || key != c.inboxKey() || p.OrcaID != c.target.OrcaID ||
+		p.OrcaID != "" && (p.OrcaTitle == nil || *p.OrcaTitle != c.target.OrcaBeforeTitle || p.OrcaOrigin != "auto") {
+		return ErrCanaryWriteBlocked
+	}
+	ok, err := c.binding(ctx, tx)
+	if !ok || err != nil {
+		return errors.Join(ErrCanaryWriteBlocked, err)
+	}
+	return nil
+}
+
+func (c *canaryRun) checkModelClaim(ctx context.Context, db *sql.DB, p scopedClaimRequest) (bool, error) {
+	if p.ID != "" && p.ID != c.eventID {
+		return false, nil
+	}
+	ok, err := c.binding(ctx, db)
+	if !ok || err != nil {
+		return false, err
+	}
+	var current bool
+	err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events
+		WHERE id=? AND status IN ('candidate','claimed','applied') AND archived_revision=''
+		AND (?=base OR ?=title))`, c.eventID, p.CurrentTitle, p.CurrentTitle).Scan(&current)
+	return current && c.live(), err
+}

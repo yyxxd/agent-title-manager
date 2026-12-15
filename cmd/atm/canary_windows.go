@@ -25,12 +25,15 @@ func runCanary() error {
 		fmt.Println("atm-canary " + desktop.BuildVersion())
 		return nil
 	}
-	if len(os.Args) != 2 || os.Args[1] != "--canary" && os.Args[1] != "--canary-health" {
+	if len(os.Args) != 2 || os.Args[1] != "--canary" && os.Args[1] != "--canary-health" && os.Args[1] != "--canary-revoke" {
 		return engine.ErrCanaryWriteBlocked
 	}
 	cfg, err := canary.Load(os.Getenv("ATM_CANARY_CONFIG"))
 	if err != nil {
 		return err
+	}
+	if os.Args[1] == "--canary-revoke" {
+		return cfg.Revoke()
 	}
 	nonce := canary.NewNonce()
 	scope, err := cfg.Scope(nonce)
@@ -62,10 +65,15 @@ func runCanary() error {
 }
 
 func checkCanarySourceRoots(cfg canary.Config) error {
-	for _, name := range strings.Fields("HOME USERPROFILE APPDATA LOCALAPPDATA TEMP TMP ORCA_USER_DATA_PATH ORCA_E2E_HOME_DIR " +
-		"CODEX_HOME CLAUDE_CONFIG_DIR PI_CODING_AGENT_DIR ANTIGRAVITY_CONFIG_DIR ANTIGRAVITY_DATA_DIR ANTIGRAVITY_APP_DATA_DIR GEMINI_HOME") {
+	for _, name := range strings.Fields("HOME USERPROFILE APPDATA LOCALAPPDATA TEMP TMP ORCA_E2E_HOME_DIR") {
 		if !cfg.Allows(os.Getenv(name)) {
 			return fmt.Errorf("canary root rejected: %s", name)
+		}
+	}
+	for _, name := range strings.Fields("ORCA_USER_DATA_PATH CODEX_HOME CLAUDE_CONFIG_DIR PI_CODING_AGENT_DIR " +
+		"ANTIGRAVITY_CONFIG_DIR ANTIGRAVITY_DATA_DIR ANTIGRAVITY_APP_DATA_DIR GEMINI_HOME") {
+		if !cfg.AllowsRead(os.Getenv(name)) {
+			return fmt.Errorf("canary source rejected: %s", name)
 		}
 	}
 	for _, key := range []string{"ORCA_AGENT_SESSION_ID", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
@@ -80,7 +88,14 @@ func checkCanarySourceRoots(cfg canary.Config) error {
 func serveCanary(cfg canary.Config, scope, nonce string) error {
 	var active func() bool
 	var write func(context.Context, string, string, string) error
-	if cfg.Mode == "allow-test" {
+	if cfg.Mode == "allow-live" {
+		// No direct/default CLI is allowed to reach a real Orca profile.
+		// Enable a dual target only once its checked transport can be wired.
+		if cfg.Target.OrcaID != "" || cfg.Target.Agent != "pi" {
+			return fmt.Errorf("%w: no verified writable host transport", engine.ErrCanaryWriteBlocked)
+		}
+	}
+	if cfg.Mode == "allow-test" || cfg.Mode == "allow-live" {
 		if err := cfg.Consume(); err != nil {
 			return err
 		}
@@ -105,9 +120,26 @@ func serveCanary(cfg canary.Config, scope, nonce string) error {
 	defer stop()
 	ctx, cancel := context.WithDeadline(signalCtx, cfg.Expires)
 	defer cancel()
+	handler := core.Handle
+	if cfg.Mode == "allow-live" {
+		if err := core.StartCanaryModel(cfg.Model); err != nil {
+			return err
+		}
+		var stopIngress func()
+		handler, stopIngress = desktop.StartCanaryIngress(ctx, desktop.Backend{
+			Engine: core.Handle,
+			Enabled: func(_ context.Context, agent string) (bool, error) {
+				return agent == cfg.Target.Agent && cfg.Live(), nil
+			},
+			InboxEnqueue: core.EnqueueInbox, InboxClaimDue: core.ClaimDueInbox,
+			InboxUpdate: core.UpdateInbox, InboxRetry: core.MarkInboxRetry,
+		})
+		defer stopIngress()
+	}
 	var workers sync.WaitGroup
 	workers.Go(func() {
 		<-ctx.Done()
+		core.RevokeCanary()
 		_ = listener.Close()
 	})
 	workers.Go(func() {
@@ -129,7 +161,7 @@ func serveCanary(cfg canary.Config, scope, nonce string) error {
 	core.PumpCanarySync()
 	err = json.NewEncoder(os.Stdout).Encode(map[string]string{"mode": cfg.Mode, "pipeNonce": nonce})
 	if err == nil {
-		err = ipc.ServeCanary(ctx, listener, core.Handle)
+		err = ipc.ServeCanary(ctx, listener, handler)
 	}
 	cancel()
 	workers.Wait()
@@ -148,10 +180,10 @@ func canarySources(cfg canary.Config, core *engine.Engine) []desktop.RegistrySou
 			continue
 		}
 		seen[id] = true
-		scanner := pluginmgr.NativeRegistryScanner{Root: root}
+		scanner := pluginmgr.NativeRegistryScanner{Root: root, AllowFile: cfg.AllowsRead}
 		sources = append(sources, desktop.RegistrySource{Identity: id, Enabled: enabled,
 			ReadPage: func(ctx context.Context, page engine.SourceCoverage) ([]engine.SessionSighting, string, error) {
-				if !cfg.Allows(root.Home) || !cfg.Allows(root.Path) {
+				if !cfg.AllowsRead(root.Home) || !cfg.AllowsRead(root.Path) {
 					return nil, "", os.ErrPermission
 				}
 				items, next, err := scanner.ReadPage(ctx, page.Checkpoint, page.StartedAt)
@@ -163,12 +195,18 @@ func canarySources(cfg canary.Config, core *engine.Engine) []desktop.RegistrySou
 			}})
 	}
 	m := pluginmgr.New(cfg.DataDir, "")
-	orca := &orcasync.Integration{RegistryAccountAllowed: cfg.Allows, ValidatePiAt: m.ValidatePiAt}
+	orca := &orcasync.Integration{RegistryAccountAllowed: cfg.AllowsRead, ValidatePiAt: m.ValidatePiAt}
+	if cfg.RealSources() {
+		orca.RegistrySnapshot = cfg.OrcaReadSnapshot
+	}
 	for _, agent := range []string{"codex", "claude", "pi", "antigravity"} {
 		for _, entry := range []string{"orca", "bot"} {
 			id := orcasync.RegistrySource(agent, entry)
 			sources = append(sources, desktop.RegistrySource{Identity: id, Enabled: enabled,
 				ReadPage: func(ctx context.Context, page engine.SourceCoverage) ([]engine.SessionSighting, string, error) {
+					if cfg.RealSources() {
+						return orca.ReadRegistryPage(ctx, core, id, page)
+					}
 					path := filepath.Join(os.Getenv("ORCA_USER_DATA_PATH"), "agent-session-domain.db")
 					if !cfg.Allows(path) {
 						return nil, "", errors.New("canary Orca fixture unavailable")

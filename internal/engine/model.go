@@ -85,14 +85,23 @@ func (e *Engine) nextModel() (*modelJob, error) {
 	return transact(ctx, e.db, func(tx *sql.Tx) (*modelJob, error) {
 		var job modelJob
 		now := e.now()
-		if err := expireInitialClaims(ctx, tx, now.Add(-initialClaimWindow).UnixMilli(), now.UnixMilli()); err != nil {
+		canaryID := ""
+		if c := e.canary; c != nil {
+			if c.model == nil || !c.live() {
+				return nil, nil
+			}
+			if ok, err := c.binding(ctx, tx); !ok || err != nil {
+				return nil, err
+			}
+			canaryID = c.eventID
+		} else if err := expireInitialClaims(ctx, tx, now.Add(-initialClaimWindow).UnixMilli(), now.UnixMilli()); err != nil {
 			return nil, err
 		}
 		err := tx.QueryRowContext(ctx, `SELECT q.id,q.agent,q.session_id,q.base,q.payload FROM events q
-			WHERE q.status='queued' AND q.review_only=0 AND NOT EXISTS(SELECT 1 FROM events first
+			WHERE q.status='queued' AND q.review_only=0 AND (?='' OR q.id=?) AND NOT EXISTS(SELECT 1 FROM events first
 				WHERE first.agent=q.agent AND first.session_id=q.session_id AND first.native_only=0
 				  AND (first.id IN (?,?) OR first.base='' AND first.status IN ('candidate','claimed')))
-			ORDER BY coalesce(q.queue_position,q.rowid),q.rowid LIMIT 1`, active[:]...).
+			ORDER BY coalesce(q.queue_position,q.rowid),q.rowid LIMIT 1`, canaryID, canaryID, active[0], active[1]).
 			Scan(&job.id, &job.agent, &job.sessionID, &job.base, &job.payload)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -103,6 +112,14 @@ func (e *Engine) nextModel() (*modelJob, error) {
 		job.settings, job.secret, err = loadSettings(ctx, tx)
 		if err != nil {
 			return nil, err
+		}
+		if c := e.canary; c != nil {
+			if job.settings.Provider != c.model.Provider || job.settings.APIBaseURL != c.model.APIBaseURL {
+				clear(job.secret)
+				return nil, ErrCanaryWriteBlocked
+			}
+			job.settings.APIEffort = ""
+			job.settings.FallbackEnabled = false
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE events SET status='running',payload=NULL,updated=? WHERE id=?`, e.now().UnixMilli(), job.id)
 		return &job, err
@@ -284,6 +301,14 @@ func (e *Engine) invoke(parent context.Context, req attemptRequest) (modelResult
 }
 
 func (e *Engine) attemptEnabled(ctx context.Context, req attemptRequest) bool {
+	if c := e.canary; c != nil {
+		if c.model == nil || !c.live() || req.eventID == nil || *req.eventID != c.eventID ||
+			req.provider != c.model.Provider || req.settings.APIBaseURL != c.model.APIBaseURL {
+			return false
+		}
+		ok, err := c.binding(ctx, e.db)
+		return ok && err == nil
+	}
 	return req.eventID == nil || e.isEnabled == nil || e.isEnabled(ctx, req.agent)
 }
 

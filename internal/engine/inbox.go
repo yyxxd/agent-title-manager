@@ -68,7 +68,16 @@ func (e *Engine) EnqueueInbox(ctx context.Context, key, agent, session string, p
 	now := e.now().UnixMilli()
 	duplicate := false
 	entry, err := transact(ctx, e.db, func(tx *sql.Tx) (InboxEntry, error) {
+		if c := e.canary; c != nil {
+			if err := c.checkEnqueue(ctx, tx, agent, session, body); err != nil {
+				return InboxEntry{}, err
+			}
+			key = c.inboxKey()
+		}
 		if p, _ := registrySubmissionFromJSON(body); p.Token != "" {
+			if e.canary != nil {
+				return InboxEntry{}, ErrCanaryWriteBlocked
+			}
 			key, err = linkRegistrySubmission(ctx, tx, agent, session, p)
 			if err != nil {
 				return InboxEntry{}, err
@@ -153,7 +162,8 @@ func (e *Engine) MarkInboxRetry(ctx context.Context, key, errorCode, title, orig
 
 func (e *Engine) RecoverProcessingInbox(ctx context.Context) error {
 	_, err := e.db.ExecContext(ctx, `UPDATE event_inbox SET status='queued',updated_at=?
-		WHERE id>(SELECT last_inbox_id FROM ingress_cutover WHERE id=1) AND status IN ('processing','received')`, e.now().UnixMilli())
+		WHERE id>(SELECT last_inbox_id FROM ingress_cutover WHERE id=1) AND status IN ('processing','received')
+		AND idempotency_key NOT GLOB 'canary-*'`, e.now().UnixMilli())
 	return err
 }
 
@@ -173,14 +183,26 @@ func (e *Engine) ClaimDueInbox(ctx context.Context, limit int) ([]InboxEntry, er
 	}
 	now := e.now().UnixMilli()
 	return transact(ctx, e.db, func(tx *sql.Tx) ([]InboxEntry, error) {
-		_, err := tx.ExecContext(ctx, `UPDATE event_inbox SET status='terminal_failed',
+		key := ""
+		if c := e.canary; c != nil {
+			if c.model == nil || !c.live() {
+				return nil, nil
+			}
+			if ok, err := c.binding(ctx, tx); !ok || err != nil {
+				return nil, err
+			}
+			key = c.inboxKey()
+		} else if _, err := tx.ExecContext(ctx, `UPDATE event_inbox SET status='terminal_failed',
 			error_code=CASE WHEN error_code='' THEN 'historical_snapshot_unverified' ELSE 'historical_snapshot_unverified:'||error_code END
 			WHERE id<=(SELECT last_inbox_id FROM ingress_cutover WHERE id=1)
-			AND status IN ('received','queued','processing','retryable_failed') AND (next_retry_at IS NULL OR next_retry_at<=?)`, now)
-		if err != nil {
+			AND idempotency_key NOT GLOB 'canary-*'
+			AND status IN ('received','queued','processing','retryable_failed') AND (next_retry_at IS NULL OR next_retry_at<=?)`, now); err != nil {
 			return nil, err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT id,idempotency_key,agent,session_id,payload_json,status,attempts,max_attempts,next_retry_at,error_code,observed_title,observed_origin,observed_version,created_at,updated_at FROM event_inbox WHERE status IN ('received','queued','retryable_failed') AND (next_retry_at IS NULL OR next_retry_at<=?) ORDER BY created_at,id LIMIT ?`, now, limit)
+		rows, err := tx.QueryContext(ctx, `SELECT id,idempotency_key,agent,session_id,payload_json,status,attempts,max_attempts,next_retry_at,error_code,observed_title,observed_origin,observed_version,created_at,updated_at FROM event_inbox
+			WHERE status IN ('received','queued','retryable_failed') AND (next_retry_at IS NULL OR next_retry_at<=?)
+			AND (idempotency_key=? OR (?='' AND idempotency_key NOT GLOB 'canary-*'))
+			ORDER BY created_at,id LIMIT ?`, now, key, key, limit)
 		if err != nil {
 			return nil, err
 		}
