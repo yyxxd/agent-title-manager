@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"time"
 )
 
 func (job syncJob) operationID() string { return "orca:" + job.id }
@@ -64,9 +65,13 @@ func (i *syncIntent) withEndpoint(ctx context.Context, target string, verify fun
 		err = tx.QueryRowContext(ctx, `SELECT host_target,before_origin,write_started,write_receipt,
 			claim_state='claimed' AND before_title_digest=? AND after_title=? AND source_revision=?
 			AND source_version=? AND source_scope=? AND protection_epoch=? AND expires_at>?
-			FROM title_operations WHERE op_id=?`, DigestTitle(i.job.expected), i.job.title, job.revision,
-			job.version, i.job.scope, i.job.protectionEpoch, i.engine.now().UnixMilli(), i.job.operationID()).
+			FROM title_operations WHERE op_id=? AND agent=? AND session_id=? AND surface='orca' AND ownership_state='atm_owned'`,
+			DigestTitle(i.job.expected), i.job.title, job.revision, job.version, i.job.scope, i.job.protectionEpoch,
+			i.engine.now().UnixMilli(), i.job.operationID(), i.job.agent, i.job.sessionID).
 			Scan(&e.target, &e.origin, &e.started, &e.receipt, &same)
+		if err == sql.ErrNoRows {
+			return ErrSyncStale
+		}
 		if err != nil {
 			return err
 		}
@@ -176,11 +181,37 @@ func RecordSyncReceipt(ctx context.Context, target string) error {
 	if i == nil {
 		return ErrSyncStale
 	}
-	return i.withEndpoint(ctx, target, func(tx *sql.Tx, e endpointEvidence) error {
+	receipt := *i
+	receipt.job.recordingReceipt = true
+	queued := false
+	// A trusted response can reach bookkeeping when the host deadline has
+	// elapsed. Keep the values but bound this local transaction separately.
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	err := receipt.withEndpoint(record, target, func(tx *sql.Tx, e endpointEvidence) error {
 		if e.target == "" || !e.started {
 			return ErrSyncStale
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE title_operations SET write_receipt=1 WHERE op_id=?", i.job.operationID())
+		if e.receipt {
+			return nil
+		}
+		now := i.engine.now().UnixMilli()
+		res, err := tx.ExecContext(record, `UPDATE events SET sync_status='pending',updated=?
+			WHERE id=? AND sync_status='readback_required'`, now, i.job.id)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		queued = n != 0
+		_, err = tx.ExecContext(record, `UPDATE title_operations SET write_receipt=1,
+			next_attempt_at=CASE WHEN ? THEN 0 ELSE next_attempt_at END WHERE op_id=?`, queued, i.job.operationID())
 		return err
 	})
+	if err == nil && queued {
+		signal(i.engine.syncWake)
+	}
+	return err
 }

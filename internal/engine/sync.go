@@ -50,12 +50,12 @@ const currentSyncSession = `EXISTS(SELECT 1 FROM sessions s WHERE s.agent=e.agen
 
 // A newer synchronization for the same title supersedes an older failure. Checks
 // with no synchronization state leave the earlier failure actionable.
-const recordRetryable = `(e.sync_status='failed' AND ` + currentSyncSession + ` AND EXISTS(
+const recordRetryable = `((e.sync_status='failed' AND ` + currentSyncSession + ` AND EXISTS(
 	SELECT 1 FROM title_operations o WHERE o.op_id='orca:'||e.id AND o.claim_state='failed' AND o.write_started=0)
 	AND NOT EXISTS(
 	SELECT 1 FROM events later WHERE later.agent=e.agent AND later.session_id=e.session_id
 	AND later.orca_id=e.orca_id AND later.title=e.title AND (later.created,later.rowid)>(e.created,e.rowid)
-	AND later.sync_status IN ('pending','writing','failed','synced','unchanged','protected','blocked')))`
+	AND later.sync_status IN ('pending','writing','failed','synced','unchanged','protected','blocked','readback_required','recheck_required'))) OR ` + recordReadbackRetryable + `)`
 
 // An applied record without a binding stays eligible until a newer sync or
 // applied event supersedes it; the session must still carry the same title.
@@ -90,7 +90,7 @@ type syncJob struct {
 	id, agent, sessionID, orcaID, expected, title, nativeHandle, revision string
 	origin, managed                                                       string
 	protectionEpoch                                                       int64
-	manual, unnamedBot, manualRetry                                       bool
+	manual, unnamedBot, manualRetry, recordingReceipt                     bool
 	version, scope                                                        string
 	attempts                                                              int
 	expires                                                               int64
@@ -100,11 +100,13 @@ func (job syncJob) check(ctx context.Context, q queryer) error {
 	var current bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e JOIN sessions s USING(agent,session_id)
 		LEFT JOIN ingress_observations source USING(agent,session_id)
-		WHERE e.id=? AND e.sync_status='writing' AND e.orca_id=? AND e.orca_base=? AND e.title=? AND e.native_handle=?
+		WHERE e.id=? AND (e.sync_status='writing' OR (? AND s.manual=0 AND e.sync_status IN ('pending','readback_required')))
+		AND e.orca_id=? AND e.orca_base=? AND e.title=? AND e.native_handle=?
 		AND s.orca_id=e.orca_id AND s.title=e.title AND s.manual=? AND s.revision=? AND s.protection_epoch=?
 		AND s.protection_reason<>'manual_locked' AND e.archived_revision=''
-		AND coalesce(source.version,'')=? AND coalesce(source.scope,'')=? AND `+currentRegistryDestination+`)`,
-		job.id, job.orcaID, job.expected, job.title, job.nativeHandle, job.manual, job.revision, job.protectionEpoch, job.version, job.scope).Scan(&current)
+		AND coalesce(source.version,'')=? AND coalesce(source.scope,'')=? AND `+currentRegistryDestination+`
+		AND `+noNewerSync+`)`,
+		job.id, job.recordingReceipt, job.orcaID, job.expected, job.title, job.nativeHandle, job.manual, job.revision, job.protectionEpoch, job.version, job.scope).Scan(&current)
 	if err == nil && current && job.unnamedBot {
 		current, err = validBotReceipt(ctx, q, job.id, job.version, job.scope, job.revision, job.protectionEpoch)
 	}
