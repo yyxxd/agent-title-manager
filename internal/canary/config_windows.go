@@ -30,6 +30,8 @@ type Config struct {
 	ReadRoots                  []string
 	OrcaSnapshot               string
 	NativeWriteFile            string
+	NativeAdapter              NativeAdapter
+	OrcaWriter                 OrcaWriter
 	NativeTitleFile            string
 	OrcaTitleFile              string
 
@@ -81,6 +83,9 @@ func Load(path string) (Config, error) {
 			return c, err
 		}
 	} else if len(c.ReadRoots) != 0 || c.OrcaSnapshot != "" || c.Model != (engine.CanaryModel{}) || c.NativeWriteFile != "" {
+		return c, errConfig
+	}
+	if c.Mode != "allow-live" && (c.NativeAdapter != (NativeAdapter{}) || c.OrcaWriter != (OrcaWriter{})) {
 		return c, errConfig
 	}
 	switch c.Mode {

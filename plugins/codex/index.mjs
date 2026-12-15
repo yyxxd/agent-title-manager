@@ -1,22 +1,23 @@
 import { spawn } from "node:child_process";
+import { closeSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryMode, nativeOrigin, observeSession, readInput, readRuntime, safeID, hostSessionHint, sourceScope, submitEvent, submitNative, waitCandidate } from "./client.mjs";
+import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryFixtureMode, canaryMode, nativeOrigin, observeSession, readInput, readRuntime, safeID, hostSessionHint, sourceScope, submitEvent, submitNative, waitCandidate } from "./client.mjs";
 import { findCodex, withAppServer } from "./app-server.mjs";
 import { latestTurn, readThread, stopContext } from "./history.mjs";
 
-async function current(call, snapshot) {
+async function current(call, snapshot, matches) {
   const thread = await readThread(call, snapshot.sessionId);
-  if (!thread || (thread.name ?? "") !== snapshot.currentTitle) return false;
+  if (!thread || matches && !matches(thread) || (thread.name ?? "") !== snapshot.currentTitle) return false;
   const turn = await latestTurn(call, thread);
   return turn?.id === snapshot.revision && turn.status === "completed";
 }
 
-async function prepare(mode, input, rpc, call, protectionEpoch) {
+async function prepare(mode, input, rpc, call, { protectionEpoch, matches } = {}) {
   const sessionId = input.session_id;
   const thread = await readThread(call, sessionId);
-  if (!thread) return;
+  if (!thread || matches && !matches(thread)) return;
   const snapshot = {
     agent: "codex", sessionId, revision: input.turn_id ?? "session-start",
     currentTitle: thread.name ?? "", titleOrigin: nativeOrigin(thread.name), project: thread.cwd, hostSessionHint: hostSessionHint(), protectionEpoch,
@@ -33,9 +34,9 @@ async function prepare(mode, input, rpc, call, protectionEpoch) {
   const context = await stopContext(call, thread, snapshot.revision);
   if (!context?.turns.length) return;
   const event = { ...snapshot, ...context };
-  if (canaryMode()) return event;
+  if (canaryFixtureMode()) return event;
   const result = await submitEvent(rpc, event, {
-    fresh: () => current(call, snapshot),
+    fresh: () => current(call, snapshot, matches),
   });
   if (result?.accepted) return event;
 }
@@ -43,7 +44,8 @@ async function prepare(mode, input, rpc, call, protectionEpoch) {
 export async function handleCodex(mode, input, rpc, withNative, polling) {
   if (!safeID(input.session_id) || !["start", "stop"].includes(mode)) return;
   if (mode === "stop" && (!safeID(input.turn_id) || input.stop_hook_active === true)) return;
-  const snapshot = await withNative(call => prepare(mode, input, rpc, call, polling?.protectionEpoch));
+  const matches = polling?.matches;
+  const snapshot = await withNative(call => prepare(mode, input, rpc, call, polling));
   if (!snapshot) return;
 
   let retries = 0;
@@ -59,17 +61,57 @@ export async function handleCodex(mode, input, rpc, withNative, polling) {
   const { candidate, status } = await waitCandidate(poll, snapshot, { ...polling, resume: mode === "start" });
   if (!candidate) return ["applied", "kept", "locked", "disabled", "failed", "needs_review"].includes(status);
   return withNative(async call => {
-    if (!(await current(call, snapshot))) {
+    if (!(await current(call, snapshot, matches))) {
       if (Number.isSafeInteger(snapshot.protectionEpoch)) {
         await rpc("title.defer", { agent: snapshot.agent, sessionId: snapshot.sessionId, id: candidate.id });
       }
       return;
     }
-    if (!await authorizeWrite(rpc, snapshot, candidate) || !await current(call, snapshot) || !authorizedWriteCurrent(candidate)) return;
-    await call("thread/name/set", { threadId: snapshot.sessionId, name: candidate.title });
+    if (!await authorizeWrite(rpc, snapshot, candidate) || !await current(call, snapshot, matches) || !authorizedWriteCurrent(candidate)) return;
+    try {
+      await call("thread/name/set", { threadId: snapshot.sessionId, name: candidate.title });
+    } catch (error) {
+      if (!canaryMode()) throw error;
+      // A lost response can follow a successful write. Only read back.
+    }
     const observed = await readThread(call, snapshot.sessionId);
-    if (observed?.name === candidate.title) return (await ack(rpc, snapshot, candidate, observed.name))?.accepted === true;
+    if (observed?.name === candidate.title && (!matches || matches(observed))) {
+      return (await ack(rpc, snapshot, candidate, observed.name))?.accepted === true;
+    }
   });
+}
+
+const fold = path => process.platform === "win32" ? path.toLowerCase() : path;
+const exact = (a, b) => typeof a === "string" && isAbsolute(a) &&
+  fold(realpathSync.native(a)) === fold(resolve(a)) && fold(resolve(a)) === fold(resolve(b));
+
+function privatePath(root, path) {
+  if (typeof root !== "string" || typeof path !== "string" || !isAbsolute(root) || !isAbsolute(path) ||
+      !exact(root, root) || !exact(path, path)) return false;
+  const rel = relative(root, path);
+  return rel !== "" && !isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep);
+}
+
+async function runLiveCodex(mode, payload, rpc, protectionEpoch) {
+  if (!["start", "stop"].includes(mode)) return;
+  const lease = JSON.parse(readFileSync(process.env.ATM_CANARY_CONFIG, "utf8"));
+  const { Root, NativeAdapter, NativeWriteFile, Target } = lease;
+  const home = process.env.CODEX_HOME;
+  if (lease.Mode !== "allow-live" || Date.parse(lease.Expires) <= Date.now() || Target?.Agent !== "codex" ||
+      Target.NativeID !== payload.session_id || !privatePath(Root, home) || !privatePath(Root, NativeAdapter?.Codex) ||
+      !privatePath(Root, Target.ProjectDir) || !exact(process.cwd(), Target.ProjectDir) ||
+      !privatePath(home, NativeWriteFile) || lstatSync(NativeAdapter.Codex).nlink !== 1 ||
+      lstatSync(NativeWriteFile).nlink !== 1 || sourceScope(home) !== Target.NativeScope) return;
+  const lock = join(home, ".atm-canary-codex-writer");
+  const fd = openSync(lock, "wx");
+  try {
+    const matches = thread => exact(thread.cwd, Target.ProjectDir) && exact(thread.path, NativeWriteFile);
+    await withAppServer(findCodex(NativeAdapter.Codex), call =>
+      handleCodex(mode, payload, rpc, action => action(call), { protectionEpoch, matches }));
+  } finally {
+    closeSync(fd);
+    unlinkSync(lock);
+  }
 }
 
 function launch(mode, payload, registration) {
@@ -107,9 +149,12 @@ async function main() {
       revision: safeID(payload.turn_id) ? payload.turn_id : "", state: "awaiting_content", reason: "content_pending" });
     const eligibility = await rpc("event.eligibility", { agent: "codex", sessionId: payload.session_id });
     if (eligibility?.locked || !Number.isSafeInteger(eligibility?.epoch)) return;
-    const binary = findCodex(config.codexPath);
-    const withNative = action => withAppServer(binary, action);
-    await handleCodex(mode, payload, rpc, withNative, { protectionEpoch: eligibility.epoch });
+    if (canaryMode() && !canaryFixtureMode()) {
+      await runLiveCodex(mode, payload, rpc, eligibility.epoch);
+    } else {
+      await handleCodex(mode, payload, rpc, action => withAppServer(findCodex(config.codexPath), action),
+        { protectionEpoch: eligibility.epoch });
+    }
   } catch {
     process.stderr.write("标题管理器未完成 Codex 标题处理。\n");
   } finally {

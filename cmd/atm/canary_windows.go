@@ -89,18 +89,12 @@ func serveCanary(cfg canary.Config, scope, nonce string) error {
 	var active func() bool
 	var write func(context.Context, string, string, string) error
 	var readNative func(context.Context) (string, error)
+	var orca *orcasync.CanaryEndpoint
 	if cfg.Mode == "allow-live" {
-		// No direct/default CLI is allowed to reach a real Orca profile.
-		// Enable a dual target only once its checked transport can be wired.
-		if cfg.Target.OrcaID != "" || cfg.Target.Agent != "pi" {
-			return fmt.Errorf("%w: no verified writable host transport", engine.ErrCanaryWriteBlocked)
-		}
-		readNative = func(ctx context.Context) (string, error) {
-			if !cfg.AllowsNativeSession() {
-				return "", engine.ErrCanaryWriteBlocked
-			}
-			return pluginmgr.ReadCanaryPiTitle(ctx, cfg.Target.NativeID, cfg.NativeWriteFile,
-				os.Getenv("PI_CODING_AGENT_DIR"), cfg.Target.ProjectDir, cfg.Target.CreatedAfter)
+		var err error
+		readNative, orca, err = canaryEndpoints(cfg)
+		if err != nil {
+			return err
 		}
 		if before, err := readNative(context.Background()); err != nil || before != cfg.Target.BeforeTitle {
 			return fmt.Errorf("%w: native session baseline unavailable", engine.ErrCanaryWriteBlocked)
@@ -134,18 +128,27 @@ func serveCanary(cfg canary.Config, scope, nonce string) error {
 	handler := core.Handle
 	if cfg.Mode == "allow-live" {
 		core.SetCanaryNativeReadback(readNative)
+		if orca != nil {
+			if err := core.SetCanaryOrcaWriter(orca.Writer()); err != nil {
+				return err
+			}
+		}
 		if err := core.StartCanaryModel(cfg.Model); err != nil {
 			return err
 		}
 		var stopIngress func()
-		handler, stopIngress = desktop.StartCanaryIngress(ctx, desktop.Backend{
+		backend := desktop.Backend{
 			Engine: core.Handle,
 			Enabled: func(_ context.Context, agent string) (bool, error) {
 				return agent == cfg.Target.Agent && cfg.Live(), nil
 			},
 			InboxEnqueue: core.EnqueueInbox, InboxClaimDue: core.ClaimDueInbox,
 			InboxUpdate: core.UpdateInbox, InboxRetry: core.MarkInboxRetry,
-		})
+		}
+		if orca != nil {
+			canaryOrcaIngress(cfg, orca, &backend)
+		}
+		handler, stopIngress = desktop.StartCanaryIngress(ctx, backend)
 		defer stopIngress()
 	}
 	var workers sync.WaitGroup

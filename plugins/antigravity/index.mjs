@@ -1,10 +1,11 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryMode, observeSession, readInput, readRuntime, hostSessionHint, requestCandidate, sourceScope, submitEvent, submitNative, validCandidate, waitCandidate } from "./client.mjs";
+import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryFixtureMode, canaryMode, observeSession, readInput, readRuntime, hostSessionHint, requestCandidate, sourceScope, submitEvent, submitNative, validCandidate, waitCandidate } from "./client.mjs";
 import { diagnostic } from "./diagnostics.mjs";
 import { completedTurn, identify, originalGoal, readObservedTitle, snapshot, waitSnapshot } from "./transcript.mjs";
-import { writeTitle, writeTitleOfficial } from "./annotations.mjs";
+import { readTitleOfficial, writeTitle, writeTitleOfficial } from "./annotations.mjs";
 import { acquireLease, releaseLease } from "./leases.mjs";
 import { roots, safeID, samePath, transcriptPath } from "./paths.mjs";
 
@@ -63,11 +64,22 @@ function diagnosedRPC(rpc) {
 export async function processTurn(input, identified, state, rpc, options = {}) {
   const { signal } = options;
   rpc = diagnosedRPC(rpc);
+  const official = canaryMode() && !canaryFixtureMode() ? officialLease(identified, state) : undefined;
+  if (canaryMode() && !canaryFixtureMode()) {
+    if (!official) return false;
+    const title = await readTitleOfficial(identified.sessionId, official);
+    if (typeof title !== "string") return false;
+    options = { ...options, official };
+    state = { ...state, currentTitle: title, titleOrigin: title ? "unknown" : "auto" };
+  }
   state = { ...state, sourceScope: options.scope ?? sourceScope(identified.appDataDir), originalGoal: originalGoal(identified) };
-  const fresh = () => completedTurn(identified)?.revision === state.revision && readObservedTitle(identified) === state.currentTitle;
+  const fresh = () => completedTurn(identified)?.revision === state.revision &&
+    (official || readObservedTitle(identified) === state.currentTitle);
   const refresh = canaryMode() ? undefined : () => submitEvent(rpc, state, { fresh, signal });
-  if (refresh) {
-    const submitted = await refresh();
+  if (refresh || official) {
+    const submitted = official ? await submitEvent(rpc, state, {
+      signal, fresh: async () => fresh() && await readTitleOfficial(identified.sessionId, official) === state.currentTitle,
+    }) : await refresh();
     if (!submitted || submitted.accepted === false) return false;
     diagnostic("submit.accepted");
   }
@@ -81,6 +93,19 @@ export async function processTurn(input, identified, state, rpc, options = {}) {
     diagnostic(result?.status === "pending" ? "claim.pending" : "claim.no_candidate");
     return ["applied", "kept", "failed", "locked", "disabled", "upgrade_required"].includes(result?.status);
   }
+}
+
+function officialLease(identified, state) {
+  const lease = JSON.parse(readFileSync(process.env.ATM_CANARY_CONFIG, "utf8"));
+  const target = lease.Target;
+  const adapter = lease.NativeAdapter;
+  if (lease.Mode !== "allow-live" || target?.Agent !== "antigravity" || target.NativeID !== identified.sessionId ||
+      !state.project || !samePath(target.ProjectDir, state.project) || !samePath(lease.NativeWriteFile, identified.path) ||
+      !/^127\.0\.0\.1:\d{1,5}$/.test(adapter?.AGYAddress ?? "") ||
+      !adapter.AGYSecretFile) return;
+  const csrf = readFileSync(adapter.AGYSecretFile, "utf8").trim();
+  if (!csrf || csrf.length > 4096 || /[\r\n]/.test(csrf)) return;
+  return { address: adapter.AGYAddress, csrf, verified: true };
 }
 
 async function waitWorkerCandidate(rpc, state, { fresh, signal, refresh }) {
@@ -99,7 +124,7 @@ async function waitWorkerCandidate(rpc, state, { fresh, signal, refresh }) {
   return { status: "pending" };
 }
 
-async function confirm(input, identified, state, candidate, rpc, { signal, canWrite } = {}) {
+async function confirm(input, identified, state, candidate, rpc, { signal, canWrite, official: scoped } = {}) {
   if (signal?.aborted || !validCandidate(candidate, state)) return false;
   if (canWrite && !await canWrite()) {
     diagnostic("write.settlement_changed");
@@ -107,6 +132,20 @@ async function confirm(input, identified, state, candidate, rpc, { signal, canWr
   }
   if (signal?.aborted) return false;
   if (!await authorizeWrite(rpc, state, candidate, signal) || signal?.aborted) return false;
+  if (scoped) {
+    const current = () => !signal?.aborted && authorizedWriteCurrent(candidate) &&
+      completedTurn(identified)?.revision === state.revision;
+    if (!current()) return false;
+    try {
+      if (!await writeTitleOfficial(identified.sessionId, candidate.title, state.currentTitle, scoped, current)) return false;
+      const observed = await readTitleOfficial(identified.sessionId, scoped);
+      return observed === candidate.title && (await ack(rpc, state, candidate, observed))?.accepted === true;
+    } catch (error) {
+      diagnostic("write.official.unconfirmed", error);
+      return false;
+    }
+  }
+  if (canaryMode() && !canaryFixtureMode()) return false;
   const latest = snapshot(identified, input);
   if (latest?.revision !== state.revision || latest.currentTitle !== state.currentTitle) {
     diagnostic("readback.stale");

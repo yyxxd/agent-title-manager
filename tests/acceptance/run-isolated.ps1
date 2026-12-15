@@ -91,7 +91,7 @@ try {
     Invoke-Isolated $node @('-e', 'const assert = require("node:assert/strict"); assert.equal(require("node:os").homedir(), process.env.USERPROFILE); assert.equal(process.env.HOME, process.env.USERPROFILE); console.log("isolated Node home verified")')
     Invoke-Isolated $go @('run', './tests/acceptance/isolation')
     if ($Suite -eq 'canary') {
-        Invoke-Isolated $go @('test', '-count=1', '-tags', 'atm_canary', '-run', 'Canary', './cmd/atm', './cmd/atm-bridge', './internal/canary', './internal/engine', './internal/ipc')
+        Invoke-Isolated $go @('test', '-count=1', '-tags', 'atm_canary', '-run', 'Canary', './cmd/atm', './cmd/atm-bridge', './internal/canary', './internal/engine', './internal/ipc', './internal/orcasync')
         Invoke-Isolated $go @('build', '-tags', 'atm_canary', '-o', (Join-Path $scratch 'atm-canary.exe'), './cmd/atm')
         Invoke-Isolated $go @('build', '-tags', 'atm_canary', '-o', (Join-Path $scratch 'atm-canary-bridge.exe'), './cmd/atm-bridge')
         Invoke-Isolated (Join-Path $scratch 'atm-canary.exe') @('--version')

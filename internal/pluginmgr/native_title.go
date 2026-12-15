@@ -1,6 +1,7 @@
 package pluginmgr
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -18,6 +19,33 @@ import (
 
 //go:embed read-native-title.mjs
 var nativeTitleScript string
+
+//go:embed read-canary-title.mjs
+var canaryTitleScript string
+
+type CanaryNativeReader struct {
+	Agent, ID, Directory, Home, Transcript, Project, Codex, AGYAddress string
+	CreatedAfter                                                       int64
+}
+
+func (r CanaryNativeReader) Read(ctx context.Context, node string, secret []byte) (string, error) {
+	request, err := json.Marshal(struct {
+		CanaryNativeReader
+		Secret string
+	}{r, string(secret)})
+	if err != nil {
+		return "", err
+	}
+	defer clear(request)
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, "--input-type=module", "-e", canaryTitleScript)
+	hideProcess(cmd)
+	cmd.Dir = r.Project
+	cmd.Stdin = bytes.NewReader(request)
+	cmd.Env = withoutNodeInjection(cmd.Environ())
+	return nativeTitleResult(cmd)
+}
 
 var ErrNativePending = errors.New("暂时无法读取原生会话标题")
 
@@ -115,6 +143,10 @@ func adapterTitle(ctx context.Context, node, agent, sessionID, adapterDir, hostD
 	cmd := exec.CommandContext(ctx, node, append([]string{"--input-type=module", "-e", nativeTitleScript, agent, sessionID, adapterDir, hostDir}, scope...)...)
 	hideProcess(cmd)
 	cmd.Env = withoutNodeInjection(cmd.Environ())
+	return nativeTitleResult(cmd)
+}
+
+func nativeTitleResult(cmd *exec.Cmd) (string, error) {
 	wire, err := cmd.Output()
 	if err != nil {
 		return "", ErrNativePending

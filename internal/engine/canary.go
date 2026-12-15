@@ -34,6 +34,7 @@ type canaryRun struct {
 	revoked    atomic.Bool
 	proof      func() CanaryWriteProof
 	readNative func(context.Context) (string, error)
+	orca       *CanaryOrcaWriter
 	model      *CanaryModel
 }
 

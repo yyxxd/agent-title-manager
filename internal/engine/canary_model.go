@@ -31,7 +31,7 @@ func ValidCanaryAutomationTarget(t CanaryTarget, model CanaryModel) bool {
 func (e *Engine) StartCanaryModel(model CanaryModel) error {
 	c := e.canary
 	if c == nil || c.model != nil || c.readNative == nil || !c.live() || !ValidCanaryAutomationTarget(c.target, model) ||
-		c.target.OrcaID != "" && e.syncer == nil {
+		c.target.OrcaID != "" && e.syncer == nil && c.orca == nil {
 		return ErrCanaryWriteBlocked
 	}
 	settings, secret, err := loadSettings(e.ctx, e.db)
@@ -48,6 +48,9 @@ func (e *Engine) StartCanaryModel(model CanaryModel) error {
 	c.model = &model
 	e.wg.Add(1)
 	go e.worker(e.modelWake, e.processModel)
+	if c.orca != nil {
+		e.wg.Go(e.runCanaryOrca)
+	}
 	return nil
 }
 

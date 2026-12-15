@@ -1,12 +1,9 @@
 package canary
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/yyxxd/agent-title-manager/internal/platform"
 )
@@ -43,30 +40,6 @@ func (c Config) AllowsRead(path string) bool {
 		}
 	}
 	return false
-}
-
-func (c Config) validPiWriteFile() bool {
-	path := c.NativeWriteFile
-	home := os.Getenv("PI_CODING_AGENT_DIR")
-	if c.Target.Agent != "pi" || c.Target.Entry != "native" || !c.Allows(home) || !c.Allows(path) ||
-		!within(filepath.Join(home, "sessions"), path) || !strings.EqualFold(filepath.Ext(path), ".jsonl") {
-		return false
-	}
-	canonical, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return false
-	}
-	digest := sha256.Sum256([]byte(strings.ToLower(canonical)))
-	return c.Target.NativeScope == hex.EncodeToString(digest[:])
-}
-
-func (c Config) AllowsNativeSession() bool {
-	project := c.Target.ProjectDir
-	if !c.validPiWriteFile() || !within(filepath.Join(c.Root, "projects"), project) || !c.Allows(project) {
-		return false
-	}
-	info, err := os.Stat(project)
-	return err == nil && info.IsDir()
 }
 
 // OrcaReadSnapshot permits SQLite to open only private snapshot files. The

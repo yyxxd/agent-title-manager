@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryMode, observeSession, readInput, readRuntime, hostSessionHint, requestCandidate, sourceScope, submitEvent, submitNative, textOf, validCandidate } from "./client.mjs";
+import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryFixtureMode, canaryMode, observeSession, readInput, readRuntime, hostSessionHint, requestCandidate, sourceScope, submitEvent, submitNative, textOf, validCandidate } from "./client.mjs";
 import { identify, originalGoal, readObservedTitle, snapshot } from "./transcript.mjs";
 
 const START_SOURCES = new Set(["startup", "resume", "fork"]);
@@ -74,13 +74,14 @@ export async function handleClaude(mode, input, rpc, runBackground = background,
     return {};
   }
   if (mode === "stop" && input.hook_event_name === "Stop" && !input.stop_hook_active) {
-    if (!canaryMode()) await submitStop(input, identified, rpc);
+    if (!canaryFixtureMode()) await submitStop(input, identified, rpc);
     return {};
   }
 
   const start = mode === "start" && input.hook_event_name === "SessionStart" && START_SOURCES.has(input.source);
   const prompt = mode === "prompt" && input.hook_event_name === "UserPromptSubmit";
   if (!start && !prompt) return {};
+  if (canaryMode() && !canaryFixtureMode() && !prompt) return {};
   const state = snapshot(identified, input);
   if (!canaryMode() && start && state?.currentTitle) {
     runBackground("native", input);

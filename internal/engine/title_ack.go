@@ -7,6 +7,13 @@ import (
 )
 
 func (e *Engine) ackScoped(ctx context.Context, p ackRequest, scope string, tokens ...string) (accepted, error) {
+	if e.canary != nil && e.canary.orca != nil {
+		return accepted{}, ErrCanaryWriteBlocked
+	}
+	return e.ackWriter(ctx, p, scope, tokens...)
+}
+
+func (e *Engine) ackWriter(ctx context.Context, p ackRequest, scope string, tokens ...string) (accepted, error) {
 	if c := e.canary; c != nil && (p.ID != c.eventID || p.Agent != c.target.Agent || p.SessionID != c.target.NativeID || scope != c.target.NativeScope) {
 		return accepted{}, ErrCanaryWriteBlocked
 	}
@@ -47,8 +54,14 @@ func (e *Engine) ackScoped(ctx context.Context, p ackRequest, scope string, toke
 		if p.ObservedTitle != title {
 			return accepted{}, nil
 		}
-		if c := e.canary; c != nil && !c.nativeTitleMatches(ctx, title) {
-			return accepted{}, nil
+		if c := e.canary; c != nil {
+			desired := title
+			if c.orca != nil && c.orca.TerminalLabel {
+				desired = base
+			}
+			if !c.nativeTitleMatches(ctx, desired) {
+				return accepted{}, nil
+			}
 		}
 		if status == "applied" {
 			var existing string
@@ -93,6 +106,9 @@ func (e *Engine) ackScoped(ctx context.Context, p ackRequest, scope string, toke
 		if s.orcaUnlockedBase != nil && orcaBase != nil && *orcaBase != title {
 			syncStatus = "blocked"
 		}
+		if e.canary != nil && e.canary.orca != nil {
+			syncStatus = "synced"
+		}
 		return accepted{Accepted: true, SyncStatus: syncStatus, EventRevision: revision, SessionRevision: s.revision},
 			e.applyAck(ctx, tx, p, title, syncStatus)
 	})
@@ -111,6 +127,9 @@ func (e *Engine) applyAck(ctx context.Context, tx *sql.Tx, p ackRequest, title, 
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE title_operations SET after_title=?,claim_state='committed',readback_confirmed=1,ownership_state=?,ownership_epoch=ownership_epoch+1,updated_at=? WHERE op_id=?`, title, OwnershipATM, now, "event:"+p.ID); err != nil {
 		return err
+	}
+	if e.canary != nil && e.canary.orca != nil && e.canary.orca.TerminalLabel {
+		return nil
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET title=? WHERE agent=? AND session_id=?`,
 		title, p.Agent, p.SessionID); err != nil {
