@@ -67,6 +67,7 @@ func (c *canaryRun) inboxKey() string { return c.eventID + ":submit" }
 func (c *canaryRun) matchesSubmission(p submission) bool {
 	return c.model != nil && p.Observation != nil && p.ProtectionEpoch != nil && c.match(p.Agent, p.SessionID, p.Observation.Scope) &&
 		!p.NativeOnly && !p.ReviewOnly && p.Revision == c.target.Revision &&
+		p.TitleOrigin != "manual" && (p.CurrentTitle == "" || p.TitleOrigin == "auto") &&
 		p.CurrentTitle == c.target.BeforeTitle && filepath.IsAbs(p.Project) && platform.SamePath(c.target.ProjectDir, p.Project)
 }
 

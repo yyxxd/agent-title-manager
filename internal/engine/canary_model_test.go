@@ -137,3 +137,30 @@ func TestCanaryAutomationUsesFormalModelAndFreezesForeignWork(t *testing.T) {
 		t.Fatalf("revoked lease retained permit: %+v", c)
 	}
 }
+
+func TestCanaryAutomationRefusesManualOrUnprovenNativeBaseline(t *testing.T) {
+	target := canaryTargetFixture()
+	target.ProjectDir = t.TempDir()
+	epoch := int64(0)
+	for _, scenario := range []struct {
+		title, origin string
+		want          bool
+	}{
+		{"manual title", "manual", false},
+		{"unproven title", "unknown", false},
+		{"unproven title", "", false},
+		{"", "manual", false},
+		{"", "unknown", true},
+		{"confirmed automatic title", "auto", true},
+	} {
+		target.BeforeTitle = scenario.title
+		c := canaryRun{target: target, active: func() bool { return true }, model: &CanaryModel{}}
+		in := event(target.Revision, scenario.title)
+		in.Agent, in.SessionID, in.Project = target.Agent, target.NativeID, target.ProjectDir
+		in.TitleOrigin, in.ProtectionEpoch = scenario.origin, &epoch
+		in.Observation = &eventObservation{Scope: target.NativeScope}
+		if got := c.matchesSubmission(in); got != scenario.want {
+			t.Errorf("title %q origin %q admitted=%t, want %t", scenario.title, scenario.origin, got, scenario.want)
+		}
+	}
+}
