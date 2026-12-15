@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
-import { closeSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
+import { closeSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryFixtureMode, canaryMode, nativeOrigin, observeSession, readInput, readRuntime, safeID, hostSessionHint, sourceScope, submitEvent, submitNative, waitCandidate } from "./client.mjs";
-import { findCodex, withAppServer } from "./app-server.mjs";
+import { codexPathWithin, findCodex, sameCodexPath, withAppServer } from "./app-server.mjs";
 import { latestTurn, readThread, stopContext } from "./history.mjs";
 
 async function current(call, snapshot, matches) {
@@ -14,13 +14,13 @@ async function current(call, snapshot, matches) {
   return turn?.id === snapshot.revision && turn.status === "completed";
 }
 
-async function prepare(mode, input, rpc, call, { protectionEpoch, matches } = {}) {
+async function prepare(mode, input, rpc, call, { protectionEpoch, matches, project } = {}) {
   const sessionId = input.session_id;
   const thread = await readThread(call, sessionId);
   if (!thread || matches && !matches(thread)) return;
   const snapshot = {
     agent: "codex", sessionId, revision: input.turn_id ?? "session-start",
-    currentTitle: thread.name ?? "", titleOrigin: nativeOrigin(thread.name), project: thread.cwd, hostSessionHint: hostSessionHint(), protectionEpoch,
+    currentTitle: thread.name ?? "", titleOrigin: nativeOrigin(thread.name), project: project ?? thread.cwd, hostSessionHint: hostSessionHint(), protectionEpoch,
     surface: "cli", sourceScope: sourceScope(process.env.CODEX_HOME || join(homedir(), ".codex")),
   };
   if (mode === "start") {
@@ -81,33 +81,23 @@ export async function handleCodex(mode, input, rpc, withNative, polling) {
   });
 }
 
-const fold = path => process.platform === "win32" ? path.toLowerCase() : path;
-const exact = (a, b) => typeof a === "string" && isAbsolute(a) &&
-  fold(realpathSync.native(a)) === fold(resolve(a)) && fold(resolve(a)) === fold(resolve(b));
-
-function privatePath(root, path) {
-  if (typeof root !== "string" || typeof path !== "string" || !isAbsolute(root) || !isAbsolute(path) ||
-      !exact(root, root) || !exact(path, path)) return false;
-  const rel = relative(root, path);
-  return rel !== "" && !isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep);
-}
-
 async function runLiveCodex(mode, payload, rpc, protectionEpoch) {
   if (!["start", "stop"].includes(mode)) return;
   const lease = JSON.parse(readFileSync(process.env.ATM_CANARY_CONFIG, "utf8"));
   const { Root, NativeAdapter, NativeWriteFile, Target } = lease;
   const home = process.env.CODEX_HOME;
   if (lease.Mode !== "allow-live" || Date.parse(lease.Expires) <= Date.now() || Target?.Agent !== "codex" ||
-      Target.NativeID !== payload.session_id || !privatePath(Root, home) || !privatePath(Root, NativeAdapter?.Codex) ||
-      !privatePath(Root, Target.ProjectDir) || !exact(process.cwd(), Target.ProjectDir) ||
-      !privatePath(home, NativeWriteFile) || lstatSync(NativeAdapter.Codex).nlink !== 1 ||
-      lstatSync(NativeWriteFile).nlink !== 1 || sourceScope(home) !== Target.NativeScope) return;
+      Target.NativeID !== payload.session_id || !codexPathWithin(Root, home, "directory") ||
+      !codexPathWithin(Root, NativeAdapter?.Codex, "file") ||
+      !sameCodexPath(join(Root, "projects"), process.cwd(), Target.ProjectDir, "directory") ||
+      !codexPathWithin(join(home, "sessions"), NativeWriteFile, "file") || sourceScope(home) !== Target.NativeScope) return;
   const lock = join(home, ".atm-canary-codex-writer");
   const fd = openSync(lock, "wx");
   try {
-    const matches = thread => exact(thread.cwd, Target.ProjectDir) && exact(thread.path, NativeWriteFile);
+    const matches = thread => sameCodexPath(join(Root, "projects"), thread.cwd, Target.ProjectDir, "directory") &&
+      sameCodexPath(join(home, "sessions"), thread.path, NativeWriteFile, "file");
     await withAppServer(findCodex(NativeAdapter.Codex), call =>
-      handleCodex(mode, payload, rpc, action => action(call), { protectionEpoch, matches }));
+      handleCodex(mode, payload, rpc, action => action(call), { protectionEpoch, matches, project: Target.ProjectDir }));
   } finally {
     closeSync(fd);
     unlinkSync(lock);

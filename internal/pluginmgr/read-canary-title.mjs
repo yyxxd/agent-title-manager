@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const titleOf = value => value === null ? "" : typeof value === "string" ? value : undefined;
@@ -18,13 +18,15 @@ async function read(r) {
   const rows = wire.trimEnd().split("\n").map(line => JSON.parse(line));
   let title;
   if (r.Agent === "codex") {
+    const { sameCodexPath, withAppServer } = await adapter("app-server.mjs");
+    const matchesProject = path => sameCodexPath(dirname(r.Project), path, r.Project, "directory");
     const head = rows[0];
-    if (head.type !== "session_meta" || head.payload?.id !== r.ID || !exactPath(head.payload.cwd, r.Project) ||
+    if (head.type !== "session_meta" || head.payload?.id !== r.ID || !matchesProject(head.payload.cwd) ||
         !withinDate(head.payload.timestamp ?? head.timestamp, r.CreatedAfter)) return;
-    const { withAppServer } = await adapter("app-server.mjs");
     title = await withAppServer(r.Codex, async call => {
       const { thread } = await call("thread/read", { threadId: r.ID, includeTurns: false });
-      if (thread?.id === r.ID && exactPath(thread.cwd, r.Project) && exactPath(thread.path, r.Transcript)) return titleOf(thread.name);
+      if (thread?.id === r.ID && matchesProject(thread.cwd) &&
+          sameCodexPath(join(r.Home, "sessions"), thread.path, r.Transcript, "file")) return titleOf(thread.name);
     }, { ...process.env, CODEX_HOME: r.Home });
   } else if (r.Agent === "claude") {
     const identity = rows.find(row => row.type === "user" && row.sessionId && row.cwd);
