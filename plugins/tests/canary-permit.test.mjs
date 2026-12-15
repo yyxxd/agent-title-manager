@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { authorizeWrite, authorizedWriteCurrent, bridge } from "../shared/client.mjs";
+import { authorizeWrite, authorizedWriteCurrent, bridge, fingerprint } from "../shared/client.mjs";
 import { register } from "../pi/index.js";
 
 test("canary native authorization is revoked before the deferred physical write", async t => {
@@ -52,14 +52,19 @@ test("canary Pi offers a settled reopened round once and never refreshes its sub
   const pi = { on: (name, fn) => hooks.set(name, fn), getSessionName: () => "" };
   const ctx = { cwd: tmpdir(), isIdle: () => true, ui: { notify: () => {} },
     sessionManager: {
-      getSessionId: () => "fixture", getSessionFile: () => join(tmpdir(), "fixture.jsonl"), getLeafId: () => "leaf",
-      getBranch: () => [{ id: "leaf", type: "message", message: { role: "user", content: "Review fixture" } }],
+      getSessionId: () => "fixture", getSessionFile: () => join(tmpdir(), "fixture.jsonl"), getLeafId: () => "setting",
+      getBranch: () => [{ id: "leaf", type: "message", message: { role: "user", content: "Review fixture" } },
+        { id: "setting", type: "thinking_level_change" }],
     },
   };
   let offers = 0;
   const claim = [];
-  register(pi, async method => {
-    if (method === "event.submit") { offers++; return { accepted: true }; }
+  register(pi, async (method, params) => {
+    if (method === "event.submit") {
+      offers++;
+      assert.equal(params.revision, fingerprint("leaf", [{ role: "user", text: "Review fixture" }]));
+      return { accepted: true };
+    }
     if (method === "event.eligibility") return { epoch: 0, observationVersion: "" };
     if (method === "title.claim") { claim.shift()(); return { status: "applied" }; }
   });

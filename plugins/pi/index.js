@@ -4,13 +4,21 @@ import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryFixtureMode,
 
 const userMessage = entry => entry.type === "message" && entry.message.role === "user";
 
+function namingLeaf(manager, branch = manager.getBranch()) {
+  if (canaryMode() && !canaryFixtureMode()) {
+    // Pi can append this setting on RPC resume without changing the settled turn.
+    return branch.findLast(entry => entry.type !== "thinking_level_change")?.id ?? manager.getLeafId();
+  }
+  return manager.getLeafId();
+}
+
 function snapshot(pi, ctx, startLeaf) {
   const sessionId = ctx.sessionManager.getSessionId();
-  const leaf = ctx.sessionManager.getLeafId();
   if (!safeID(sessionId)) return undefined;
   const currentTitle = pi.getSessionName() ?? "";
   const nativeHandle = ctx.sessionManager.getSessionFile();
   const branch = ctx.sessionManager.getBranch();
+  const leaf = namingLeaf(ctx.sessionManager, branch);
   const messages = branch
     .filter(entry => entry.type === "message" && ["user", "assistant"].includes(entry.message.role))
     .slice(-16)
@@ -38,9 +46,9 @@ async function syncExisting({ pi, rpc, ctx, signal }) {
 async function applySettled({ pi, rpc, ctx, signal, setName, resume, startLeaf, polling, offer }) {
   const state = snapshot(pi, ctx, startLeaf);
   if (!state?.turns.length) return;
-  const leaf = ctx.sessionManager.getLeafId();
+  const leaf = namingLeaf(ctx.sessionManager);
   const fresh = () => !signal.aborted && ctx.isIdle() && ctx.sessionManager.getSessionId() === state.sessionId &&
-    ctx.sessionManager.getLeafId() === leaf && (pi.getSessionName() ?? "") === state.currentTitle;
+    namingLeaf(ctx.sessionManager) === leaf && (pi.getSessionName() ?? "") === state.currentTitle;
   const canary = canaryFixtureMode();
   if (canaryMode() && !canary) {
     if (offer() && !(await submitEvent(rpc, state, { signal, fresh }))?.accepted) return;
