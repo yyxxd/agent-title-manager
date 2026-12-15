@@ -70,9 +70,12 @@ func TestIngressRecoversUUIDBacklogAfterRestart(t *testing.T) {
 	ingress := startIngress(ctx, backend)
 	defer ingress.stop()
 
-	// The Windows race runner can take longer to flush a full SQLite backlog.
-	deadline := time.NewTimer(30 * time.Second)
+	// Bound the whole replay separately from a stall. The shared Windows race
+	// runner can still be forwarding a same-session backlog at 30 seconds.
+	deadline := time.NewTimer(3 * time.Minute)
 	defer deadline.Stop()
+	stalled := time.NewTimer(45 * time.Second)
+	defer stalled.Stop()
 	seen := make(map[string]bool, backlog)
 	for len(seen) < backlog {
 		select {
@@ -81,6 +84,9 @@ func TestIngressRecoversUUIDBacklogAfterRestart(t *testing.T) {
 				t.Fatalf("applied twice: %s", key)
 			}
 			seen[key] = true
+			stalled.Reset(45 * time.Second)
+		case <-stalled.C:
+			t.Fatalf("backlog stopped progressing: applied %d/%d, forwarded %d times", len(seen), backlog, calls.Load())
 		case <-deadline.C:
 			t.Fatalf("applied %d/%d after restart, forwarded %d times", len(seen), backlog, calls.Load())
 		}
