@@ -25,8 +25,12 @@ func (m *Manager) RecoverRegistryItem(ctx context.Context, root NativeRegistryRo
 	if item.Path == "" {
 		return false, errors.New("缺少已核验的记录文件")
 	}
-	cmd, err := m.NodeCommand(ctx, "--input-type=module", "-e", registryRecoveryScript, dir, root.Agent, root.Home,
-		item.SessionID, item.Path, strconv.FormatInt(startedAt, 10), token)
+	home, path, err := registryRecoveryInput(root.Home, item.Path)
+	if err != nil {
+		return false, err
+	}
+	cmd, err := m.NodeCommand(ctx, "--input-type=module", "-e", registryRecoveryScript, dir, root.Agent, home,
+		item.SessionID, path, strconv.FormatInt(startedAt, 10), token)
 	if err != nil {
 		return false, err
 	}
@@ -42,7 +46,7 @@ func (m *Manager) RecoverRegistryItem(ctx context.Context, root NativeRegistryRo
 	}
 	cmd.Env = env
 	if root.Agent == "codex" {
-		cmd.Env = append(cmd.Env, "CODEX_HOME="+root.Home)
+		cmd.Env = append(cmd.Env, "CODEX_HOME="+home)
 	}
 	if item.OrcaID != "" {
 		cmd.Env = append(cmd.Env, "ORCA_AGENT_SESSION_ID="+item.OrcaID)
@@ -60,6 +64,46 @@ func (m *Manager) RecoverRegistryItem(ctx context.Context, root NativeRegistryRo
 		return false, ErrRegistryTranscriptFormat
 	}
 	return result.Done, err
+}
+
+// Pass the verified long spelling without accepting symlinks, junctions,
+// hard-linked transcripts, or paths outside the owning profile.
+func registryRecoveryInput(home, path string) (string, string, error) {
+	for _, name := range []string{home, path} {
+		if !filepath.IsAbs(name) || strings.HasPrefix(filepath.ToSlash(name), "//") {
+			return "", "", os.ErrPermission
+		}
+	}
+	root, err := os.Lstat(home)
+	if err != nil || !root.IsDir() || !platform.UnredirectedPath(home, root) {
+		return "", "", os.ErrPermission
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || !platform.UnredirectedPath(path, info) {
+		return "", "", os.ErrPermission
+	}
+	h, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return "", "", err
+	}
+	p, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", "", err
+	}
+	rel, err := filepath.Rel(h, p)
+	if err != nil || !filepath.IsLocal(rel) || rel == "." {
+		return "", "", os.ErrPermission
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return "", "", err
+	}
+	defer f.Close()
+	actual, err := f.Stat()
+	if err != nil || !os.SameFile(info, actual) || !platform.HasSingleFileLink(f) {
+		return "", "", os.ErrPermission
+	}
+	return h, p, nil
 }
 
 func RegistryRecoveryFile(agent, id, account, file string) (NativeRegistryRoot, string, error) {

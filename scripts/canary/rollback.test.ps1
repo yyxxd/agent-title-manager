@@ -33,7 +33,10 @@ try {
     Set-Content -LiteralPath (Join-Path $orca 'agent-session-domain.db') -Value 'disposable Orca database'
     Set-Content -LiteralPath (Join-Path $orca 'agent-session-domain.db-wal') -Value 'disposable Orca WAL'
     Set-Content -LiteralPath (Join-Path $orca 'orchestration.db') -Value 'disposable ownership database'
-    $sourceCopy = & $pwshExe -NoProfile -File (Join-Path $PSScriptRoot 'source-snapshot.ps1') -OrcaProfile $orca -CanaryRoot $vault
+    $writer = [IO.File]::Open((Join-Path $orca 'agent-session-domain.db'), [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
+    try {
+        $sourceCopy = & $pwshExe -NoProfile -File (Join-Path $PSScriptRoot 'source-snapshot.ps1') -OrcaProfile $orca -CanaryRoot $vault
+    } finally { $writer.Dispose() }
     if ($LASTEXITCODE -or (Get-Content -LiteralPath "$sourceCopy-wal") -ne 'disposable Orca WAL') {
         throw 'Read-source snapshot did not preserve the WAL'
     }

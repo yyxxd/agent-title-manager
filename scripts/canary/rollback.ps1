@@ -137,8 +137,10 @@ function Save-Registration([string]$Folder) {
     $startup = $null
     if ($CaptureStartup) {
         $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-        $value = Get-ItemPropertyValue -LiteralPath $key -Name AgentTitleManager -ErrorAction SilentlyContinue
-        $startup = [pscustomobject]@{ key = $key; name = 'AgentTitleManager'; value = $value }
+        $registryKey = Get-Item -LiteralPath $key -ErrorAction SilentlyContinue
+        $value = if ($registryKey) { $registryKey.GetValue('AgentTitleManager', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
+        $startup = [pscustomobject]@{ key = $key; name = 'AgentTitleManager'; value = $value; present = ($null -ne $value) }
+        if ($registryKey) { $registryKey.Dispose() }
     }
     @{ files = $files; startup = $startup } | ConvertTo-Json -Depth 5 |
         Set-Content -LiteralPath (Join-Path $Folder 'registration.manifest.json') -Encoding utf8NoBOM

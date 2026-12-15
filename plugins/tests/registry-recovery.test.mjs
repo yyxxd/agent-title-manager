@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -26,8 +26,11 @@ const fixtures = {
 };
 
 test("registry recovery routes completed native fixtures and excludes pre-cutover work for all four agents", async t => {
-  const root = await mkdtemp(join(tmpdir(), "atm-native-recovery-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const fixture = await mkdtemp(join(tmpdir(), "atm-native-recovery-"));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  // The production launcher supplies verified canonical paths. A Windows CI
+  // TMP alias such as RUNNER~1 is not the spelling the worker receives.
+  const root = await realpath(fixture);
   const trace = join(root, "host-calls");
   const audit = `import { appendFileSync } from "node:fs"; const hit = kind => appendFileSync(${JSON.stringify(trace)}, kind + "\\n");`;
   await writeFile(join(root, "client.mjs"), `
@@ -65,4 +68,13 @@ test("registry recovery routes completed native fixtures and excludes pre-cutove
     assert.equal((await run(now + 1000)).done, true, agent);
     assert.equal(await readFile(trace, "utf8"), agent + "\n");
   }
+  const transcript = join(root, "events.jsonl");
+  const raw = path => exec(process.execPath,
+    ["--input-type=module", "-e", worker, root, "pi", root, id, path, String(now - 1000)]);
+  const hardlink = join(root, "hardlink.jsonl");
+  await link(transcript, hardlink);
+  await assert.rejects(raw(hardlink), /unverified session file/);
+  const redirected = join(root, "redirected");
+  await symlink(root, redirected, process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(raw(join(redirected, "events.jsonl")), /unverified session path/);
 });

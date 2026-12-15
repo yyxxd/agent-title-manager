@@ -32,6 +32,13 @@ if ($CanaryRoot -ieq $OrcaProfile -or $CanaryRoot.StartsWith($OrcaProfile + '\',
 }
 $main = @('agent-session-domain.db', 'orchestration.db')
 $names = $main + @($main | ForEach-Object { "$_-wal" })
+function Open-SharedRead([string]$Path) {
+    Assert-Canonical $Path
+    if ((Get-Item -LiteralPath $Path -Force).PSIsContainer) { throw 'Expected a database file' }
+    $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    return [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $sharing)
+}
+
 function Get-SourceHashes {
     $hashes = [ordered]@{}
     foreach ($name in $main) {
@@ -43,9 +50,10 @@ function Get-SourceHashes {
             $hashes[$name] = $null
             continue
         }
-        Assert-Canonical $path
-        if ((Get-Item -LiteralPath $path).PSIsContainer) { throw 'Expected a database file' }
-        $hashes[$name] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+        $stream = Open-SharedRead $path
+        try {
+            $hashes[$name] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream))
+        } finally { $stream.Dispose() }
     }
     $hashes
 }
@@ -56,7 +64,11 @@ try {
     foreach ($name in $names) {
         if (-not $before[$name]) { continue }
         $copy = Join-Path $snapshot $name
-        [IO.File]::Copy((Join-Path $OrcaProfile $name), $copy)
+        $source = Open-SharedRead (Join-Path $OrcaProfile $name)
+        try {
+            $target = [IO.File]::Open($copy, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            try { $source.CopyTo($target) } finally { $target.Dispose() }
+        } finally { $source.Dispose() }
         if ((Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -ne $before[$name]) {
             throw 'Source changed during snapshot'
         }

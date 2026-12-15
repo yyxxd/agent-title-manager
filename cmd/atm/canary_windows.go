@@ -174,7 +174,20 @@ func canarySources(cfg canary.Config, core *engine.Engine) []desktop.RegistrySou
 		return true, nil
 	}
 	seen := make(map[engine.SessionSource]bool)
-	for _, root := range pluginmgr.NativeRegistryRoots() {
+	roots := pluginmgr.NativeRegistryRoots()
+	if cfg.Mode == "observe-real" {
+		// Resolve the legacy desktop source separately from standalone AGY.
+		// checkCanarySourceRoots and the read path validate this explicit root.
+		isolatedDesktop := filepath.Join(os.Getenv("USERPROFILE"), ".gemini", "antigravity")
+		desktopRoot := os.Getenv("ANTIGRAVITY_APP_DATA_DIR")
+		for index, source := range roots {
+			if source.Agent == "antigravity" && source.Home == isolatedDesktop {
+				roots[index].Home = desktopRoot
+				roots[index].Path = filepath.Join(desktopRoot, "brain")
+			}
+		}
+	}
+	for _, root := range roots {
 		id := engine.SessionSource{Agent: root.Agent, Entry: "native", Scope: root.Scope()}
 		if seen[id] {
 			continue

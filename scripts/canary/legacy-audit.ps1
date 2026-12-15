@@ -26,7 +26,7 @@ foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.Security
     }
 }
 for ($part = $copyPath; $part; $part = Split-Path -Parent $part) {
-    if ((Get-Item -LiteralPath $part).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected audit path' }
+    if ((Get-Item -LiteralPath $part -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected audit path' }
 }
 $scratch = Join-Path $vaultPath ('legacy-audit-' + [guid]::NewGuid().ToString('N'))
 $src = Join-Path $scratch 'src'

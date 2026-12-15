@@ -49,6 +49,11 @@ func NativeRegistryRoots() []NativeRegistryRoot {
 
 func registryPathScope(path string) string {
 	path = filepath.Clean(path)
+	if info, err := os.Lstat(path); err == nil && platform.UnredirectedPath(path, info) {
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			path = resolved
+		}
+	}
 	if runtime.GOOS == "windows" {
 		path = strings.ToLower(path)
 	}
