@@ -17,6 +17,7 @@ import (
 
 type OrcaWriter struct {
 	CLI, Profile, RuntimeID, Surface, Workspace, Handle, PaneKey, BotOwner string
+	CLIEntry                                                               string
 	Process                                                                platform.LocalProcess
 }
 
@@ -24,7 +25,7 @@ var pipeServerPID = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetNamedPi
 
 func (c Config) OrcaRuntimeMatches() bool {
 	o := c.OrcaWriter
-	if !c.Live() || !c.allowsExecutable(o.CLI) || !c.allowsExecutable(o.Process.Image) ||
+	if !c.Live() || !c.allowsOrcaCLI() || !c.allowsExecutable(o.Process.Image) ||
 		!c.allowsDirectory(o.Profile) || !platform.SamePath(o.Profile, os.Getenv("ORCA_USER_DATA_PATH")) ||
 		!o.Process.Matches() || !o.validTarget(c.Target.Entry) {
 		return false
@@ -79,6 +80,26 @@ func (c Config) OrcaRuntimeMatches() bool {
 	return ok != 0 && pid == runtime.PID && o.Process.Matches()
 }
 
+func (c Config) allowsOrcaCLI() bool {
+	o := c.OrcaWriter
+	if !c.allowsExecutable(o.CLI) {
+		return false
+	}
+	if o.CLIEntry == "" {
+		return true
+	}
+	// A headless Orca bundle can expose its official CLI as a Node entry point.
+	// Use only the same private Node executable as the verified runtime.
+	if o.Surface != "chat" || o.BotOwner != "" || !platform.SamePath(o.CLI, o.Process.Image) ||
+		!strings.EqualFold(filepath.Base(o.CLI), "node.exe") ||
+		!strings.EqualFold(filepath.Base(o.CLIEntry), "index.js") ||
+		!strings.EqualFold(filepath.Base(filepath.Dir(o.CLIEntry)), "cli") {
+		return false
+	}
+	info, err := os.Lstat(o.CLIEntry)
+	return err == nil && info.Mode().IsRegular() && c.Allows(o.CLIEntry)
+}
+
 func (c Config) allowsOrcaDatabases() bool {
 	for _, base := range []string{"agent-session-domain.db", "orchestration.db"} {
 		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
@@ -115,6 +136,9 @@ func (c Config) RunOrca(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, min(5*time.Second, time.Until(c.Expires)))
 	defer cancel()
+	if entry := c.OrcaWriter.CLIEntry; entry != "" {
+		args = append([]string{entry}, args...)
+	}
 	cmd := exec.CommandContext(ctx, c.OrcaWriter.CLI, args...)
 	platform.HideProcess(cmd)
 	cmd.Dir = c.Target.ProjectDir

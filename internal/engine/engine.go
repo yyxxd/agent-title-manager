@@ -125,11 +125,11 @@ func (e *Engine) Close() error {
 		if e.db != nil {
 			e.closeErr = errors.Join(e.closeErr, e.db.Close())
 		}
-		if e.lock != nil {
-			e.closeErr = errors.Join(e.closeErr, e.lock.Close())
-		}
 		if e.readDB != nil {
 			e.closeErr = errors.Join(e.closeErr, e.readDB.Close())
+		}
+		if e.lock != nil {
+			e.closeErr = errors.Join(e.closeErr, e.lock.Close())
 		}
 	})
 	return e.closeErr

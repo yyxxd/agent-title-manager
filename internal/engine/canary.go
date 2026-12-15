@@ -114,8 +114,14 @@ func canaryDBFile(path string, optional bool) bool {
 	if optional && errors.Is(err, os.ErrNotExist) {
 		return true
 	}
-	if err != nil || !info.Mode().IsRegular() || !platform.UnredirectedPath(path, info) {
+	if err != nil || !info.Mode().IsRegular() {
 		return false
+	}
+	if !platform.UnredirectedPath(path, info) {
+		// SQLite can unlink an optional sidecar between lstat and resolution.
+		// A replacement that still exists must pass all checks on a later open.
+		_, err := os.Lstat(path)
+		return optional && errors.Is(err, os.ErrNotExist)
 	}
 	file, err := os.Open(path)
 	if optional && errors.Is(err, os.ErrNotExist) {
