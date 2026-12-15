@@ -1,4 +1,3 @@
-import { setTimeout as delay } from "node:timers/promises";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -90,7 +89,7 @@ export async function processTurn(input, identified, state, rpc, options = {}) {
     diagnostic("claim.ready");
     return await confirm(input, identified, state, result.candidate, rpc, options);
   } else {
-    diagnostic(result?.status === "pending" ? "claim.pending" : "claim.no_candidate");
+    diagnostic(result?.status === "timed_out" ? "claim.timed_out" : "claim.no_candidate");
     return ["applied", "kept", "failed", "locked", "disabled", "upgrade_required"].includes(result?.status);
   }
 }
@@ -108,20 +107,8 @@ function officialLease(identified, state) {
   return { address: adapter.AGYAddress, csrf, verified: true };
 }
 
-async function waitWorkerCandidate(rpc, state, { fresh, signal, refresh }) {
-  const deadline = Date.now() + 65_000;
-  let refreshed = false;
-  while (!signal?.aborted && Date.now() < deadline && fresh()) {
-    const result = await requestCandidate(rpc, state, signal);
-    if (validCandidate(result?.candidate, state)) return result;
-    if (result?.status === "stale" && !refreshed && refresh) {
-      refreshed = true;
-      if ((await refresh())?.accepted) continue;
-    }
-    if (["applied", "kept", "failed", "locked", "disabled", "stale", "needs_review", "upgrade_required"].includes(result?.status)) return result;
-    await delay(450, undefined, { signal });
-  }
-  return { status: "pending" };
+function waitWorkerCandidate(rpc, state, options) {
+  return waitCandidate(rpc, state, { ...options, timeout: 65_000, initialInterval: 450 });
 }
 
 async function confirm(input, identified, state, candidate, rpc, { signal, canWrite, official: scoped } = {}) {
@@ -152,34 +139,23 @@ async function confirm(input, identified, state, candidate, rpc, { signal, canWr
     return false;
   }
   if (signal?.aborted || canWrite && !await canWrite() || !authorizedWriteCurrent(candidate)) return false;
-  let written = false;
-  let official = false;
   if (!canaryMode() && process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
     try {
-      written = await writeTitleOfficial(identified.sessionId, candidate.title, state.currentTitle);
-      official = written;
+      if (!await writeTitleOfficial(identified.sessionId, candidate.title, state.currentTitle)) return false;
     } catch (error) {
       if (error?.code === "official_conflict") return false;
-      diagnostic("write.official.failed", error);
+      diagnostic("write.official.unconfirmed", error);
+      return false;
     }
+    const result = await ack(rpc, state, candidate, candidate.title);
+    if (!result?.accepted) diagnostic("ack.rejected");
+    return result?.accepted === true;
   }
-  if (!written && authorizedWriteCurrent(candidate)) {
-    diagnostic("write.pbtxt.fallback");
-    written = writeTitle(identified.appDataDir, identified.sessionId, candidate.title, state.currentTitle);
+  if (authorizedWriteCurrent(candidate) &&
+      writeTitle(identified.appDataDir, identified.sessionId, candidate.title, state.currentTitle)) {
+    diagnostic("write.pbtxt.readback_pending");
   }
-  if (!written) {
-    diagnostic("write.unconfirmed");
-    return false;
-  }
-  const observed = official ? candidate.title : readObservedTitle(identified);
-  if (observed !== candidate.title) {
-    diagnostic("readback.mismatch");
-    return false;
-  }
-  diagnostic("readback.confirmed");
-  const result = await ack(rpc, state, candidate, observed);
-  if (!result?.accepted) diagnostic("ack.rejected");
-  return result?.accepted === true;
+  return false;
 }
 
 function hookSnapshot(identified, state) {

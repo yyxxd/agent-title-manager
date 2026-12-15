@@ -93,14 +93,7 @@ func (e *Engine) claimScoped(ctx context.Context, p claimRequest, scope string) 
 			return claimResponse{Status: status}, nil
 		}
 		if status == "claimed" {
-			if e.canary != nil {
-				var started bool
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM title_operations WHERE op_id=? AND write_started=1)`,
-					"event:"+c.ID).Scan(&started); err != nil || started {
-					return claimResponse{Status: "readback_pending"}, err
-				}
-			}
-			if waiting, err := registryNativeWriteInDoubt(ctx, tx, c.ID); err != nil || waiting {
+			if waiting, err := nativeWriteInDoubt(ctx, tx, c.ID); err != nil || waiting {
 				return claimResponse{Status: "readback_pending"}, err
 			}
 		}
@@ -118,6 +111,11 @@ func (e *Engine) claimScoped(ctx context.Context, p claimRequest, scope string) 
 			if active != "" {
 				c, status = initial, active
 				c.Revision = revision
+				if status == "claimed" {
+					if waiting, err := nativeWriteInDoubt(ctx, tx, c.ID); err != nil || waiting {
+						return claimResponse{Status: "readback_pending"}, err
+					}
+				}
 			}
 		}
 		if status != "candidate" && status != "claimed" {

@@ -101,7 +101,7 @@ func TestCanaryFreezesOldQueuesAndCannotReusePermitAfterRestart(t *testing.T) {
 	if got := call[claimResponse](t, e, "title.claim", claim); got.Status == "authorized" {
 		t.Fatal("duplicate native authorization")
 	}
-	afterRetry := e.now().Add(nativeRetryDelay + time.Millisecond)
+	afterRetry := e.now().Add(31 * time.Second)
 	e.setTestClock(func() time.Time { return afterRetry })
 	retryClaim := claim
 	retryClaim.ID, retryClaim.WriteToken = "", ""

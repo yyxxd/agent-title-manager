@@ -105,17 +105,43 @@ func (c *canaryRun) checkSubmit(ctx context.Context, tx *sql.Tx, key string, p s
 	return nil
 }
 
-func (c *canaryRun) checkModelClaim(ctx context.Context, db *sql.DB, p scopedClaimRequest) (bool, error) {
-	if p.ID != "" && p.ID != c.eventID {
-		return false, nil
+func (c *canaryRun) modelClaimStatus(ctx context.Context, db *sql.DB, p scopedClaimRequest) (string, error) {
+	authorize := p.WriteToken != ""
+	if authorize && p.ID != c.eventID || !authorize && p.ID != "" {
+		return "disabled", nil
 	}
 	ok, err := c.binding(ctx, db)
 	if !ok || err != nil {
-		return false, err
+		return "disabled", err
 	}
-	var current bool
-	err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events
-		WHERE id=? AND status IN ('candidate','claimed','applied') AND archived_revision=''
-		AND (?=base OR ?=title))`, c.eventID, p.CurrentTitle, p.CurrentTitle).Scan(&current)
-	return current && c.live(), err
+	var status string
+	err = db.QueryRowContext(ctx, `SELECT status FROM events WHERE id=? AND archived_revision=''
+		AND (?=base OR ?=title)`, c.eventID, p.CurrentTitle, p.CurrentTitle).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) && !authorize && p.CurrentTitle == c.target.BeforeTitle {
+		var pending bool
+		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM event_inbox WHERE idempotency_key=?
+			AND status IN ('received','queued','processing'))`, c.inboxKey()).Scan(&pending)
+		if pending && err == nil && c.live() {
+			return "pending", nil
+		}
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	if err != nil || !c.live() {
+		return "disabled", err
+	}
+	switch status {
+	case "candidate", "claimed":
+		return "", nil
+	case "received", "queued", "running":
+		if !authorize {
+			return "pending", nil
+		}
+	case "applied", "failed", "kept", "stale", "interrupted", "needs_review":
+		if !authorize {
+			return status, nil
+		}
+	}
+	return "disabled", nil
 }

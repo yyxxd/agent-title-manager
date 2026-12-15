@@ -89,14 +89,15 @@ func (e *Engine) refreshRegistryReceiptPage(ctx context.Context, after int64) (i
 	return next, nil
 }
 
-func registryNativeWriteInDoubt(ctx context.Context, q queryer, eventID string) (bool, error) {
+func nativeWriteInDoubt(ctx context.Context, q queryer, eventID string) (bool, error) {
 	tracked, err := registryRecoveredEvent(ctx, q, eventID)
-	if err != nil || !tracked {
+	if err != nil {
 		return false, err
 	}
 	var started bool
-	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM title_operations WHERE op_id=? AND write_started=1 AND readback_confirmed=0)`,
-		"event:"+eventID).Scan(&started)
+	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM title_operations WHERE op_id=?
+		AND (write_started=1 OR attempts>0) AND readback_confirmed=0 AND (source_scope<>'' OR ?))`,
+		"event:"+eventID, tracked).Scan(&started)
 	return started, err
 }
 

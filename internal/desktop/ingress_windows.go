@@ -106,7 +106,7 @@ func (s *Service) pluginEvent(ctx context.Context, method string, params json.Ra
 		return s.backend.Engine(ctx, method, canonical)
 	}
 	if method != "event.submit" {
-		if method == "title.claim" {
+		if method == "title.claim" && fieldString(fields, "id") == "" && fieldString(fields, "writeToken") == "" {
 			session := fieldString(fields, "sessionId")
 			pending := false
 			if s.backend.InboxPending != nil {
@@ -119,7 +119,7 @@ func (s *Service) pluginEvent(ctx context.Context, method string, params json.Ra
 				pending = s.ingress.sessionPending(agent, session)
 			}
 			if pending {
-				return map[string]any{"candidate": nil, "status": "ingress_pending"}, nil
+				return map[string]any{"candidate": nil, "status": "pending"}, nil
 			}
 		}
 		canonical, err := canonicalParams(fields, "agent", "sessionId", "currentTitle", "revision", "id", "observedTitle", "sourceScope", "writeToken", "nativeWriteProtocol")

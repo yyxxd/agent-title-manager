@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryFixtureMode, canaryMode, observeSession, readInput, readRuntime, hostSessionHint, requestCandidate, sourceScope, submitEvent, submitNative, textOf, validCandidate } from "./client.mjs";
+import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryFixtureMode, canaryMode, observeSession, readInput, readRuntime, hostSessionHint, sourceScope, submitEvent, submitNative, textOf, waitCandidate } from "./client.mjs";
 import { identify, originalGoal, readObservedTitle, snapshot } from "./transcript.mjs";
 
 const START_SOURCES = new Set(["startup", "resume", "fork"]);
@@ -55,7 +55,7 @@ async function confirm(input, identified, rpc) {
   } while (true);
 }
 
-export async function handleClaude(mode, input, rpc, runBackground = background, configDir) {
+export async function handleClaude(mode, input, rpc, runBackground = background, configDir, polling) {
   const identified = identify(input, configDir);
   if (!identified) return {};
   if (mode === "confirm") {
@@ -90,8 +90,14 @@ export async function handleClaude(mode, input, rpc, runBackground = background,
   if (!state?.revision) return {};
   const { sessionId, revision, currentTitle } = state;
   const scoped = { ...state, sourceScope: sourceScope(identified.configDir) };
-  const { candidate } = (await requestCandidate(rpc, scoped)) ?? {};
-  if (!validCandidate(candidate, state)) return {};
+  const fresh = () => {
+    const current = snapshot(identified, input);
+    return current?.revision === revision && current.currentTitle === currentTitle;
+  };
+  const { candidate, status } = await waitCandidate(rpc, scoped,
+    { resume: true, timeout: 1200, initialInterval: 150, ...polling, fresh });
+  if (status === "timed_out") process.stderr.write("Claude title candidate timed out; the next hook can recover the pending event.\n");
+  if (!candidate) return {};
   if (!await authorizeWrite(rpc, scoped, candidate)) return {};
   const latest = snapshot(identified, input);
   if (latest?.currentTitle !== currentTitle || latest?.revision !== revision || !authorizedWriteCurrent(candidate)) return {};

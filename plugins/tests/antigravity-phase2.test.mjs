@@ -106,7 +106,7 @@ test("writeTitleOfficial refuses a changed baseline without an update", async t 
   assert.equal(updates, 0);
 });
 
-test("AGY canary uses the official route once and leaves a lost result unconfirmed without file fallback", async t => {
+for (const canary of [false, true]) test(`AGY leaves a lost official result unconfirmed without file fallback (canary=${canary})`, async t => {
   const f = await transcript(t, [
     { type: "USER_INPUT", source: "USER_EXPLICIT", step_index: 1, content: "Inspect fixture" },
     { type: "PLANNER_RESPONSE", source: "MODEL", step_index: 2, content: "Fixture inspected" },
@@ -117,7 +117,7 @@ test("AGY canary uses the official route once and leaves a lost result unconfirm
   const annotations = join(f.root, "annotations");
   await mkdir(annotations);
   const stored = join(annotations, f.id + ".pbtxt");
-  await writeFile(stored, 'title:"file remains unchanged"\n');
+  await writeFile(stored, 'foo:1\n');
   let sent = 0;
   let official = "";
   const server = createServer(async (req, res) => {
@@ -139,7 +139,8 @@ test("AGY canary uses the official route once and leaves a lost result unconfirm
   const wire = JSON.stringify({ Mode: "allow-live", Target: { Agent: "antigravity", NativeID: f.id, ProjectDir: f.root },
     NativeWriteFile: f.path, NativeAdapter: { AGYAddress: "127.0.0.1:" + server.address().port, AGYSecretFile: secret } });
   await writeFile(config, wire);
-  const env = { ATM_CANARY_CONFIG: config, ATM_CANARY_PIPE: "fixture", ATM_CANARY_AUTOMATION: "1" };
+  const env = canary ? { ATM_CANARY_CONFIG: config, ATM_CANARY_PIPE: "fixture", ATM_CANARY_AUTOMATION: "1" } :
+    { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:" + server.address().port, ANTIGRAVITY_CSRF_TOKEN: "fixture-csrf" };
   for (const [key, value] of Object.entries(env)) {
     const old = process.env[key];
     process.env[key] = value;
@@ -149,8 +150,9 @@ test("AGY canary uses the official route once and leaves a lost result unconfirm
   const rpc = async (method, params) => {
     if (method === "event.eligibility") return { epoch: 0, observationVersion: "" };
     if (method === "event.submit") { submits++; return { accepted: submits === 1 }; }
-    if (method === "title.claim" && params.writeToken) return { status: "authorized",
-      canary: { sha256: createHash("sha256").update(wire).digest("hex"), expiresAt: Date.now() + 10000 } };
+    if (method === "title.claim" && params.writeToken) return { status: "authorized", ...(canary && {
+      canary: { sha256: createHash("sha256").update(wire).digest("hex"), expiresAt: Date.now() + 10000 },
+    }) };
     if (method === "title.claim") return { candidate: { id: "event", title: "Service candidate", baseTitle: "",
       revision: params.revision, writeToken: "fixture" } };
     acks++;
@@ -160,7 +162,7 @@ test("AGY canary uses the official route once and leaves a lost result unconfirm
   await processTurn(input, f.identified, snapshot(f.identified, input), rpc);
   assert.equal(sent, 1);
   assert.equal(acks, 0);
-  assert.equal(await readFile(stored, "utf8"), 'title:"file remains unchanged"\n');
+  assert.equal(await readFile(stored, "utf8"), 'foo:1\n');
 });
 
 test("writeTitleOfficial sends protocol and csrf headers", async t => {

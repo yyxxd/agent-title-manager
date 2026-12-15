@@ -244,16 +244,21 @@ test("Claude 新一轮或不同的原生标题阻止写回和确认", async t =>
   await handleClaude("confirm", { ...input, id: "claim", title: "候选", baseTitle: "" }, rpc, undefined, root);
 });
 
-test("Claude UserPromptSubmit 遇到仍在入队的候选只领取一次", async t => {
+test("Claude waits briefly for a candidate already in the durable inbox", async t => {
   const { root, input } = await claudeFixture(t);
   let claims = 0;
-  const result = await handleClaude("prompt", { ...input, hook_event_name: "UserPromptSubmit" }, async method => {
+  let elapsed = 0;
+  const background = [];
+  const result = await handleClaude("prompt", { ...input, hook_event_name: "UserPromptSubmit" }, async (method, params) => {
     assert.equal(method, "title.claim");
     claims++;
-    return { status: "ingress_pending", candidate: null };
-  }, () => assert.fail("没有候选时不启动读回观察"), root);
-  assert.deepEqual(result, {});
-  assert.equal(claims, 1);
+    if (claims === 1) return { status: "pending" };
+    if (params.writeToken) return { status: "authorized" };
+    return { candidate: { id: "late", title: "Late candidate", revision: params.revision, baseTitle: "", writeToken: fixtureToken } };
+  }, (...args) => background.push(args), root, { now: () => elapsed, pause: async ms => { elapsed += ms; } });
+  assert.equal(result.hookSpecificOutput.sessionTitle, "Late candidate");
+  assert.equal(claims, 3);
+  assert.equal(background.length, 1);
 });
 
 test("Claude 确认轮忽略宿主记账，保留附件、工具及额外上下文", async t => {
@@ -527,7 +532,7 @@ test("四个发布包都有独立 manifest 和运行入口", async () => {
     assert.equal(manifest.kind, "agent");
     assert.match(await readFile(new URL(manifest.entry, root), "utf8"), /from "\.\/client\.mjs"/);
     if (host !== "external") {
-      assert.equal(manifest.version, { antigravity: "0.4.4", codex: "0.2.7", claude: "0.2.3", pi: "0.2.3" }[id]);
+      assert.equal(manifest.version, { antigravity: "0.4.5", codex: "0.2.8", claude: "0.2.4", pi: "0.2.4" }[id]);
       for (const helper of ["orca.mjs", "orca-binding.mjs"]) {
         await assert.rejects(readFile(new URL(helper, root)), { code: "ENOENT" });
       }

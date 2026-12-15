@@ -3,6 +3,7 @@ import { closeSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import { ack, authorizedWriteCurrent, authorizeWrite, bridge, canaryFixtureMode, canaryMode, nativeOrigin, observeSession, readInput, readRuntime, safeID, hostSessionHint, sourceScope, submitEvent, submitNative, waitCandidate } from "./client.mjs";
 import { codexPathWithin, findCodex, sameCodexPath, withAppServer } from "./app-server.mjs";
 import { latestTurn, readThread, stopContext } from "./history.mjs";
@@ -59,6 +60,7 @@ export async function handleCodex(mode, input, rpc, withNative, polling) {
     return reply;
   };
   const { candidate, status } = await waitCandidate(poll, snapshot, { ...polling, resume: mode === "start" });
+  if (status === "timed_out") process.stderr.write("Codex title candidate timed out; the event remains queued for recovery.\n");
   if (!candidate) return ["applied", "kept", "locked", "disabled", "failed", "needs_review"].includes(status);
   return withNative(async call => {
     if (!(await current(call, snapshot, matches))) {
@@ -70,14 +72,19 @@ export async function handleCodex(mode, input, rpc, withNative, polling) {
     if (!await authorizeWrite(rpc, snapshot, candidate) || !await current(call, snapshot, matches) || !authorizedWriteCurrent(candidate)) return;
     try {
       await call("thread/name/set", { threadId: snapshot.sessionId, name: candidate.title });
-    } catch (error) {
-      if (!canaryMode()) throw error;
+    } catch {
       // A lost response can follow a successful write. Only read back.
     }
-    const observed = await readThread(call, snapshot.sessionId);
-    if (observed?.name === candidate.title && (!matches || matches(observed))) {
-      return (await ack(rpc, snapshot, candidate, observed.name))?.accepted === true;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await delay(250);
+      const observed = await readThread(call, snapshot.sessionId).catch(() => undefined);
+      if (!observed || matches && !matches(observed)) continue;
+      if (observed.name === candidate.title) {
+        return (await ack(rpc, snapshot, candidate, observed.name))?.accepted === true;
+      }
+      if ((observed.name ?? "") !== snapshot.currentTitle) break;
     }
+    process.stderr.write("Codex title write is awaiting independent readback.\n");
   });
 }
 

@@ -5,13 +5,9 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
-	"time"
 )
 
-const (
-	nativeRetryDelay    = 30 * time.Second
-	nativeWriteProtocol = 1
-)
+const nativeWriteProtocol = 1
 
 func (e *Engine) claimWithPermit(ctx context.Context, p scopedClaimRequest) (claimResponse, error) {
 	if e.canary != nil && e.canary.orca != nil {
@@ -22,8 +18,8 @@ func (e *Engine) claimWithPermit(ctx context.Context, p scopedClaimRequest) (cla
 
 func (e *Engine) claimWithWriter(ctx context.Context, p scopedClaimRequest) (claimResponse, error) {
 	if e.canary != nil {
-		if allowed, err := e.prepareCanaryClaim(ctx, p); err != nil || !allowed {
-			return claimResponse{Status: "disabled"}, err
+		if status, err := e.prepareCanaryClaim(ctx, p); err != nil || status != "" {
+			return claimResponse{Status: status}, err
 		}
 		if p.WriteToken != "" {
 			return transact(ctx, e.db, func(tx *sql.Tx) (claimResponse, error) {
@@ -84,12 +80,7 @@ func (e *Engine) reserveNativeClaim(ctx context.Context, tx *sql.Tx, c candidate
 		ON CONFLICT(op_id) DO UPDATE SET
 			write_token=CASE WHEN title_operations.source_version=excluded.source_version
 				AND title_operations.source_revision=excluded.source_revision
-				AND NOT (? AND title_operations.write_started=1 AND title_operations.source_scope<>''
-					AND title_operations.next_attempt_at<=excluded.updated_at AND title_operations.attempts<2)
 				THEN title_operations.write_token ELSE excluded.write_token END,
-			write_started=CASE WHEN ? AND title_operations.write_started=1 AND title_operations.source_scope<>''
-				AND title_operations.next_attempt_at<=excluded.updated_at AND title_operations.attempts<2
-				THEN 0 ELSE title_operations.write_started END,
 			source_version=excluded.source_version,source_revision=excluded.source_revision
 		WHERE title_operations.claim_state='claimed' AND title_operations.host_target=excluded.host_target
 			AND title_operations.before_title_digest=excluded.before_title_digest AND title_operations.after_title=excluded.after_title
@@ -99,7 +90,7 @@ func (e *Engine) reserveNativeClaim(ctx context.Context, tx *sql.Tx, c candidate
 		RETURNING write_token`, "event:"+c.ID, agent, session, surface, policy, DigestTitle(c.BaseTitle), c.Title,
 		nativeTarget(agent, session, scope), now.UnixMilli(), now.UnixMilli(), revision, version, scope,
 		epoch, now.Add(initialClaimWindow).UnixMilli(), rand.Text(), scope == "",
-		e.canary == nil, e.canary == nil, now.UnixMilli()).Scan(&token)
+		now.UnixMilli()).Scan(&token)
 	return token, err
 }
 
@@ -118,16 +109,16 @@ func (e *Engine) authorizeNativeWriteWith(ctx context.Context, q nativeAuthorize
 	}
 	now := e.now().UnixMilli()
 	result, err := q.ExecContext(ctx, `UPDATE title_operations AS op
-		SET write_started=1,updated_at=?,next_attempt_at=?,attempts=attempts+1
+		SET write_started=1,updated_at=?,next_attempt_at=0,attempts=attempts+1
 		WHERE op_id=? AND host_target=? AND source_scope=? AND write_token=? AND claim_state='claimed'
-		AND write_started=0 AND attempts<2 AND before_title_digest=? AND expires_at>?
+		AND write_started=0 AND attempts=0 AND before_title_digest=? AND expires_at>?
 		AND EXISTS(SELECT 1 FROM events e JOIN sessions s USING(agent,session_id)
 			JOIN ingress_observations source USING(agent,session_id)
 			WHERE e.id=? AND e.agent=? AND e.session_id=? AND e.status='claimed' AND e.title=op.after_title
 			AND s.manual=0 AND s.title=? AND s.revision=? AND s.revision=op.source_revision
 			AND s.protection_epoch=op.protection_epoch AND source.scope=op.source_scope AND source.version=op.source_version
 			AND `+currentRegistryDestination+`)`,
-		now, now+nativeRetryDelay.Milliseconds(), "event:"+p.ID, nativeTarget(p.Agent, p.SessionID, p.SourceScope), p.SourceScope, p.WriteToken,
+		now, "event:"+p.ID, nativeTarget(p.Agent, p.SessionID, p.SourceScope), p.SourceScope, p.WriteToken,
 		DigestTitle(p.CurrentTitle), now, p.ID, p.Agent, p.SessionID, p.CurrentTitle, p.Revision)
 	if err != nil {
 		return claimResponse{}, err

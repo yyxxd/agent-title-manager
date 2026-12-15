@@ -107,14 +107,14 @@ func testACPObserver(t *testing.T, home, account string) {
 
 	title, writes := "Antigravity Chat", 0
 	const target = "fixture result"
+	readOfficialTitle := mockACPTitleService(t, acpNative)
 	i := Integration{Enabled: alwaysEnabled, ReadNative: func(context.Context, string, string, string) (string, error) {
 		return "", errors.New("ACP used unscoped title read")
 	}, ReadNativeAt: func(_ context.Context, agent, id, root string) (string, error) {
 		if agent != "antigravity" || id != acpNative || !samePath(root, data) {
 			return "", fmt.Errorf("unverified native root")
 		}
-		wire, err := os.ReadFile(filepath.Join(root, "annotations", id+".pbtxt"))
-		return strings.Trim(strings.TrimSpace(strings.TrimPrefix(string(wire), "title:")), "\""), err
+		return readOfficialTitle(), nil
 	}}
 	i.ObserverProfile = t.TempDir()
 	if _, err := settlementStart(i.ObserverProfile, "acp", orcaDatabase(), now.Add(-time.Hour)); err != nil {

@@ -12,7 +12,7 @@ func TestNativePermitBundleUpgradeAfterPackageFailure(t *testing.T) {
 	m, host := testManager(t)
 	oldBundle := os.Getenv("ATM_TEST_V083_PLUGINS")
 	previous := map[string]string{"antigravity": "0.4.2", "claude": "0.2.1", "codex": "0.2.4", "pi": "0.2.1"}
-	next := map[string]string{"antigravity": "0.4.4", "claude": "0.2.3", "codex": "0.2.7", "pi": "0.2.3"}
+	next := map[string]string{"antigravity": "0.4.5", "claude": "0.2.4", "codex": "0.2.8", "pi": "0.2.4"}
 	commands := make(map[string]string)
 	for _, id := range builtinOrder {
 		if oldBundle == "" {

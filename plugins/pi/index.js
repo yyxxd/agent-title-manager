@@ -56,6 +56,7 @@ async function applySettled({ pi, rpc, ctx, signal, setName, resume, startLeaf, 
   const { candidate, status } = await waitCandidate(rpc, state, { ...polling, fresh, signal, resume: resume || canary,
     refresh: canaryMode() ? undefined : () => submitEvent(rpc, state, { signal, fresh }) });
   if (status === "failed" && !resume && fresh()) ctx.ui.notify("自动命名失败，当前标题保留。", "warning");
+  if (status === "timed_out" && !resume && fresh()) ctx.ui.notify("标题候选等待超时，已保留任务记录。", "warning");
   if (!candidate || !fresh()) return;
   if (!await authorizeWrite(rpc, state, candidate, signal) || !fresh() || !authorizedWriteCurrent(candidate)) return;
   setName(candidate.title);

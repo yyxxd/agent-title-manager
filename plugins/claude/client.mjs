@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 
 const exec = promisify(execFile);
-const terminalStatuses = new Set(["kept", "failed", "interrupted", "stale", "applied", "disabled", "locked", "needs_review", "upgrade_required"]);
+const terminalStatuses = new Set(["kept", "failed", "interrupted", "stale", "applied", "disabled", "locked", "needs_review", "upgrade_required", "readback_pending"]);
 const canaryPermits = new WeakMap();
 export const canaryMode = () => Boolean(process.env.ATM_CANARY_CONFIG || process.env.ATM_CANARY_PIPE);
 export const canaryFixtureMode = () => canaryMode() && process.env.ATM_CANARY_AUTOMATION !== "1";
@@ -149,10 +149,11 @@ export function validCandidate(candidate, snapshot) {
 }
 
 export async function waitCandidate(rpc, snapshot, options = {}) {
-  const { fresh = () => true, signal, resume = false, now = Date.now, pause = delay, refresh, timeout = 8 * 60_000 } = options;
+  const { fresh = () => true, signal, resume = false, now = Date.now, pause = delay, refresh,
+    initialInterval = 1000, timeout = 8 * 60_000 } = options;
   const started = now();
   const deadline = started + timeout;
-  let interval = 1000;
+  let interval = initialInterval;
   let refreshed = false;
   while (!signal?.aborted && fresh()) {
     const result = await requestCandidate(rpc, snapshot, signal);
@@ -166,7 +167,7 @@ export async function waitCandidate(rpc, snapshot, options = {}) {
     if (terminalStatuses.has(status)) return { status };
     const elapsed = now();
     if (resume && (status === "none" || !status)) return { status };
-    if (elapsed >= deadline) return { status: "pending" };
+    if (elapsed >= deadline) return { status: "timed_out" };
     await pause(Math.min(interval, deadline - elapsed), undefined, { signal });
     interval = Math.min(interval * 2, 20_000);
   }

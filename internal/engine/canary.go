@@ -206,23 +206,23 @@ func (c *canaryRun) binding(ctx context.Context, q queryer) (bool, error) {
 	return valid, err
 }
 
-func (e *Engine) prepareCanaryClaim(ctx context.Context, p scopedClaimRequest) (bool, error) {
+func (e *Engine) prepareCanaryClaim(ctx context.Context, p scopedClaimRequest) (string, error) {
 	c := e.canary
 	t := c.target
 	if !c.match(p.Agent, p.SessionID, p.SourceScope) || p.Revision != t.Revision ||
 		p.NativeWriteProtocol != 2 {
-		return false, nil
+		return "disabled", nil
 	}
 	if c.model != nil {
-		return c.checkModelClaim(ctx, e.db, p)
+		return c.modelClaimStatus(ctx, e.db, p)
 	}
 	if p.CurrentTitle != t.BeforeTitle && p.CurrentTitle != t.Title {
 		c.revoked.Store(true)
-		return false, nil
+		return "disabled", nil
 	}
 	c.stage.Lock()
 	defer c.stage.Unlock()
-	return transact(ctx, e.db, func(tx *sql.Tx) (bool, error) {
+	allowed, err := transact(ctx, e.db, func(tx *sql.Tx) (bool, error) {
 		if ok, err := c.binding(ctx, tx); !ok || err != nil {
 			return false, err
 		}
@@ -257,6 +257,10 @@ func (e *Engine) prepareCanaryClaim(ctx context.Context, p scopedClaimRequest) (
 			VALUES(?,?,?,?,?,?,'candidate',?,?,'auto',?,?)`, c.eventID, t.Agent, t.NativeID, t.Revision, t.BeforeTitle, t.Title, t.OrcaID, orcaBase, now, now)
 		return err == nil, err
 	})
+	if !allowed || err != nil {
+		return "disabled", err
+	}
+	return "", nil
 }
 
 // PumpCanarySync is explicit and may process only the candidate staged in this process.

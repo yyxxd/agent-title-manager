@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestCanaryAutomationUsesFormalModelAndFreezesForeignWork(t *testing.T) {
@@ -14,8 +15,11 @@ func TestCanaryAutomationUsesFormalModelAndFreezesForeignWork(t *testing.T) {
 	dir := t.TempDir()
 	seed := engineAt(t, dir, nil)
 	var requests, writes atomic.Int32
+	modelStarted, allowModel := make(chan struct{}, 1), make(chan struct{})
 	httpProvider(t, seed, func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
+		modelStarted <- struct{}{}
+		<-allowModel
 		_, _ = w.Write([]byte(usageReply))
 	})
 	settings, _, err := loadSettings(ctx, seed.db)
@@ -59,6 +63,12 @@ func TestCanaryAutomationUsesFormalModelAndFreezesForeignWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer core.Close()
+	released := false
+	defer func() {
+		if !released {
+			close(allowModel)
+		}
+	}()
 	var nativeTitle atomic.Value
 	nativeTitle.Store("")
 	core.SetCanaryNativeReadback(func(context.Context) (string, error) { return nativeTitle.Load().(string), nil })
@@ -70,8 +80,8 @@ func TestCanaryAutomationUsesFormalModelAndFreezesForeignWork(t *testing.T) {
 	if _, _, err := core.EnqueueInbox(ctx, "different", foreign.Agent, foreign.SessionID, foreign); !errors.Is(err, ErrCanaryWriteBlocked) {
 		t.Fatalf("wrong target admitted: %v", err)
 	}
-	if c := call[claimResponse](t, core, "title.claim", p); c.Candidate != nil {
-		t.Fatal("candidate was synthesized before model delivery")
+	if c := call[claimResponse](t, core, "title.claim", p); c.Status != "disabled" || c.Candidate != nil {
+		t.Fatalf("unsubmitted target was not fenced: %+v", c)
 	}
 	in := event(target.Revision, "")
 	in.Agent, in.SessionID = target.Agent, target.NativeID
@@ -88,6 +98,14 @@ func TestCanaryAutomationUsesFormalModelAndFreezesForeignWork(t *testing.T) {
 	if err != nil || duplicate {
 		t.Fatalf("enqueue %v %v", duplicate, err)
 	}
+	if c := call[claimResponse](t, core, "title.claim", p); c.Status != "pending" || c.Candidate != nil {
+		t.Fatalf("durably queued target should be pending: %+v", c)
+	}
+	foreignClaim := p
+	foreignClaim.SourceScope = "other-account"
+	if c := call[claimResponse](t, core, "title.claim", foreignClaim); c.Status != "disabled" || c.Candidate != nil {
+		t.Fatalf("wrong scope was treated as pending: %+v", c)
+	}
 	if _, duplicate, err := core.EnqueueInbox(ctx, "second", in.Agent, in.SessionID, in); err != nil || !duplicate {
 		t.Fatalf("replay enqueue %v %v", duplicate, err)
 	}
@@ -99,6 +117,16 @@ func TestCanaryAutomationUsesFormalModelAndFreezesForeignWork(t *testing.T) {
 	if result := call[accepted](t, core, "event.submit", in); !result.Accepted {
 		t.Fatalf("formal submission rejected: %+v", result)
 	}
+	select {
+	case <-modelStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("title model did not start")
+	}
+	if c := call[claimResponse](t, core, "title.claim", p); c.Status != "pending" || c.Candidate != nil {
+		t.Fatalf("in-flight model should be pending: %+v", c)
+	}
+	close(allowModel)
+	released = true
 	var claim claimResponse
 	eventually(t, func() bool {
 		claim = call[claimResponse](t, core, "title.claim", p)

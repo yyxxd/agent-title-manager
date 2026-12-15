@@ -69,7 +69,9 @@ type activeModel struct {
 
 func expireInitialClaims(ctx context.Context, tx *sql.Tx, cutoff, now int64) error {
 	_, err := tx.ExecContext(ctx, `UPDATE events SET status='stale',updated=?,decision_reason=?
-		WHERE base='' AND native_only=0 AND status IN ('candidate','claimed') AND updated<=?`,
+		WHERE base='' AND native_only=0 AND status IN ('candidate','claimed') AND updated<=?
+		AND NOT EXISTS(SELECT 1 FROM title_operations WHERE op_id='event:'||events.id AND source_scope<>''
+			AND (write_started=1 OR attempts>0) AND readback_confirmed=0)`,
 		now, "initial_claim_expired", cutoff)
 	return err
 }

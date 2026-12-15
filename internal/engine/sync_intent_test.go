@@ -174,25 +174,20 @@ func TestNativeReceiptRequiresCurrentPermitAndAccount(t *testing.T) {
 	if result, err := e.authorizeNativeWrite(t.Context(), begin); err != nil || result.Status == "authorized" {
 		t.Fatalf("duplicate authorization could write twice: %+v, %v", result, err)
 	}
-	if observed := claim(); observed.WriteToken != reissued.WriteToken {
-		t.Fatal("a reread during backoff changed the permit")
-	}
-	clock.Add(nativeRetryDelay.Milliseconds())
-	retried := claim()
-	if retried.ID != reissued.ID || retried.WriteToken == reissued.WriteToken {
-		t.Fatal("a baseline reread after backoff did not refresh the permit")
-	}
-	if result, err := e.ackScoped(t.Context(), request, "account", reissued.WriteToken); err != nil || result.Accepted {
-		t.Fatalf("previous receipt committed after retry: %+v, %v", result, err)
-	}
-	begin.WriteToken = retried.WriteToken
-	if result, err := e.authorizeNativeWrite(t.Context(), begin); err != nil || result.Status != "authorized" {
-		t.Fatalf("retry was not authorized after baseline reread: %+v, %v", result, err)
+	for _, advance := range []time.Duration{0, 31 * time.Second} {
+		clock.Add(advance.Milliseconds())
+		observed, err := e.claimScoped(t.Context(), begin.claimRequest, "account")
+		if err != nil || observed.Status != "readback_pending" || observed.Candidate != nil {
+			t.Fatalf("unknown write was offered again: %+v, %v", observed, err)
+		}
+		if result, err := e.authorizeNativeWrite(t.Context(), begin); err != nil || result.Status == "authorized" {
+			t.Fatalf("unknown write received a new permit: %+v, %v", result, err)
+		}
 	}
 	if result, err := e.ackScoped(t.Context(), request, "account"); err != nil || result.Accepted {
 		t.Fatalf("receipt without the authorized token was accepted: %+v, %v", result, err)
 	}
-	if result, err := e.ackScoped(t.Context(), request, "account", retried.WriteToken); err != nil || !result.Accepted {
+	if result, err := e.ackScoped(t.Context(), request, "account", reissued.WriteToken); err != nil || !result.Accepted {
 		t.Fatalf("current receipt did not commit: %+v, %v", result, err)
 	}
 }
