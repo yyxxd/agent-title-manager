@@ -40,6 +40,7 @@ export type SessionRecord = {
   state: string;
   reason: string;
   title: string;
+  orcaTitle?: string;
   protection: string;
   locked: boolean;
   eventId?: string;

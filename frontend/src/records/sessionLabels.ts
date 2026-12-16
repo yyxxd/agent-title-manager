@@ -1,4 +1,5 @@
 import type { PillTone } from './messages';
+import type { SessionChange } from './types';
 
 export type SideTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger';
 
@@ -62,6 +63,7 @@ export const nativeStatusMeta: Record<string, { label: string; tone: SideTone }>
   claimed: { label: '待写入', tone: 'accent' },
   readback_pending: { label: '待确认', tone: 'accent' },
   confirmed: { label: '已确认', tone: 'success' },
+  not_synced: { label: '未同步', tone: 'warning' },
   failed: { label: '写入失败', tone: 'danger' },
   invalidated: { label: '绑定失效', tone: 'warning' },
 };
@@ -96,3 +98,10 @@ export const reconcileMeta: Record<string, { label: string; tone: PillTone | 'su
   completed: { label: '已完成', tone: 'success' },
   failed: { label: '对账失败', tone: 'danger' },
 };
+
+export function changeSourceLabel(change: SessionChange): string {
+  if (change.side === 'orca') return 'Orca 改名';
+  if (change.source === 'manual') return '手动改名';
+  if (change.source === 'observed') return '外部改名';
+  return '自动改名';
+}

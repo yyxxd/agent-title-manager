@@ -12,7 +12,7 @@ import {
   sessionAuthorizedActions,
   sessionIssueSummary,
   sessionPrimaryBadge,
-  sessionTitleText,
+  sessionTitleDisplay,
   type SessionQuickAction,
 } from './sessionMessages';
 import type { SessionRecord } from './types';
@@ -40,8 +40,7 @@ export function RecordRow({
   }, [item, expanded]);
 
   const activeItem = detailSession ?? item;
-  const hasTitle = Boolean(activeItem.title.trim());
-  const titleText = sessionTitleText(activeItem);
+  const titleDisplay = sessionTitleDisplay(activeItem);
   const badge = sessionPrimaryBadge(activeItem);
   const issue = sessionIssueSummary(activeItem);
   const actions = sessionAuthorizedActions(activeItem);
@@ -65,10 +64,16 @@ export function RecordRow({
       <div className="record-main" onClick={handleMainClick}>
         <div className="record-left">
           <div className="record-title-line">
-            <span className={`record-title ${hasTitle ? '' : 'is-untitled'}`} title={titleText}>
-              {titleText}
+            {titleDisplay.originTag && <span className="record-title-origin">{titleDisplay.originTag}</span>}
+            <span className={`record-title ${titleDisplay.hasTitle ? '' : 'is-untitled'}`} title={titleDisplay.headline}>
+              {titleDisplay.headline}
             </span>
           </div>
+          {titleDisplay.nativeSubline && (
+            <div className="record-alt-title" title={titleDisplay.nativeSubline}>
+              {titleDisplay.nativeSubline}
+            </div>
+          )}
 
           <div className="record-meta tabular">
             <span className="record-agent">

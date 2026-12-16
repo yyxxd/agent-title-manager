@@ -85,8 +85,20 @@ export const reconcileStatusInfo = (status?: string): { label: string; tone: Pil
   return Object.hasOwn(reconcileMeta, code) ? reconcileMeta[code] : { label: '处理中', tone: 'neutral' };
 };
 
-export function sessionTitleText(item: Pick<SessionRecord, 'title' | 'state'>): string {
+export const isOrcaOnlySynced = (item: Pick<SessionRecord, 'orcaStatus' | 'nativeStatus'>): boolean =>
+  item.orcaStatus === 'synced' && item.nativeStatus === 'not_synced';
+
+export type SessionTitleDisplay = {
+  headline: string;
+  hasTitle: boolean;
+  originTag?: string;
+  nativeSubline?: string;
+};
+
+export function sessionTitleText(item: Pick<SessionRecord, 'title' | 'orcaTitle' | 'state'>): string {
   const title = item.title.trim();
+  const orcaTitle = item.orcaTitle?.trim() ?? '';
+  if (orcaTitle) return orcaTitle;
   if (title) return title;
   if (item.state === 'awaiting_content') return '未命名 · 等待对话正文';
   if (item.state === 'discovered') return '未命名 · 已发现会话';
@@ -94,6 +106,42 @@ export function sessionTitleText(item: Pick<SessionRecord, 'title' | 'state'>): 
   if (item.state === 'format_error') return '未命名 · 格式异常';
   if (item.state === 'identity_unverified') return '未命名 · 绑定异常';
   return '会话标题尚未生成';
+}
+
+export function sessionTitleDisplay(
+  item: Pick<SessionRecord, 'title' | 'orcaTitle' | 'state'>,
+): SessionTitleDisplay {
+  const nativeTitle = item.title.trim();
+  const orcaTitle = item.orcaTitle?.trim() ?? '';
+  if (orcaTitle) {
+    const distinctFromNative = orcaTitle !== nativeTitle;
+    return {
+      headline: orcaTitle,
+      hasTitle: true,
+      originTag: distinctFromNative ? 'Orca 标题' : undefined,
+      nativeSubline: distinctFromNative && nativeTitle ? `原生标题：${nativeTitle}` : undefined,
+    };
+  }
+  if (nativeTitle) return { headline: nativeTitle, hasTitle: true };
+  return { headline: sessionTitleText(item), hasTitle: false };
+}
+
+export function sessionDetailTitleRows(
+  item: Pick<SessionRecord, 'title' | 'orcaTitle' | 'nativeStatus' | 'state'>,
+): { label: string; value: string; isTitle?: boolean; isMuted?: boolean }[] {
+  const nativeTitle = item.title.trim();
+  const orcaTitle = item.orcaTitle?.trim() ?? '';
+  if (orcaTitle && (orcaTitle !== nativeTitle || item.nativeStatus === 'not_synced')) {
+    return [
+      { label: 'Orca 标题', value: orcaTitle, isTitle: true },
+      {
+        label: '原生标题',
+        value: nativeTitle || (item.nativeStatus === 'not_synced' ? '未同步（无原标题）' : '尚未生成'),
+        isMuted: !nativeTitle,
+      },
+    ];
+  }
+  return [{ label: '完整标题', value: sessionTitleText(item), isTitle: true }];
 }
 
 export function sessionPrimaryBadge(item: SessionRecord): { label: string; tone: PillTone } {
@@ -119,6 +167,7 @@ export function sessionPrimaryBadge(item: SessionRecord): { label: string; tone:
   if (item.orcaStatus === 'failed' || item.recoveryStatus === 'orca_failed') return { label: 'Orca 同步失败', tone: 'danger' };
   if (item.nativeStatus === 'invalidated') return { label: '绑定失效', tone: 'warning' };
   if (item.orcaStatus === 'blocked') return { label: '同步受阻', tone: 'warning' };
+  if (isOrcaOnlySynced(item)) return { label: '原生未同步', tone: 'warning' };
   if (rec && item.recoveryStatus !== 'completed' && item.recoveryStatus !== 'kept') {
     return { label: rec.label, tone: rec.tone === 'success' ? 'accent' : rec.tone };
   }
@@ -184,6 +233,7 @@ export function sessionIssueSummary(
   }
   if (item.nativeStatus === 'invalidated') return { text: '原生端会话绑定已失效', tone: 'warning' };
   if (item.orcaStatus === 'blocked') return { text: '两端标题不一致，暂无法自动同步', tone: 'warning' };
+  if (isOrcaOnlySynced(item)) return { text: '仅已同步至 Orca，原生标题未同步', tone: 'warning' };
   if (rec?.summary && item.recoveryStatus !== 'completed') return { text: rec.summary, tone: 'neutral' };
   if (item.state === 'awaiting_content') return { text: specificReason ?? '等待首轮对话正文写入', tone: 'neutral' };
   return null;

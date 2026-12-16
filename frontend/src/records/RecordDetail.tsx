@@ -7,27 +7,22 @@ import { formatCompactTime, fullTimeTooltip } from './messages';
 import { RecordAttemptsTable } from './RecordAttemptsTable';
 import { RecordBindingsList } from './RecordBindingsList';
 import { recoveryStatusBadge, recoveryStatusLabel } from './recoveryMessages';
+import { changeSourceLabel } from './sessionLabels';
 import {
   entryLabel,
   formatCompactTimeMs,
   fullTimeMsTooltip,
+  isOrcaOnlySynced,
   namingStatusLabel,
   nativeStatusInfo,
   orcaStatusInfo,
   protectionText,
   registryReasonText,
   resolveLegacyCodeText,
+  sessionDetailTitleRows,
   sessionStateLabel,
-  sessionTitleText,
 } from './sessionMessages';
-import type { SessionChange, SessionDetailResponse, SessionRecord } from './types';
-
-function changeSourceLabel(change: SessionChange): string {
-  if (change.side === 'orca') return 'Orca 改名';
-  if (change.source === 'manual') return '手动改名';
-  if (change.source === 'observed') return '外部改名';
-  return '自动改名';
-}
+import type { SessionDetailResponse, SessionRecord } from './types';
 
 export function RecordDetail({
   id,
@@ -117,9 +112,14 @@ export function RecordDetail({
   const orcaInfo = orcaStatusInfo(session.orcaStatus);
   const recLabel = recoveryStatusLabel(session.recoveryStatus, session.agent);
   const recBadge = recoveryStatusBadge(session);
+  const titleRows = sessionDetailTitleRows(session);
   const stateDisplay =
-    !session.locked && !session.protection && session.state === 'ready' && recBadge && session.recoveryStatus !== 'completed'
-      ? recBadge.label
+    !session.locked && !session.protection && session.state === 'ready'
+      ? isOrcaOnlySynced(session)
+        ? '原生未同步'
+        : recBadge && session.recoveryStatus !== 'completed'
+          ? recBadge.label
+          : sessionStateLabel(session.state)
       : sessionStateLabel(session.state);
   const eligibilityText = protText ? `${protText} · ${namingLabel}` : namingLabel;
   const firstSeenText = formatCompactTimeMs(session.firstSeenAt);
@@ -130,10 +130,14 @@ export function RecordDetail({
       <section className="record-detail-section">
         <h3 className="record-detail-heading">会话与分端状态</h3>
         <dl className="record-info-grid">
-          <div className="record-info-row">
-            <dt>完整标题</dt>
-            <dd className="record-info-title">{sessionTitleText(session)}</dd>
-          </div>
+          {titleRows.map((row) => (
+            <div className="record-info-row" key={row.label}>
+              <dt>{row.label}</dt>
+              <dd className={row.isTitle ? 'record-info-title' : row.isMuted ? 'record-info-muted' : undefined}>
+                {row.value}
+              </dd>
+            </div>
+          ))}
 
           {session.suggestedTitle && (
             <div className="record-info-row">
