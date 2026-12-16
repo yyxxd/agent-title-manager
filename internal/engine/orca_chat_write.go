@@ -36,10 +36,10 @@ func orcaChatGeneration(ctx context.Context, q queryer, agent, native, orca, sco
 func reserveOrcaChat(ctx context.Context, tx *sql.Tx, p submission, id string, epoch, now int64) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO title_operations(op_id,agent,session_id,surface,policy_id,ownership_state,
 		before_title_digest,after_title,host_target,before_origin,claim_state,created_at,updated_at,source_revision,source_scope,
-		protection_epoch,expires_at,write_token)
-		VALUES(?,?,?,'orca',?,'atm_owned',?,'',?,?,'claimed',?,?,?,?,?,?,?)`,
+		protection_epoch,expires_at,write_token,host_revision)
+		VALUES(?,?,?,'orca',?,'atm_owned',?,'',?,?,'claimed',?,?,?,?,?,?,?,?)`,
 		"orca:"+id, p.Agent, p.SessionID, p.orcaWriter.Writer, DigestTitle(*p.OrcaTitle), p.orcaWriter.TargetIdentity,
-		p.OrcaOrigin, now, now, p.Revision, p.orcaWriter.Scope, epoch, now+syncIntentLifetime.Milliseconds(), p.orcaGeneration)
+		p.OrcaOrigin, now, now, p.Revision, p.orcaWriter.Scope, epoch, now+syncIntentLifetime.Milliseconds(), p.orcaGeneration, p.orcaWriter.HostRevision)
 	return err
 }
 
@@ -60,7 +60,10 @@ func prepareOrcaChatCandidate(ctx context.Context, tx *sql.Tx, id, title string,
 }
 
 func (job syncJob) checkChatGeneration(ctx context.Context, q queryer) error {
-	generation, err := orcaChatGeneration(ctx, q, job.agent, job.sessionID, job.orcaID, job.scope, job.revision, job.operationID())
+	if job.hostRevision == "" {
+		return ErrSyncStale
+	}
+	generation, err := orcaChatGeneration(ctx, q, job.agent, job.sessionID, job.orcaID, job.scope, job.hostRevision, job.operationID())
 	if err == sql.ErrNoRows || err == nil && generation != job.chatGeneration {
 		return ErrSyncStale
 	}
@@ -83,8 +86,8 @@ func finishOrcaChat(ctx context.Context, tx *sql.Tx, job syncJob, now int64) err
 }
 
 type OrcaChatSyncIntent struct {
-	Writer                                OrcaChatWriter
-	Target, Scope, Revision, NativeBefore string
+	Writer                                              OrcaChatWriter
+	Target, Scope, Revision, HostRevision, NativeBefore string
 }
 
 func OrcaChatSync(ctx context.Context) (OrcaChatSyncIntent, bool) {
@@ -92,7 +95,7 @@ func OrcaChatSync(ctx context.Context) (OrcaChatSyncIntent, bool) {
 	if i == nil || i.job.chatWriter == "" {
 		return OrcaChatSyncIntent{}, false
 	}
-	return OrcaChatSyncIntent{i.job.chatWriter, i.job.chatTarget, i.job.scope, i.job.revision, i.job.nativeBefore}, true
+	return OrcaChatSyncIntent{i.job.chatWriter, i.job.chatTarget, i.job.scope, i.job.revision, i.job.hostRevision, i.job.nativeBefore}, true
 }
 
 // InspectOrcaChatEndpoint accepts readback from two distinct title sources.

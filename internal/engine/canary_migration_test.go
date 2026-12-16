@@ -59,6 +59,7 @@ func TestCanaryRequiresExplicitMigrationWithoutStartupRecovery(t *testing.T) {
 		DROP TABLE session_registry_cutover;
 		DROP TABLE session_sources;
 		DROP TABLE session_reconciles;
+		ALTER TABLE title_operations DROP COLUMN host_revision;
 		PRAGMA user_version=24;`)
 	if err != nil {
 		t.Fatal(err)
@@ -102,6 +103,7 @@ func TestCanaryMigrationPreservesV26RegistryQueue(t *testing.T) {
 			due INTEGER NOT NULL, done INTEGER NOT NULL, attempts INTEGER NOT NULL,
 			PRIMARY KEY(source_id,session_id));
 		INSERT INTO session_recovery_attempts VALUES('source','fixture','round',100,1,3);
+		ALTER TABLE title_operations DROP COLUMN host_revision;
 		PRAGMA user_version=26;`); err != nil {
 		t.Fatal(err)
 	}

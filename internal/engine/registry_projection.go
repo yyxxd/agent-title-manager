@@ -100,7 +100,8 @@ WITH scoped AS (
 	LEFT JOIN events chat_event ON chat_event.rowid=(SELECT ce.rowid FROM events ce
 		JOIN title_operations co ON co.op_id='orca:'||ce.id AND co.policy_id IN ` + orcaChatPolicies + `
 		WHERE r.entry='orca' AND r.verified=1 AND r.historical=0 AND r.scoped_account<>''
-		AND ce.agent=r.agent AND ce.session_id=r.scoped_id AND ce.revision=r.revision AND ce.archived_revision=''
+		AND ce.agent=r.agent AND ce.session_id=r.scoped_id AND ce.revision=co.source_revision AND ce.archived_revision=''
+		AND (co.host_revision=r.revision OR (co.host_revision='' AND ce.revision=r.revision AND co.claim_state='committed'))
 		AND ce.orca_id=(SELECT source_session FROM session_registry WHERE id=r.id)
 		AND co.write_token=r.session_key||':'||r.generation AND co.source_scope=r.scoped_account
 		ORDER BY ce.created DESC,ce.rowid DESC LIMIT 1)

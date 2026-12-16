@@ -70,6 +70,7 @@ func TestRegistryLegacyMigrationLinksHistoryAndRetainsLockAcrossRebind(t *testin
 	_, err := e.db.Exec(`
 		DROP TABLE session_recovery_attempts; DROP TABLE session_reconciles; DROP TABLE session_sources; DROP TABLE session_registry_cutover;
 		DROP TABLE session_registration_bindings; DROP TABLE session_registry;
+		ALTER TABLE title_operations DROP COLUMN host_revision;
 		PRAGMA user_version=24;
 		INSERT INTO sessions(agent,session_id,revision,title,manual,protection_reason,protection_epoch) VALUES
 			('codex','old','rev','User title',1,'manual_locked',7);

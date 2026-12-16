@@ -23,6 +23,7 @@ type Binding struct {
 	TargetIdentity                  string
 	RuntimeIdentity                 string
 	ChatWriter                      engine.OrcaChatWriter
+	NativeRevision, HostRevision    string
 	unnamedBot                      bool
 	location                        place // Private physical evidence from resolve.
 }

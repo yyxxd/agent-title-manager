@@ -126,7 +126,7 @@ func stageOrcaChat(t *testing.T, e *Engine, agent string, writer OrcaChatWriter,
 	}
 	ctx := WithOrcaIngressBinding(t.Context(), OrcaIngressEvidence{
 		Agent: agent, SessionID: p.SessionID, Revision: p.Revision, Scope: scope, OrcaID: p.OrcaID, NativeHandle: p.SessionID,
-		Surface: "chat", TargetIdentity: "pinned-target", Instance: "verified-instance", Writer: writer,
+		Surface: "chat", TargetIdentity: "pinned-target", Instance: "verified-instance", Writer: writer, HostRevision: p.Revision,
 	})
 	result, err := e.Handle(ctx, "event.submit", raw)
 	if err != nil || !result.(accepted).Accepted {

@@ -212,7 +212,7 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 		}
 		if b, ok := OrcaIngressBinding(ctx); e.canary == nil && ok &&
 			b.Writer.Covers(p.Agent) && verifiedOrcaChat(b, p) && !unverifiedOrcaWriter(ctx, p, scope) {
-			generation, err := orcaChatGeneration(ctx, tx, p.Agent, p.SessionID, p.OrcaID, scope, p.Revision, "")
+			generation, err := orcaChatGeneration(ctx, tx, p.Agent, p.SessionID, p.OrcaID, scope, b.HostRevision, "")
 			if errors.Is(err, sql.ErrNoRows) || e.syncer == nil {
 				return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, orcaWriterUnverified)
 			}

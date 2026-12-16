@@ -73,7 +73,7 @@ func (e *Engine) nextSync() (*syncJob, error) {
 			CASE WHEN o.claim_state='claimed' THEN o.attempts ELSE 0 END,
 			CASE WHEN o.claim_state='claimed' THEN o.expires_at ELSE 0 END,
 			CASE WHEN o.policy_id IN `+orcaChatPolicies+` THEN o.policy_id ELSE '' END,
-			coalesce(o.write_token,''),coalesce(o.host_target,''),e.base
+			coalesce(o.write_token,''),coalesce(o.host_target,''),e.base,coalesce(o.host_revision,'')
 			FROM events e JOIN sessions s USING(agent,session_id)
 			LEFT JOIN ingress_observations src USING(agent,session_id)
 			LEFT JOIN title_operations o ON o.op_id='orca:'||e.id
@@ -81,7 +81,7 @@ func (e *Engine) nextSync() (*syncJob, error) {
 			ORDER BY e.updated,e.rowid LIMIT 1`, now, canaryEvent, canaryEvent).
 			Scan(&job.id, &job.agent, &job.sessionID, &job.orcaID, &job.expected, &job.title, &job.nativeHandle,
 				&job.revision, &job.protectionEpoch, &job.manual, &job.origin, &job.managed, &job.unnamedBot, &job.manualRetry,
-				&job.version, &job.scope, &claimed, &expired, &job.chatWriter, &job.chatGeneration, &job.chatTarget, &job.nativeBefore)
+				&job.version, &job.scope, &claimed, &expired, &job.chatWriter, &job.chatGeneration, &job.chatTarget, &job.nativeBefore, &job.hostRevision)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}

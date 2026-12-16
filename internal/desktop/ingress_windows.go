@@ -278,10 +278,14 @@ func (event pendingEvent) setBinding(binding orcasync.Binding) engine.OrcaIngres
 	} {
 		event.fields[key], _ = json.Marshal(value)
 	}
+	writer := binding.ChatWriter
+	if binding.NativeRevision != event.key.revision {
+		writer = ""
+	}
 	return engine.OrcaIngressEvidence{
 		Agent: event.key.agent, SessionID: event.key.session, Revision: event.key.revision, Scope: event.sourceScope(),
 		OrcaID: binding.ID, NativeHandle: binding.Handle, Surface: binding.Surface,
 		TargetIdentity: binding.TargetIdentity, Instance: binding.RuntimeIdentity, Bot: binding.Kind == "bot",
-		Writer: binding.ChatWriter,
+		Writer: writer, HostRevision: binding.HostRevision,
 	}
 }

@@ -33,9 +33,14 @@ func TestOrdinaryChatQueueUsesOnePinnedSend(t *testing.T) {
 	}
 }
 
-func replayPinnedChat(t *testing.T, agent, peer string) {
+func replayPinnedChat(t *testing.T, agent, peer string, hostRevisions ...string) {
 	t.Helper()
-	const orcaID, nativeID, revision = "host-chat", "native-session", "current-turn"
+	const orcaID, nativeID = "host-chat", "native-session"
+	revision, hostRevision := "current-turn", "current-turn"
+	if len(hostRevisions) != 0 {
+		hostRevision = hostRevisions[0]
+		revision = engine.DigestTitle("native transcript round " + hostRevision)
+	}
 	scope, profile := engine.DigestTitle("fixture account"), engine.DigestTitle("fixture profile")
 	mode := engine.OrcaChatForward
 	wantNative := "confirmed"
@@ -81,7 +86,10 @@ func replayPinnedChat(t *testing.T, agent, peer string) {
 		w := &verifiedOrcaChatWriter{pipe: pipe, mode: mode,
 			readOrca: func(context.Context) (orcaChatTitle, error) {
 				orcaReads.Add(1)
-				o := orcaChatTitle{ID: orcaID, Scope: scope, Revision: revision, Title: "Orca baseline", Origin: "auto"}
+				o := orcaChatTitle{ID: orcaID, Scope: scope, Revision: hostRevision, Title: "Orca baseline", Origin: "auto"}
+				if reconnect && peer == "host-turn-moved" {
+					o.Revision = "other-host-turn"
+				}
 				if reconnect && peer == "ordinary-auto-drift" {
 					o.Title = "New automatic baseline"
 				}
@@ -93,6 +101,9 @@ func replayPinnedChat(t *testing.T, agent, peer string) {
 			readNative: func(context.Context) (orcaChatTitle, error) {
 				reads := nativeReads.Add(1)
 				n := orcaChatTitle{ID: nativeID, Scope: scope, Revision: revision}
+				if reconnect && peer == "native-turn-moved" {
+					n.Revision = "other-native-turn"
+				}
 				if changed.Load() && mode == engine.OrcaChatForward && peer != "stale-native-readback" && peer != "ordinary-stale-native" {
 					if peer != "ordinary-delayed-native" || reads >= 4 {
 						n.Title = fixtureChatTitle
@@ -146,7 +157,7 @@ func replayPinnedChat(t *testing.T, agent, peer string) {
 	call(ctx, "settings.save", map[string]string{"provider": "api", "apiBaseUrl": api.URL + "/v1", "apiModel": "fixture"})
 	if err := core.ObserveSessions(ctx, engine.SessionSource{Agent: agent, Entry: "orca", Scope: profile},
 		[]engine.SessionSighting{{SessionID: orcaID, NativeID: nativeID, NativeScope: scope,
-			Revision: revision, State: "ready", Verified: true}}, nil); err != nil {
+			Revision: hostRevision, State: "ready", Verified: true}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	b := Binding{ID: orcaID, Handle: nativeID, Title: "Orca baseline", Origin: "auto", Surface: "chat"}
@@ -164,7 +175,7 @@ func replayPinnedChat(t *testing.T, agent, peer string) {
 	}
 	bound := engine.WithOrcaIngressBinding(ctx, engine.OrcaIngressEvidence{Agent: agent, SessionID: nativeID,
 		Revision: revision, Scope: scope, OrcaID: b.ID, NativeHandle: b.Handle, Surface: b.Surface,
-		TargetIdentity: b.TargetIdentity, Instance: b.RuntimeIdentity, Writer: b.ChatWriter})
+		TargetIdentity: b.TargetIdentity, Instance: b.RuntimeIdentity, Writer: b.ChatWriter, HostRevision: hostRevision})
 	var result struct{ Accepted bool }
 	err = json.Unmarshal(call(bound, "event.submit", map[string]any{"agent": agent, "sessionId": nativeID, "revision": revision,
 		"currentTitle": "", "titleOrigin": "auto", "orcaSessionId": b.ID, "orcaNativeHandle": b.Handle, "orcaTitle": b.Title, "orcaTitleOrigin": b.Origin,
@@ -174,6 +185,10 @@ func replayPinnedChat(t *testing.T, agent, peer string) {
 	}), &result)
 	if err != nil || !result.Accepted {
 		t.Fatalf("event submission: %+v %v", result, err)
+	}
+	if peer == "native-turn-moved" || peer == "host-turn-moved" {
+		assertMovedRoundUnsent(t, ctx, finished, &sends)
+		return
 	}
 	switch peer {
 	case "lock-before-frame", "rebind-before-frame", "lock-before-reply":

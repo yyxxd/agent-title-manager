@@ -49,7 +49,7 @@ func (w *verifiedOrcaChatWriter) snapshot(ctx context.Context, orca, native, sco
 		return orcaChatTitle{}, orcaChatTitle{}, ErrNativePending
 	}
 	if !w.pipe.current() || o.ID != orca || n.ID != native || o.Scope != scope || n.Scope != scope ||
-		o.Revision == "" || o.Revision != n.Revision {
+		o.Revision == "" || n.Revision == "" {
 		return orcaChatTitle{}, orcaChatTitle{}, ErrNativeStale
 	}
 	return o, n, nil
@@ -66,6 +66,7 @@ func (i *Integration) bindVerifiedChat(ctx context.Context, b *Binding, agent, n
 		b.RuntimeIdentity = w.pipe.source.RuntimeID
 		b.TargetIdentity = w.identity(agent, b.ID, native, b.Handle, scope)
 		b.ChatWriter = w.mode
+		b.NativeRevision, b.HostRevision = n.Revision, o.Revision
 	}
 }
 
@@ -93,7 +94,7 @@ func (i *Integration) syncVerifiedChat(ctx context.Context, id, expected, title,
 		if err != nil {
 			return o, n, err
 		}
-		if o.Revision != intent.Revision {
+		if n.Revision != intent.Revision || o.Revision != intent.HostRevision {
 			return o, n, engine.ErrSyncStale
 		}
 		return o, n, nil

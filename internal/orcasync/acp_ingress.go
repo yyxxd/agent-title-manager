@@ -76,11 +76,11 @@ func (i *Integration) handleACP(ctx context.Context, id, method string, fields m
 func acpIngressBinding(ctx context.Context, wire json.RawMessage, agent, session, scope string, b Binding) context.Context {
 	var revision string
 	writer := b.ChatWriter
-	if json.Unmarshal(wire, &revision) != nil || revision == "" || scope == "" {
+	if json.Unmarshal(wire, &revision) != nil || revision == "" || revision != b.NativeRevision || scope == "" {
 		writer = ""
 	}
 	return engine.WithOrcaIngressBinding(ctx, engine.OrcaIngressEvidence{
-		Agent: agent, SessionID: session, Revision: revision, Scope: scope,
+		Agent: agent, SessionID: session, Revision: revision, HostRevision: b.HostRevision, Scope: scope,
 		OrcaID: b.ID, NativeHandle: b.Handle, Surface: b.Surface,
 		TargetIdentity: b.TargetIdentity, Instance: b.RuntimeIdentity, Bot: b.Kind == "bot", Writer: writer,
 	})

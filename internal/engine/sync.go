@@ -97,7 +97,7 @@ type syncJob struct {
 	attempts                                                              int
 	expires                                                               int64
 	chatWriter                                                            OrcaChatWriter
-	chatGeneration, chatTarget, nativeBefore                              string
+	chatGeneration, chatTarget, nativeBefore, hostRevision                string
 }
 
 func (job syncJob) check(ctx context.Context, q queryer) error {
