@@ -61,9 +61,9 @@ export function withAppServer(_, read) {
 	for _, status := range []string{"completed", "inProgress"} {
 		writeFixture(t, path, `export async function latestTurn() { return {id:"native-round",status:"`+status+`"}; }`)
 		cmd := nativeTitleCommand(t.Context(), node, "codex", id, dir, "", dir, "", "", "evidence")
-		title, revision, err := readNativeTitleResult(cmd)
-		if status == "completed" && (err != nil || title != "" || revision != "native-round") {
-			t.Fatalf("wrong completed evidence: %q / %q / %v", title, revision, err)
+		result, err := readNativeTitleResult(cmd)
+		if status == "completed" && (err != nil || result.Title != "" || result.Revision != "native-round") {
+			t.Fatalf("wrong completed evidence: %+v / %v", result, err)
 		}
 		if status != "completed" && err == nil {
 			t.Fatal("unsettled turn produced write evidence")

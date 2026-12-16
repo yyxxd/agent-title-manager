@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/yyxxd/agent-title-manager/internal/engine"
@@ -26,21 +27,23 @@ func ordinaryChatName(agent string, r ordinaryNameFields, fresh bool) (origin, t
 	return titleUnknown, ""
 }
 
-type ordinaryCodexRecord struct {
+type ordinaryChatRecord struct {
 	orcaRegistryRecord
 	Name                                   ordinaryNameFields `json:"-"`
 	CreatedAt                              int64
+	Turns                                  int
 	ProviderContextBoundary, LegacyAlias   json.RawMessage
 	Account, Workspace, Link, HostRevision string
-	NativeRevision                         string
+	NativeRevision, RoundContent           string
+	TitleRoot, TranscriptRoot              string
 }
 
-func (r ordinaryCodexRecord) physicalID() string {
+func (r ordinaryChatRecord) physicalID() string {
 	return engine.DigestTitle(r.Account + "\x00" + r.Workspace + "\x00" + r.Link + "\x00" + strconv.FormatInt(r.CreatedAt, 10))
 }
 
-func readOrdinaryCodexRecord(ctx context.Context, path, id, native, scope string, since int64) (ordinaryCodexRecord, error) {
-	var r ordinaryCodexRecord
+func readOrdinaryChatRecord(ctx context.Context, path, agent, id, native, scope string, since int64) (ordinaryChatRecord, error) {
+	var r ordinaryChatRecord
 	db, err := openOrcaDatabase(path)
 	if err != nil {
 		return r, err
@@ -54,11 +57,15 @@ func readOrdinaryCodexRecord(ctx context.Context, path, id, native, scope string
 	}
 	defer tx.Rollback()
 	var raw []byte
-	if err := tx.QueryRowContext(ctx, `SELECT record_json FROM agent_session_records WHERE session_id=? AND length(record_json)<=1048576`, id).Scan(&raw); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT record_json, `+ordinaryCompletedTurns+` FROM agent_session_records r
+		WHERE session_id=? AND length(record_json)<=1048576`, id).Scan(&raw, &r.Turns); err != nil {
 		return r, err
 	}
-	if err := decodeOrdinaryCodexRecord(raw, &r, id, native, scope, since); err != nil {
+	if err := decodeOrdinaryChatRecord(raw, &r, path, agent, id, native, scope, since); err != nil {
 		return r, err
+	}
+	if agent != "codex" {
+		return r, tx.Commit()
 	}
 	query, args := codexSettlementSQL(since, time.Now().UnixMilli(), "", id, 2)
 	var settled codexSettlement
@@ -72,16 +79,17 @@ func readOrdinaryCodexRecord(ctx context.Context, path, id, native, scope string
 	return r, tx.Commit()
 }
 
-func decodeOrdinaryCodexRecord(raw []byte, r *ordinaryCodexRecord, id, native, scope string, since int64) error {
-	if json.Unmarshal(raw, r) != nil || json.Unmarshal(raw, &r.Name) != nil || r.SchemaVersion != 2 || r.SessionID != id || r.Provider != "codex" ||
+func decodeOrdinaryChatRecord(raw []byte, r *ordinaryChatRecord, path, agent, id, native, scope string, since int64) error {
+	if json.Unmarshal(raw, r) != nil || json.Unmarshal(raw, &r.Name) != nil || r.SchemaVersion != 2 || r.SessionID != id || r.Provider != agent ||
 		r.Location.ExecutionHostID != "local" || r.Location.WorkspaceKind != "folder" || r.CreatedAt <= since ||
 		r.ProviderContextBoundary != nil || r.LegacyAlias != nil || len(r.ProviderHandleChain) != 1 ||
-		r.AccountHome.Variable != "CODEX_HOME" || r.LastTurn.State != "settled" || r.LastTurn.Outcome != "success" || r.LastTurn.At < r.CreatedAt {
+		r.LastTurn.State != "settled" || r.LastTurn.Outcome != "success" || r.LastTurn.At < r.CreatedAt {
 		return ErrUnverifiedOrcaPeer
 	}
 	var identity struct {
 		Location            struct{ WorkspaceID string }
 		ProviderHandleChain []struct{ Origin, LinkID string }
+		LastTurn            struct{ Prompt, Reply string }
 	}
 	if json.Unmarshal(raw, &identity) != nil || len(identity.ProviderHandleChain) != 1 {
 		return ErrUnverifiedOrcaPeer
@@ -89,10 +97,20 @@ func decodeOrdinaryCodexRecord(raw []byte, r *ordinaryCodexRecord, id, native, s
 	h := r.ProviderHandleChain[0].Handle
 	l := identity.ProviderHandleChain[0]
 	r.Account, r.Workspace, r.Link = r.AccountHome.Path, identity.Location.WorkspaceID, l.LinkID
-	if h.Transport != "codex-app-server" || h.Agent != "codex" || h.NativeID != native || registryNativeID("codex", h) != native ||
-		l.Origin != "created" || !sessionID.MatchString(r.Workspace) || !sessionID.MatchString(r.Link) ||
-		!localAccountPath(r.Account) || validateAccountDirectory(r.Account) != nil || nativeScopeDigest(r.Account) != scope {
+	transport := map[string]string{"codex": "codex-app-server", "claude": "claude-sdk", "antigravity": "acp"}[agent]
+	if transport == "" || h.Transport != transport || h.Agent != agent || h.NativeID != native || registryNativeID(agent, h) != native ||
+		l.Origin != "created" || !sessionID.MatchString(r.Workspace) || !sessionID.MatchString(r.Link) {
 		return ErrNativeStale
+	}
+	if err := r.bindAccount(path, agent, native, scope); err != nil {
+		return err
+	}
+	if agent != "codex" {
+		prompt, reply := strings.TrimSpace(identity.LastTurn.Prompt), strings.TrimSpace(identity.LastTurn.Reply)
+		if prompt == "" || reply == "" {
+			return ErrNativePending
+		}
+		r.RoundContent = engine.DigestTitle(prompt) + engine.DigestTitle(reply)
 	}
 	r.HostRevision = engine.DigestTitle(strconv.FormatInt(r.LastTurn.At, 10))
 	for _, rev := range []string{r.LastTurn.TurnID, r.LastTurn.ID} {
@@ -101,6 +119,23 @@ func decodeOrdinaryCodexRecord(raw []byte, r *ordinaryCodexRecord, id, native, s
 			break
 		}
 	}
+	return nil
+}
+
+func (r *ordinaryChatRecord) bindAccount(path, agent, native, scope string) error {
+	if agent == "antigravity" {
+		location, err := locateACPRecord(path, native, true, r.orcaRegistryRecord)
+		if err != nil || location.Scope != scope || location.TitleRoot == "" || location.TranscriptRoot == "" {
+			return ErrNativeStale
+		}
+		r.TitleRoot, r.TranscriptRoot = location.TitleRoot, location.TranscriptRoot
+		return nil
+	}
+	variable := map[string]string{"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR"}[agent]
+	if r.AccountHome.Variable != variable || !localAccountPath(r.Account) || validateAccountDirectory(r.Account) != nil || nativeScopeDigest(r.Account) != scope {
+		return ErrNativeStale
+	}
+	r.TitleRoot = r.Account
 	return nil
 }
 

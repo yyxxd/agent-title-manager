@@ -107,6 +107,12 @@ func run() error {
 				registry.Go(func() { core.RunRegistryReceipts(ctx) })
 				defer registry.Wait()
 				desktop.RunObservers(ctx, plugins.Changes,
+					desktop.Observer{Name: "Orca title provenance", Select: func(ctx context.Context) (string, error) {
+						if orca.Active(ctx, "codex") || orca.Active(ctx, "claude") || orca.Active(ctx, "antigravity") {
+							return dir, nil
+						}
+						return "", nil
+					}, Run: func(ctx context.Context, _ string) error { return orca.WatchOrdinaryNames(ctx) }},
 					desktop.Observer{Name: "Antigravity Desktop", Select: plugins.DesktopObserverEntry, Run: plugins.RunDesktopObserver},
 					desktop.Observer{Name: "Orca Codex", Select: func(ctx context.Context) (string, error) {
 						if !orca.Active(ctx, "codex") {

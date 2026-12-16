@@ -137,21 +137,27 @@ func (m *Manager) readNativeTitleAt(ctx context.Context, agent, id, root, transc
 	return adapterTitle(ctx, node, agent, id, dir, "", root, "", transcriptRoot)
 }
 
-func (m *Manager) ReadSettledTitleAt(ctx context.Context, agent, id, root string) (title, revision string, err error) {
-	if agent != "codex" || !filepath.IsAbs(root) {
-		return "", "", ErrNativePending
+type SettledNativeTitle struct {
+	Title, Revision, RoundContent string
+	CompletedAt                   int64
+}
+
+func (m *Manager) ReadSettledTitleAt(ctx context.Context, agent, id, root, transcriptRoot string) (SettledNativeTitle, error) {
+	if (agent != "codex" && agent != "claude" && agent != "antigravity") || !filepath.IsAbs(root) ||
+		agent == "antigravity" && !filepath.IsAbs(transcriptRoot) {
+		return SettledNativeTitle{}, ErrNativePending
 	}
 	dir, err := m.observerPackage(ctx, agent)
 	if err != nil || dir == "" {
-		return "", "", ErrNativePending
+		return SettledNativeTitle{}, ErrNativePending
 	}
 	node, err := m.findExecutable("node.exe", true)
 	if err != nil {
-		return "", "", err
+		return SettledNativeTitle{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	cmd := nativeTitleCommand(ctx, node, agent, id, dir, "", root, "", "", "evidence")
+	cmd := nativeTitleCommand(ctx, node, agent, id, dir, "", root, "", transcriptRoot, "evidence")
 	return readNativeTitleResult(cmd)
 }
 
@@ -169,24 +175,25 @@ func nativeTitleCommand(ctx context.Context, node, agent, sessionID, adapterDir,
 }
 
 func nativeTitleResult(cmd *exec.Cmd) (string, error) {
-	title, _, err := readNativeTitleResult(cmd)
-	return title, err
+	result, err := readNativeTitleResult(cmd)
+	return result.Title, err
 }
 
-func readNativeTitleResult(cmd *exec.Cmd) (string, string, error) {
+func readNativeTitleResult(cmd *exec.Cmd) (SettledNativeTitle, error) {
 	wire, err := cmd.Output()
 	if err != nil {
-		return "", "", ErrNativePending
+		return SettledNativeTitle{}, ErrNativePending
 	}
 	var reply struct {
-		Title    *string `json:"title"`
-		Revision string  `json:"revision"`
+		Title *string `json:"title"`
+		SettledNativeTitle
 	}
 	if len(wire) > 8192 || !utf8.Valid(wire) || json.Unmarshal(wire, &reply) != nil || reply.Title == nil ||
 		len(*reply.Title) > 2048 || !utf8.ValidString(*reply.Title) || strings.IndexFunc(*reply.Title, unicode.IsControl) >= 0 {
-		return "", "", errors.New("原生适配器未返回已核验标题")
+		return SettledNativeTitle{}, errors.New("原生适配器未返回已核验标题")
 	}
-	return *reply.Title, reply.Revision, nil
+	reply.SettledNativeTitle.Title = *reply.Title
+	return reply.SettledNativeTitle, nil
 }
 
 func withoutNodeInjection(env []string) []string {

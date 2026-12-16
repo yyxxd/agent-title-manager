@@ -15,7 +15,8 @@ type openOrcaChatWriter func(context.Context, string, string, string, string, st
 
 type orcaChatTitle struct {
 	ID, Scope, Revision, Title, Origin string
-	NativeRevision                     string
+	NativeRevision, RoundContent       string
+	CompletedAt                        int64
 	Locked                             bool
 }
 
@@ -55,10 +56,19 @@ func (w *verifiedOrcaChatWriter) snapshot(ctx context.Context, orca, native, sco
 		return orcaChatTitle{}, orcaChatTitle{}, ErrNativePending
 	}
 	if !w.pipe.current() || o.ID != orca || n.ID != native || o.Scope != scope || n.Scope != scope ||
-		o.Revision == "" || n.Revision == "" || w.physical != "" && o.NativeRevision != n.Revision {
+		o.Revision == "" || n.Revision == "" || w.physical != "" && !sameOrdinarySettledRound(o, n) {
 		return orcaChatTitle{}, orcaChatTitle{}, ErrNativeStale
 	}
 	return o, n, nil
+}
+
+func sameOrdinarySettledRound(host, native orcaChatTitle) bool {
+	if host.NativeRevision != "" {
+		return host.NativeRevision == native.Revision
+	}
+	delta := host.CompletedAt - native.CompletedAt
+	return host.RoundContent != "" && host.RoundContent == native.RoundContent && host.CompletedAt > 0 && native.CompletedAt > 0 &&
+		delta >= -5000 && delta <= 5000
 }
 
 func (i *Integration) bindVerifiedChat(ctx context.Context, b *Binding, agent, native, scope string) {
@@ -69,7 +79,8 @@ func (i *Integration) bindVerifiedChat(ctx context.Context, b *Binding, agent, n
 	defer w.pipe.close()
 	o, n, err := w.snapshot(ctx, b.ID, native, scope)
 	if err == nil && !o.Locked && !n.Locked && w.mode.Covers(agent) && o.Title == b.Title && o.Origin == titleAuto &&
-		o.Origin == b.Origin && (w.physical == "" || n.Title == "") {
+		(b.Origin == titleAuto || w.physical != "" && b.Origin == titleUnknown) && (w.physical == "" || n.Title == "") {
+		b.Origin = titleAuto
 		b.RuntimeIdentity = w.pipe.source.RuntimeID
 		b.TargetIdentity = w.identity(agent, b.ID, native, b.Handle, scope)
 		b.ChatWriter = w.mode

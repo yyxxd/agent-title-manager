@@ -53,14 +53,33 @@ func TestOrdinaryCodexReadsSameSettledHostAndProviderTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := readOrdinaryCodexRecord(t.Context(), path, id, id, nativeScopeDigest(account), at-3)
+	got, err := readOrdinaryChatRecord(t.Context(), path, "codex", id, id, nativeScopeDigest(account), at-3)
 	if err != nil || got.HostRevision != engine.DigestTitle(strconv.FormatInt(at, 10)) || got.NativeRevision != "provider-turn-9" {
 		t.Fatalf("settlement proof missing: %v", err)
 	}
 	if _, err := db.Exec(`INSERT INTO journal_items VALUES(?,'turn','completed',?,'other-turn',?,'other-turn')`, id, at, id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readOrdinaryCodexRecord(t.Context(), path, id, id, nativeScopeDigest(account), at-3); err == nil {
+	if _, err := readOrdinaryChatRecord(t.Context(), path, "codex", id, id, nativeScopeDigest(account), at-3); err == nil {
 		t.Fatal("ambiguous settlement was accepted")
+	}
+}
+
+func TestOrdinaryRoundPairNeedsContentAndTimeOrNativeTurnID(t *testing.T) {
+	const at = 1786250468000
+	n := orcaChatTitle{Revision: "native-rev", RoundContent: "exact-prompt-and-reply", CompletedAt: at}
+	for _, tc := range []struct {
+		host orcaChatTitle
+		want bool
+	}{
+		{host: orcaChatTitle{NativeRevision: "native-rev"}, want: true},
+		{host: orcaChatTitle{RoundContent: n.RoundContent, CompletedAt: at + 100}, want: true},
+		{host: orcaChatTitle{RoundContent: n.RoundContent, CompletedAt: at + 5001}},
+		{host: orcaChatTitle{RoundContent: "different reply", CompletedAt: at}},
+		{host: orcaChatTitle{NativeRevision: "other-turn", RoundContent: n.RoundContent, CompletedAt: at}},
+	} {
+		if got := sameOrdinarySettledRound(tc.host, n); got != tc.want {
+			t.Fatalf("settled round match: got %t, want %t", got, tc.want)
+		}
 	}
 }

@@ -2,56 +2,108 @@ package orcasync
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
+	"time"
 
 	"github.com/yyxxd/agent-title-manager/internal/engine"
+	"github.com/yyxxd/agent-title-manager/internal/pluginmgr"
 )
 
 // EnableOrdinaryChat attaches the pinned Windows writer. Each provider has
 // to supply a trusted match between the host settlement and its native turn.
-func (i *Integration) EnableOrdinaryChat(readNative func(context.Context, string, string, string) (string, string, error)) {
+type scopedSettlementReader func(context.Context, string, string, string, string) (pluginmgr.SettledNativeTitle, error)
+
+func (i *Integration) EnableOrdinaryChat(readNative scopedSettlementReader) {
+	i.ordinaryNames = &ordinaryNameWatch{}
 	i.chat = func(ctx context.Context, agent, id, native, handle, scope string) (*verifiedOrcaChatWriter, error) {
-		if agent != "codex" || !i.Active(ctx, agent) || !nativeID.MatchString(id) || !nativeID.MatchString(native) || handle != native || scope == "" || readNative == nil {
+		if !engine.RequiresOrcaWriterProof(agent) || !i.Active(ctx, agent) || !validACPDomainID(id) || !nativeID.MatchString(native) || handle != native || scope == "" || readNative == nil {
 			return nil, ErrUnverifiedOrcaPeer
 		}
-		return openOrdinaryCodex(ctx, id, native, scope, readNative)
+		return openOrdinaryChat(ctx, agent, id, native, scope, i.ordinaryNames, readNative)
 	}
 }
 
-func openOrdinaryCodex(ctx context.Context, id, native, scope string, readNative func(context.Context, string, string, string) (string, string, error)) (*verifiedOrcaChatWriter, error) {
+func openOrdinaryChat(ctx context.Context, agent, id, native, scope string, names *ordinaryNameWatch, readNative scopedSettlementReader) (*verifiedOrcaChatWriter, error) {
 	path := orcaDatabase()
 	profile := filepath.Dir(path)
 	p, err := openOrdinaryOrcaPipe(ctx, profile)
 	if err != nil {
 		return nil, err
 	}
-	baseline, err := readOrdinaryCodexRecord(ctx, path, id, native, scope, p.startedAt)
+	baseline, err := readOrdinaryChatRecord(ctx, path, agent, id, native, scope, p.startedAt)
 	if err != nil {
 		p.close()
 		return nil, ErrUnverifiedOrcaPeer
 	}
 	physical := baseline.physicalID()
-	return &verifiedOrcaChatWriter{pipe: p, mode: engine.OrcaChatForward, acceptMatchingReply: true,
+	mode := engine.OrcaChatForward
+	if agent == "antigravity" {
+		mode = engine.OrcaChatOnly
+	}
+	return &verifiedOrcaChatWriter{pipe: p, mode: mode, acceptMatchingReply: true,
 		physical: physical, registryScope: nativeScopeDigest(profile),
 		readOrca: func(ctx context.Context) (orcaChatTitle, error) {
 			if err := p.verifyFolder(ctx, baseline.Workspace); err != nil {
 				return orcaChatTitle{}, err
 			}
-			row, err := readOrdinaryCodexRecord(ctx, path, id, native, scope, p.startedAt)
-			if err != nil || row.physicalID() != physical {
+			row, err := readOrdinaryChatRecord(ctx, path, agent, id, native, scope, p.startedAt)
+			if err != nil || row.physicalID() != physical || row.TitleRoot != baseline.TitleRoot || row.TranscriptRoot != baseline.TranscriptRoot {
 				return orcaChatTitle{}, ErrNativeStale
 			}
-			origin, title := ordinaryChatName("codex", row.Name, true)
-			return orcaChatTitle{ID: id, Scope: scope, Revision: row.HostRevision, NativeRevision: row.NativeRevision, Title: title, Origin: origin}, nil
+			origin, title := ordinaryChatName(agent, row.Name, true)
+			if origin == titleUnknown && len(row.Name.ConversationNameSource) == 0 && len(row.Name.CustomLabel) == 0 {
+				candidate := row.witnessedName()
+				if names.proves(p.incarnation, time.Now(), candidate) {
+					origin, title = titleAuto, candidate.title
+				}
+			}
+			return orcaChatTitle{ID: id, Scope: scope, Revision: row.HostRevision, NativeRevision: row.NativeRevision,
+				RoundContent: row.RoundContent, CompletedAt: row.LastTurn.At, Title: title, Origin: origin}, nil
 		},
 		readNative: func(ctx context.Context) (orcaChatTitle, error) {
-			if validateAccountDirectory(baseline.Account) != nil || nativeScopeDigest(baseline.Account) != scope {
+			if validateAccountDirectory(baseline.TitleRoot) != nil || agent != "antigravity" && nativeScopeDigest(baseline.TitleRoot) != scope {
 				return orcaChatTitle{}, ErrNativeStale
 			}
-			title, rev, err := readNative(ctx, "codex", native, baseline.Account)
-			if err != nil || !sessionID.MatchString(rev) || !validObservedTitle(title) {
+			got, err := readNative(ctx, agent, native, baseline.TitleRoot, baseline.TranscriptRoot)
+			if err != nil || !sessionID.MatchString(got.Revision) || !validObservedTitle(got.Title) {
 				return orcaChatTitle{}, ErrNativePending
 			}
-			return orcaChatTitle{ID: native, Scope: scope, Revision: rev, Title: title}, nil
+			return orcaChatTitle{ID: native, Scope: scope, Revision: got.Revision, Title: got.Title, RoundContent: got.RoundContent, CompletedAt: got.CompletedAt}, nil
 		}}, nil
+}
+
+func (i *Integration) WatchOrdinaryNames(ctx context.Context) error {
+	if i.ordinaryNames == nil {
+		return ErrUnverifiedOrcaPeer
+	}
+	path := orcaDatabase()
+	p, err := openOrdinaryOrcaPipe(ctx, filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer p.close()
+	defer func() { i.ordinaryNames.observe("", time.Now(), nil) }()
+	var result struct{ FolderWorkspaces []json.RawMessage }
+	if err := p.call(ctx, "folderWorkspace.list", struct{}{}, true, &result); err != nil {
+		return err
+	}
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		if !p.current() {
+			return ErrUnverifiedOrcaPeer
+		}
+		now := time.Now()
+		rows, err := readOrdinaryNameObservations(ctx, path, p.startedAt, now)
+		if err != nil {
+			return err
+		}
+		i.ordinaryNames.observe(p.incarnation, now, rows)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-tick.C:
+		}
+	}
 }

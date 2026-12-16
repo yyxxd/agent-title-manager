@@ -13,6 +13,13 @@ function matchesScope(path) {
   return createHash("sha256").update(process.platform === "win32" ? canonical.toLowerCase() : canonical).digest("hex") === expectedScope;
 }
 
+function pairedRound(title, round) {
+  if (!round?.prompt || !round?.reply || !Number.isSafeInteger(round.completedAt) || round.completedAt <= 0 ||
+      !/^[A-Za-z0-9_-]{1,120}$/.test(round.revision ?? "")) return;
+  const hash = text => createHash("sha256").update(text.trim()).digest("hex");
+  return { title, revision: round.revision, roundContent: hash(round.prompt) + hash(round.reply), completedAt: round.completedAt };
+}
+
 async function readCodex() {
   if (!matchesScope(explicitRoot || hostDir)) return;
   const { findCodex, withAppServer } = await importAdapter("app-server.mjs");
@@ -51,7 +58,7 @@ function findClaudeTranscript(home) {
 }
 
 async function readClaude() {
-  const { identify, readObservedTitle } = await importAdapter("transcript.mjs");
+  const { identify, readObservedTitle, settledTitleEvidence } = await importAdapter("transcript.mjs");
   const home = explicitRoot || hostDir;
   const path = findClaudeTranscript(home);
   if (!path) return undefined;
@@ -81,15 +88,16 @@ async function readClaude() {
   }
   if (!identified) return;
   const title = readObservedTitle(session);
+  const round = evidence ? pairedRound(title, settledTitleEvidence?.(session)) : undefined;
   const after = lstatSync(session.path);
   const finalMeta = lstatSync(sidecar, { throwIfNoEntry: false });
   if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs ||
       meta?.ino !== finalMeta?.ino || meta?.size !== finalMeta?.size || meta?.mtimeMs !== finalMeta?.mtimeMs) return;
-  return title;
+  return evidence ? round : title;
 }
 
 async function readAntigravity() {
-  const { identify, locateNative, readObservedTitle } = await importAdapter("transcript.mjs");
+  const { identify, locateNative, readObservedTitle, completedTurn } = await importAdapter("transcript.mjs");
   const { transcriptPath } = await importAdapter("paths.mjs");
   const { readTitle } = await importAdapter("annotations.mjs");
   const transcript = transcriptRoot || explicitRoot;
@@ -105,7 +113,15 @@ async function readAntigravity() {
     session = locateNative(sessionId);
   }
   if (!session || !matchesScope(explicitRoot || session.appDataDir)) return;
-  return transcriptRoot ? readTitle(explicitRoot, sessionId) : readObservedTitle(session);
+  const title = transcriptRoot ? readTitle(explicitRoot, sessionId) : readObservedTitle(session);
+  if (!evidence) return title;
+  const turn = completedTurn(session);
+  if (!turn || turn.truncated) return;
+  for (let i = 0; i + 2 < turn.turns.length; i += 2) {
+    const [user, reply] = turn.turns.slice(i, i + 2);
+    if (user?.text === turn.user.text && reply?.text === turn.answer.text) return;
+  }
+  return pairedRound(title, { revision: turn.revision, prompt: turn.user.text, reply: turn.answer.text, completedAt: turn.answer.at });
 }
 
 try {

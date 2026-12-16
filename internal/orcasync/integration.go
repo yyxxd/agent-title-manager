@@ -26,9 +26,10 @@ type Integration struct {
 	RegistryNoBots         func(context.Context) bool
 	RegistrySnapshot       func() (string, error)
 
-	run    runCLI
-	origin func(context.Context, string, string, string) string
-	chat   openOrcaChatWriter
+	run           runCLI
+	origin        func(context.Context, string, string, string) string
+	chat          openOrcaChatWriter
+	ordinaryNames *ordinaryNameWatch
 }
 
 func (i *Integration) Active(ctx context.Context, agent string) bool {
