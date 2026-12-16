@@ -143,6 +143,7 @@ func (ingress *eventIngress) run(ctx context.Context, backend Backend) {
 func (event pendingEvent) forward(ctx context.Context, backend Backend, late *lateBindings) error {
 	agent := event.key.agent
 	var bound bool
+	evidence := engine.OrcaIngressEvidence{Agent: agent, SessionID: event.key.session, Revision: event.key.revision, Scope: event.sourceScope()}
 	if event.probe && backend.orcaEnabled(ctx, agent) && backend.ResolveTitleOrigin != nil {
 		timeout := 4 * time.Second
 		resolve := backend.ResolveTitleOrigin
@@ -155,7 +156,7 @@ func (event pendingEvent) forward(ctx context.Context, backend Backend, late *la
 		cancel()
 		bound = bound && backend.orcaEnabled(ctx, agent)
 		if bound {
-			event.setBinding(binding)
+			evidence = event.setBinding(binding)
 		}
 	}
 	if event.key.nativeOnly {
@@ -193,6 +194,9 @@ func (event pendingEvent) forward(ctx context.Context, backend Backend, late *la
 	params, err := event.params(bound)
 	if err != nil {
 		return err
+	}
+	if event.probe && engine.RequiresOrcaWriterProof(agent) {
+		ctx = engine.WithOrcaIngressBinding(ctx, evidence)
 	}
 	result, err := backend.Engine(ctx, "event.submit", params)
 	if err == nil && !event.key.nativeOnly && engine.EventWasAccepted(result) {

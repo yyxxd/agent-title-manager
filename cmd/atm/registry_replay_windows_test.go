@@ -160,6 +160,10 @@ func replayRegistryEntry(t *testing.T, agent, entry string) {
 			p.configure(core)
 			forwarding.Store(true)
 			service, pending = startRegistryReplayService(t, ctx, core, pipe, p, files, &forwarding)
+			if entry == "orca" && engine.RequiresOrcaWriterProof(agent) {
+				replayExpectWriterProtection(t, ctx, db, files, &calls, &orcaAttempts)
+				return
+			}
 			replayNativeWrite(t, ctx, pipe, core, p, item, files)
 		}
 		want := round
@@ -218,17 +222,6 @@ func replayRegistryEntry(t *testing.T, agent, entry string) {
 		replayAssertTitle(t, path, want)
 	}
 	replayVerifyLockAndBinding(t, ctx, pipe, core, db, p, files, wantOrca)
-}
-
-func replayInactiveState(t *testing.T, ctx context.Context, db *sql.DB, want string) {
-	t.Helper()
-	waitRegistryReplay(t, ctx, func() bool {
-		var state string
-		return db.QueryRow("SELECT state FROM session_registry").Scan(&state) == nil && state == want
-	}, "registry state "+want)
-	if count := replayCount(db, "SELECT count(*) FROM event_inbox"); count != 0 {
-		t.Fatalf("%s turn entered inbox: %d", want, count)
-	}
 }
 
 func (p registryReplaySource) reconcile(t *testing.T, ctx context.Context, core *engine.Engine) {

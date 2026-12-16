@@ -23,6 +23,19 @@ type cliFixture struct {
 	writes     int
 }
 
+func TestRegularChatWriteGuardPreservesVerifiedRead(t *testing.T) {
+	fixture := &cliFixture{t: t, title: "原标题", write: true}
+	verify := func(context.Context, place) error { return nil }
+	err := syncTitleChecked(t.Context(), fixture.run, "codex_chat", "原标题", "规范标题", verify, nil, requireVerifiedChatWriter)
+	if !errors.Is(err, ErrSkipped) || fixture.writes != 0 {
+		t.Fatalf("unverified Chat could fall back to CLI: writes=%d, err=%v", fixture.writes, err)
+	}
+	fixture.title = "规范标题"
+	if err := syncTitleChecked(t.Context(), fixture.run, "codex_chat", "原标题", "规范标题", verify, nil, requireVerifiedChatWriter); err != nil || fixture.writes != 0 {
+		t.Fatalf("read-only verification: writes=%d, err=%v", fixture.writes, err)
+	}
+}
+
 func (f *cliFixture) run(_ context.Context, args ...string) ([]byte, error) {
 	f.calls++
 	if !reflect.DeepEqual(args[len(args)-3:], []string{"--environment", "local", "--json"}) {

@@ -19,6 +19,7 @@ type Binding struct {
 	ID, Title, Origin, Handle, Kind string
 	Surface                         string
 	TargetIdentity                  string
+	RuntimeIdentity                 string
 	unnamedBot                      bool
 	location                        place // Private physical evidence from resolve.
 }

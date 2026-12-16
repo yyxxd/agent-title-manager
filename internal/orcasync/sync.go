@@ -61,6 +61,7 @@ type syncChecks struct {
 	account      func(context.Context, place) (string, error)
 	origin       func(context.Context, string, string, string) string
 	matchManaged func(context.Context, string, string, string, string) (bool, error)
+	beforeWrite  preflight
 }
 
 func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent, session, handle string, checks syncChecks) error {
@@ -167,7 +168,7 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 		}
 		identity := endpointDigest(at, agent, session, handle, nativeScopeDigest(account), checks.scope)
 		return identity, syncPlaceOrigin(ctx, at, checks), nil
-	})
+	}, checks.beforeWrite)
 }
 
 func endpointDigest(at place, agent, session, handle, accountScope, scope string) string {
@@ -188,12 +189,12 @@ func sameSyncPlace(a, b place) bool {
 }
 
 func syncTitle(ctx context.Context, run runCLI, id, expected, title string, verify preflight) error {
-	return syncTitleChecked(ctx, run, id, expected, title, verify, nil)
+	return syncTitleChecked(ctx, run, id, expected, title, verify, nil, nil)
 }
 
 type endpointCheck func(context.Context, place) (string, string, error)
 
-func syncTitleChecked(ctx context.Context, run runCLI, id, expected, title string, verify preflight, endpoint endpointCheck) error {
+func syncTitleChecked(ctx context.Context, run runCLI, id, expected, title string, verify preflight, endpoint endpointCheck, beforeWrite preflight) error {
 	rawID := strings.TrimPrefix(id, idPrefix)
 	if !sessionID.MatchString(rawID) {
 		return fmt.Errorf("%w：缺少有效 Orca 会话 ID", ErrSkipped)
@@ -241,6 +242,11 @@ func syncTitleChecked(ctx context.Context, run runCLI, id, expected, title strin
 	}
 	if *before.Title == title {
 		return nil
+	}
+	if beforeWrite != nil {
+		if err := beforeWrite(ctx, before); err != nil {
+			return err
+		}
 	}
 	writeArgs := []string{"chat", "rename", "--session", before.ID, "--name", title}
 	if before.Kind == "terminal" {

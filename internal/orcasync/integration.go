@@ -158,6 +158,8 @@ func (i *Integration) resolve(ctx context.Context, agent, session, handle, hint,
 	identity := at.BotOwner
 	if at.Kind == "terminal" {
 		identity = at.PaneKey + "/" + at.Handle
+	} else if at.Kind == "chat" && !at.Bot {
+		identity = endpointDigest(at, agent, session, handle, "", "")
 	}
 	bound := Binding{ID: id, Title: *at.Title, Origin: origin, Handle: handle, Kind: category, Surface: at.Kind, TargetIdentity: identity, unnamedBot: at.unnamedBot}
 	// Protection compares Binding by value. Keep ordinary bindings unchanged;
@@ -181,6 +183,10 @@ func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, age
 		defer lock.Unlock()
 	}
 	validate, reader := i.Validate, i.ReadNative
+	var beforeWrite preflight
+	if i.run == nil && engine.RequiresOrcaWriterProof(agent) {
+		beforeWrite = requireVerifiedChatWriter
+	}
 	if agent == "pi" && i.ValidatePiAt != nil && i.ReadPiAt != nil {
 		validate = i.piValidator(id)
 		reader = func(ctx context.Context, agent, native, handle string) (string, error) {
@@ -195,7 +201,8 @@ func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, age
 	}
 	return syncWithChecks(ctx, i.command(agent), id, expected, title, agent, session, handle, syncChecks{
 		validate: validate, read: reader, readAt: i.ReadNativeAt, origin: i.titleOrigin, matchManaged: i.MatchManaged,
-		scope: scope, readScoped: i.readScopedTerminal,
+		beforeWrite: beforeWrite,
+		scope:       scope, readScoped: i.readScopedTerminal,
 		account: func(ctx context.Context, at place) (string, error) {
 			if scope == "" || at.Kind == "terminal" {
 				return "", nil
@@ -228,4 +235,11 @@ func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, age
 			return i.readAntigravityChatTitle(ctx, id, session)
 		},
 	})
+}
+
+func requireVerifiedChatWriter(_ context.Context, at place) error {
+	if at.Kind == "chat" && !at.Bot {
+		return ErrSkipped
+	}
+	return nil
 }

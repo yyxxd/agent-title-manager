@@ -201,6 +201,9 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 		if current.Scope != "" && scope != current.Scope {
 			return finish(accepted{Status: "observation_scope_unverified"}, InboxTerminalFailed, "observation_scope_unverified")
 		}
+		if e.canary == nil && unverifiedOrcaWriter(ctx, p, scope) && (!p.NativeOnly || p.TitleOrigin != "manual") {
+			return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, orcaWriterUnverified)
+		}
 		p.sourceChanged = p.Observation != nil && current.Scope == ""
 		before, err := loadSession(ctx, tx, p.Agent, p.SessionID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {

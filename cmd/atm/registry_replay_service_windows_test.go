@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -58,7 +59,7 @@ func startRegistryReplayService(t *testing.T, ctx context.Context, core *engine.
 			OrcaEnabled:          func(context.Context, string) bool { return p.entry != "native" },
 			ResolveTitleOrigin: func(ctx context.Context, _ string, session, handle, hint string) (orcasync.Binding, bool) {
 				native, _, _, err := core.RegistryBinding(ctx, p.source.Identity, p.session)
-				if err != nil || native != session || hint != p.session {
+				if err != nil || native != session || hint != "" && hint != p.session {
 					return orcasync.Binding{}, false
 				}
 				title, err := os.ReadFile(files.orca)
@@ -66,7 +67,8 @@ func startRegistryReplayService(t *testing.T, ctx context.Context, core *engine.
 				if p.entry == "bot" {
 					kind = "bot"
 				}
-				return orcasync.Binding{ID: hint, Handle: handle, Title: string(title), Origin: "auto", Kind: kind, Surface: "chat"}, err == nil
+				return orcasync.Binding{ID: p.session, Handle: handle, Title: string(title), Origin: "auto",
+					Kind: kind, Surface: "chat", TargetIdentity: "fixture:" + p.session}, err == nil
 			},
 			BindingMatchesScope: func(ctx context.Context, _, session string, _ orcasync.Binding, scope string) bool {
 				native, actual, _, err := core.RegistryBinding(ctx, p.source.Identity, p.session)
@@ -84,4 +86,28 @@ func startRegistryReplayService(t *testing.T, ctx context.Context, core *engine.
 		t.Fatal(err)
 	}
 	return service, pending
+}
+
+func replayExpectWriterProtection(t *testing.T, ctx context.Context, db *sql.DB, files replayTitleFiles, modelCalls, orcaAttempts *atomic.Int32) {
+	t.Helper()
+	waitRegistryReplay(t, ctx, func() bool {
+		return replayCount(db, "SELECT count(*) FROM event_inbox WHERE status='skipped_protected' AND error_code='conditional_write_unavailable'") == 1
+	}, "unverified Orca writer protected after inbox replay")
+	if modelCalls.Load() != 0 || orcaAttempts.Load() != 0 ||
+		replayCount(db, "SELECT count(*) FROM title_operations WHERE write_started=1") != 0 {
+		t.Fatal("unverified reloaded Chat reached a writer")
+	}
+	replayAssertTitle(t, files.native, "")
+	replayAssertTitle(t, files.orca, "Fixture Orca baseline")
+}
+
+func replayInactiveState(t *testing.T, ctx context.Context, db *sql.DB, want string) {
+	t.Helper()
+	waitRegistryReplay(t, ctx, func() bool {
+		var state string
+		return db.QueryRow("SELECT state FROM session_registry").Scan(&state) == nil && state == want
+	}, "registry state "+want)
+	if count := replayCount(db, "SELECT count(*) FROM event_inbox"); count != 0 {
+		t.Fatalf("%s turn entered inbox: %d", want, count)
+	}
 }

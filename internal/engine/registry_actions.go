@@ -105,7 +105,8 @@ func sanitizeRegistryRecord(item *registryRecord, f failureReason) {
 	}
 	switch item.InboxReason {
 	case "", "external_forward_failed", "observation_scope_unverified", "stale_observation",
-		"legacy_retry_deadline:external_forward_failed", "historical_snapshot_unverified:external_forward_failed":
+		"legacy_retry_deadline:external_forward_failed", "historical_snapshot_unverified:external_forward_failed",
+		orcaWriterUnverified:
 	default:
 		item.InboxReason = item.NamingReason
 	}
