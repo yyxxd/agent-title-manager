@@ -20,7 +20,8 @@ const recordReadbackRetryable = `(e.sync_status='readback_required' AND e.archiv
 	WHERE s.agent=e.agent AND s.session_id=e.session_id AND s.manual=0 AND s.protection_reason<>'manual_locked'
 	AND o.op_id='orca:'||e.id AND o.surface='orca' AND o.ownership_state='atm_owned'
 	AND o.claim_state='claimed' AND o.host_target<>''
-	AND o.write_started=1 AND o.write_receipt=1 AND o.expires_at>CAST(unixepoch('subsec')*1000 AS INTEGER)
+	AND o.write_started=1 AND o.write_receipt=CASE WHEN o.policy_id IN ` + orcaChatPolicies + ` THEN 2 ELSE 1 END
+	AND o.expires_at>CAST(unixepoch('subsec')*1000 AS INTEGER)
 	AND o.source_revision=s.revision AND o.protection_epoch=s.protection_epoch
 	AND o.source_scope=coalesce(src.scope,'') AND o.source_version=coalesce(src.version,'')))`
 

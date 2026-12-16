@@ -19,7 +19,7 @@ func TestOrdinaryChatQueueUsesOnePinnedSend(t *testing.T) {
 	for _, agent := range []string{"codex", "claude", "antigravity"} {
 		cases := []string{"same", "wrong-runtime", "restarted"}
 		if agent == "codex" {
-			cases = append(cases, "stale-native-readback", "lost-receipt",
+			cases = append(cases, "stale-native-readback", "lost-receipt", "unattributed-same-name", "unattributed-change",
 				"lock-before-frame", "rebind-before-frame", "lock-before-reply")
 		}
 		for _, peer := range cases {
@@ -61,7 +61,8 @@ func replayPinnedChat(t *testing.T, agent, peer string) {
 				}
 			}
 		}
-		pipe, err := fixtureChatPipe(ctx, t, source, &sends, &changed, peer == "lost-receipt", beforeReply)
+		var attested atomic.Pointer[string]
+		pipe, err := fixtureChatPipe(ctx, t, source, &sends, &changed, peer, beforeReply, &attested)
 		if err != nil {
 			return nil, err
 		}
@@ -88,6 +89,10 @@ func replayPinnedChat(t *testing.T, agent, peer string) {
 					n.Title = fixtureChatTitle
 				}
 				return n, nil
+			},
+			changed: func(_ context.Context, request string) (bool, error) {
+				id := attested.Load()
+				return id != nil && *id == request, nil
 			}}, nil
 	}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -205,6 +210,16 @@ func replayPinnedChat(t *testing.T, agent, peer string) {
 		_ = json.Unmarshal(call(ctx, "records.sessions.list", struct{}{}), &records)
 		if len(records.Items) == 1 {
 			r := records.Items[0]
+			ambiguous := peer == "unattributed-same-name" || peer == "unattributed-change"
+			if ambiguous && r.OrcaStatus == "synced" {
+				t.Fatalf("same-name acknowledgement was credited: %+v", r)
+			}
+			if ambiguous && r.OrcaStatus == "pending" && orcaReads.Load() >= 3 {
+				if sends.Load() != 1 || r.OrcaTitle != "" {
+					t.Fatalf("same-name acknowledgement was credited or retried: %+v", r)
+				}
+				return
+			}
 			if (peer == "wrong-runtime" || peer == "restarted") && r.OrcaStatus == "skipped" {
 				if sends.Load() != 0 || r.OrcaTitle != "" {
 					t.Fatal("wrong instance was attributed a write")

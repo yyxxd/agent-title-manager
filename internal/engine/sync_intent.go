@@ -62,7 +62,8 @@ func (i *syncIntent) withEndpoint(ctx context.Context, target string, verify fun
 		}
 		e := endpointEvidence{revision: job.revision, version: job.version}
 		var same bool
-		err = tx.QueryRowContext(ctx, `SELECT host_target,before_origin,write_started,write_receipt,
+		err = tx.QueryRowContext(ctx, `SELECT host_target,before_origin,write_started,
+			write_receipt=CASE WHEN policy_id IN `+orcaChatPolicies+` THEN 2 ELSE 1 END,
 			claim_state='claimed' AND before_title_digest=? AND after_title=? AND source_revision=?
 			AND source_version=? AND source_scope=? AND protection_epoch=? AND expires_at>?
 			AND (?='' OR (policy_id=? AND write_token=?))
@@ -178,9 +179,24 @@ func BeginSyncWrite(ctx context.Context, target string) error {
 }
 
 func RecordSyncReceipt(ctx context.Context, target string) error {
+	return recordSyncReceipt(ctx, target, false)
+}
+
+// RecordOrcaChatChange requires independent, request-correlated proof of an
+// actual change from the trusted writer. An applied reply alone is ambiguous.
+func RecordOrcaChatChange(ctx context.Context, target string) error {
+	return recordSyncReceipt(ctx, target, true)
+}
+
+func recordSyncReceipt(ctx context.Context, target string, chatChange bool) error {
 	i := getSyncIntent(ctx)
-	if i == nil {
+	if i == nil || chatChange != (i.job.chatWriter != "") {
 		return ErrSyncStale
+	}
+	// Keep legacy Chat receipts (1) distinguishable after a restart.
+	receiptKind := 1
+	if chatChange {
+		receiptKind = 2
 	}
 	receipt := *i
 	receipt.job.recordingReceipt = true
@@ -207,8 +223,8 @@ func RecordSyncReceipt(ctx context.Context, target string) error {
 			return err
 		}
 		queued = n != 0
-		_, err = tx.ExecContext(record, `UPDATE title_operations SET write_receipt=1,
-			next_attempt_at=CASE WHEN ? THEN 0 ELSE next_attempt_at END WHERE op_id=?`, queued, i.job.operationID())
+		_, err = tx.ExecContext(record, `UPDATE title_operations SET write_receipt=?,
+			next_attempt_at=CASE WHEN ? THEN 0 ELSE next_attempt_at END WHERE op_id=?`, receiptKind, queued, i.job.operationID())
 		return err
 	})
 	if err == nil && queued {

@@ -26,7 +26,7 @@ func (p *pausedChatDeadline) SetDeadline(deadline time.Time) error {
 	return p.Conn.SetDeadline(deadline)
 }
 
-func fixtureChatPipe(ctx context.Context, t *testing.T, source orcaSource, sends *atomic.Int32, changed *atomic.Bool, loseReceipt bool, beforeReply func()) (*authenticatedOrcaPipe, error) {
+func fixtureChatPipe(ctx context.Context, t *testing.T, source orcaSource, sends *atomic.Int32, changed *atomic.Bool, peer string, beforeReply func(), attested *atomic.Pointer[string]) (*authenticatedOrcaPipe, error) {
 	client, server := net.Pipe()
 	go func() {
 		defer server.Close()
@@ -51,9 +51,15 @@ func fixtureChatPipe(ctx context.Context, t *testing.T, source orcaSource, sends
 					return
 				}
 				sends.Add(1)
-				changed.Store(true)
+				if peer == "unattributed-same-name" {
+					// A user picked the candidate before the rename arrived.
+					changed.Store(true)
+				}
+				if !changed.Swap(true) && peer != "unattributed-change" {
+					attested.Store(&req.ID)
+				}
 				beforeReply()
-				if loseReceipt {
+				if peer == "lost-receipt" {
 					return
 				}
 				result = map[string]any{"applied": true, "name": fixtureChatTitle}

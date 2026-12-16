@@ -29,8 +29,11 @@ func TestVerifiedChatLateReceiptAndReadOnlyRetry(t *testing.T) {
 		t.Fatalf("unconfirmed send: %s", got)
 	}
 	intent, _ := OrcaChatSync(sent)
-	if err := RecordSyncReceipt(sent, "wrong-instance"); !errors.Is(err, ErrSyncStale) {
+	if err := RecordOrcaChatChange(sent, "wrong-instance"); !errors.Is(err, ErrSyncStale) {
 		t.Fatalf("receipt from a different peer: %v", err)
+	}
+	if err := RecordSyncReceipt(sent, intent.Target); !errors.Is(err, ErrSyncStale) {
+		t.Fatalf("ordinary receipt accepted as a Chat change: %v", err)
 	}
 	if worked, err := e.processSync(); worked || err != nil {
 		t.Fatal(worked, err)
@@ -45,7 +48,7 @@ func TestVerifiedChatLateReceiptAndReadOnlyRetry(t *testing.T) {
 		return err
 	}
 	for range 2 {
-		if err := RecordSyncReceipt(sent, intent.Target); err != nil {
+		if err := RecordOrcaChatChange(sent, intent.Target); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -68,6 +71,11 @@ func TestVerifiedChatRestartDoesNotReissueUnknownSend(t *testing.T) {
 			t.Fatalf("write permit: %t %v", ready, err)
 		}
 		sends++
+		if _, err := e.db.Exec("UPDATE title_operations SET write_receipt=1 WHERE op_id=?", getSyncIntent(ctx).job.operationID()); err != nil {
+			t.Fatal(err)
+		}
+		// A pre-upgrade acknowledgement survives the restart without proof
+		// that this request changed the title.
 		e.cancel()
 		return ErrSyncReadPending
 	}

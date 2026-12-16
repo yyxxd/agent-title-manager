@@ -148,7 +148,7 @@ func TestVerifiedChatAgYProjectionAlongsideNative(t *testing.T) {
 		if !ready || err != nil {
 			t.Fatalf("write permit: %t %v", ready, err)
 		}
-		if err := RecordSyncReceipt(ctx, intent.Target); err != nil {
+		if err := RecordOrcaChatChange(ctx, intent.Target); err != nil {
 			return err
 		}
 		_, err = InspectOrcaChatEndpoint(ctx, intent.Target, desired, "manual", intent.NativeBefore, false)
@@ -222,7 +222,7 @@ func TestVerifiedChatDispatchAndReadback(t *testing.T) {
 					t.Fatalf("write permit: %t %v", ready, err)
 				}
 				writes++
-				if err := RecordSyncReceipt(ctx, intent.Target); err != nil {
+				if err := RecordOrcaChatChange(ctx, intent.Target); err != nil {
 					return err
 				}
 				if ready, err := SendOrcaChatWrite(ctx, intent.Target, before, "auto", "", false, func() error { return nil }); ready || !errors.Is(err, ErrSyncReadPending) {

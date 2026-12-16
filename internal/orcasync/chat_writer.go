@@ -22,6 +22,9 @@ type verifiedOrcaChatWriter struct {
 	mode       engine.OrcaChatWriter
 	readOrca   func(context.Context) (orcaChatTitle, error)
 	readNative func(context.Context) (orcaChatTitle, error)
+	// Optional evidence issued by a trusted host contract for this request.
+	// The ordinary rename reply does not attest an actual change.
+	changed func(context.Context, string) (bool, error)
 }
 
 func (w *verifiedOrcaChatWriter) identity(agent, orca, native, handle, scope string) string {
@@ -103,7 +106,7 @@ func (i *Integration) syncVerifiedChat(ctx context.Context, id, expected, title,
 	if !i.Active(ctx, agent) {
 		return engine.ErrSyncSkipped
 	}
-	_, err = w.pipe.renameChat(ctx, id, expected, title, func(frame func() error) error {
+	request, err := w.pipe.renameChat(ctx, id, expected, title, func(frame func() error) error {
 		sent, err := engine.SendOrcaChatWrite(ctx, target, o.Title, o.Origin, n.Title, o.Locked || n.Locked, frame)
 		if err == nil && !sent {
 			return engine.ErrSyncReadPending
@@ -113,7 +116,14 @@ func (i *Integration) syncVerifiedChat(ctx context.Context, id, expected, title,
 	if err != nil {
 		return err
 	}
-	if err := engine.RecordSyncReceipt(ctx, target); err != nil {
+	if w.changed == nil {
+		return engine.ErrSyncReadPending
+	}
+	changed, err := w.changed(ctx, request)
+	if !changed || err != nil {
+		return errors.Join(engine.ErrSyncReadPending, err)
+	}
+	if err := engine.RecordOrcaChatChange(ctx, target); err != nil {
 		return err
 	}
 	o, n, err = snapshot()
