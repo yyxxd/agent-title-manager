@@ -57,27 +57,15 @@ func TestNamingHundredSessionsAndLateReboundResult(t *testing.T) {
 		q.SessionID = fmt.Sprintf("session-%03d", i)
 		call[accepted](t, e, "event.submit", q)
 	}
-	eventually(t, func() bool {
-		var count int
-		return e.db.QueryRow("SELECT count(*) FROM events WHERE status='kept'").Scan(&count) == nil && count == 99
-	})
-	var status string
-	var starts int
-	if err := e.db.QueryRow(`SELECT e.status,(SELECT count(*) FROM attempts WHERE event_id=e.id)
-		FROM events e WHERE e.revision='rebound'`).Scan(&status, &starts); err != nil || status != "queued" || starts != 0 {
-		t.Fatalf("same session started too soon: status=%q starts=%d err=%v", status, starts, err)
+	waitNamingBurst(t, e, false)
+	if calls.Load() != 100 || active.Load() != 1 {
+		t.Fatalf("before releasing the late response: starts=%d active=%d", calls.Load(), active.Load())
 	}
 	if reply := call[claimResponse](t, e, "title.claim", claimRequest{p.Agent, p.SessionID, "", p.Revision}); reply.Candidate != nil {
 		t.Fatalf("old target leaked a candidate: %+v", reply)
 	}
 	close(goAhead)
-	eventually(t, func() bool {
-		return e.db.QueryRow("SELECT status FROM events WHERE revision='rebound'").Scan(&status) == nil && status == "kept"
-	})
-	var stale string
-	if err := e.db.QueryRow("SELECT status FROM events WHERE revision='slow'").Scan(&stale); err != nil || stale != "stale" {
-		t.Fatalf("late result: %q, %v", stale, err)
-	}
+	waitNamingBurst(t, e, true)
 	if calls.Load() != 101 || peak.Load() != 2 {
 		t.Fatalf("100 sessions plus a rebind: starts=%d peak=%d", calls.Load(), peak.Load())
 	}
