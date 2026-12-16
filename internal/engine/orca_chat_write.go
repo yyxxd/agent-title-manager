@@ -98,7 +98,15 @@ func OrcaChatSync(ctx context.Context) (OrcaChatSyncIntent, bool) {
 // InspectOrcaChatEndpoint accepts readback from two distinct title sources.
 // Orca-only jobs confirm the untouched native baseline separately.
 func InspectOrcaChatEndpoint(ctx context.Context, target, orca, origin, native string, locked bool) (bool, error) {
-	return inspectOrcaChatEndpoint(ctx, target, orca, origin, native, locked, false)
+	return inspectOrcaChatEndpoint(ctx, target, orca, origin, native, locked, false, false)
+}
+
+// ConfirmOrcaChatReply records a request-matched applied reply and independent
+// readback together. The evidence establishes the outcome without proving which
+// actor chose the title if both chose the same name concurrently.
+func ConfirmOrcaChatReply(ctx context.Context, target, orca, origin, native string, locked bool) error {
+	_, err := inspectOrcaChatEndpoint(ctx, target, orca, origin, native, locked, false, true)
+	return err
 }
 
 // SendOrcaChatWrite checks and records the send at the frame boundary. The
@@ -117,14 +125,14 @@ func SendOrcaChatWrite(ctx context.Context, target, orca, origin, native string,
 		return false, err
 	}
 	defer unlock()
-	ready, err := inspectOrcaChatEndpoint(ctx, target, orca, origin, native, locked, true)
+	ready, err := inspectOrcaChatEndpoint(ctx, target, orca, origin, native, locked, true, false)
 	if err != nil || !ready {
 		return false, err
 	}
 	return true, writeFrame()
 }
 
-func inspectOrcaChatEndpoint(ctx context.Context, target, orca, origin, native string, locked, begin bool) (bool, error) {
+func inspectOrcaChatEndpoint(ctx context.Context, target, orca, origin, native string, locked, begin, matchedReply bool) (bool, error) {
 	i := getSyncIntent(ctx)
 	if i == nil || i.job.chatWriter == "" || target != i.job.chatTarget || locked {
 		return false, ErrSyncStale
@@ -132,13 +140,17 @@ func inspectOrcaChatEndpoint(ctx context.Context, target, orca, origin, native s
 	ready := false
 	err := i.withEndpoint(ctx, target, func(tx *sql.Tx, e endpointEvidence) error {
 		if !e.started {
+			if matchedReply {
+				return ErrSyncStale
+			}
 			if orca == i.job.title {
 				if i.job.chatWriter == OrcaChatOnly && native == i.job.nativeBefore || native == i.job.title {
 					return ErrSyncAlreadyPresent
 				}
 				return ErrSyncSkipped
 			}
-			if orca == i.job.expected && origin == i.job.origin && native == i.job.nativeBefore &&
+			automaticDrift := i.job.chatWriter == OrcaChatOnly && i.job.origin == "auto" && origin == "auto"
+			if origin != "manual" && origin == i.job.origin && (orca == i.job.expected || automaticDrift) && native == i.job.nativeBefore &&
 				(i.job.chatWriter == OrcaChatOnly || native != i.job.title) {
 				if begin {
 					if _, err := tx.ExecContext(ctx, "UPDATE title_operations SET write_started=1 WHERE op_id=?", i.job.operationID()); err != nil {
@@ -154,11 +166,29 @@ func inspectOrcaChatEndpoint(ctx context.Context, target, orca, origin, native s
 		if i.job.chatWriter == OrcaChatOnly {
 			wantedNative = i.job.nativeBefore
 		}
-		if !e.receipt || orca != i.job.title || origin != "manual" || native != wantedNative {
+		if orca != i.job.title || origin != "manual" || native != wantedNative {
 			return ErrSyncReadPending
+		}
+		if !e.receipt {
+			if !matchedReply {
+				return ErrSyncReadPending
+			}
+			return confirmMatchedChatReply(ctx, tx, i.job.operationID())
 		}
 		_, err := tx.ExecContext(ctx, "UPDATE title_operations SET readback_confirmed=1 WHERE op_id=?", i.job.operationID())
 		return err
 	})
 	return ready && err == nil, err
+}
+
+func confirmMatchedChatReply(ctx context.Context, tx *sql.Tx, opID string) error {
+	res, err := tx.ExecContext(ctx, `UPDATE title_operations SET write_receipt=3,readback_confirmed=1
+		WHERE op_id=? AND write_receipt=0`, opID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 1 {
+		return err
+	}
+	return ErrSyncReadPending
 }

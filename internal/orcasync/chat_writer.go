@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/yyxxd/agent-title-manager/internal/engine"
 )
@@ -25,6 +26,8 @@ type verifiedOrcaChatWriter struct {
 	// Optional evidence issued by a trusted host contract for this request.
 	// The ordinary rename reply does not attest an actual change.
 	changed func(context.Context, string) (bool, error)
+	// Enable matching replies only for a verified ordinary write contract.
+	acceptMatchingReply bool
 }
 
 func (w *verifiedOrcaChatWriter) identity(agent, orca, native, handle, scope string) string {
@@ -59,7 +62,7 @@ func (i *Integration) bindVerifiedChat(ctx context.Context, b *Binding, agent, n
 	}
 	defer w.pipe.close()
 	o, n, err := w.snapshot(ctx, b.ID, native, scope)
-	if err == nil && !o.Locked && !n.Locked && w.mode.Covers(agent) && o.Title == b.Title && o.Origin == b.Origin {
+	if err == nil && !o.Locked && !n.Locked && w.mode.Covers(agent) && o.Title == b.Title && o.Origin == titleAuto && o.Origin == b.Origin {
 		b.RuntimeIdentity = w.pipe.source.RuntimeID
 		b.TargetIdentity = w.identity(agent, b.ID, native, b.Handle, scope)
 		b.ChatWriter = w.mode
@@ -116,6 +119,9 @@ func (i *Integration) syncVerifiedChat(ctx context.Context, id, expected, title,
 	if err != nil {
 		return err
 	}
+	if w.acceptMatchingReply {
+		return confirmOrcaChatReply(ctx, target, w.mode, snapshot)
+	}
 	if w.changed == nil {
 		return engine.ErrSyncReadPending
 	}
@@ -132,6 +138,35 @@ func (i *Integration) syncVerifiedChat(ctx context.Context, id, expected, title,
 	}
 	_, err = engine.InspectOrcaChatEndpoint(ctx, target, o.Title, o.Origin, n.Title, o.Locked || n.Locked)
 	return err
+}
+
+func confirmOrcaChatReply(ctx context.Context, target string, mode engine.OrcaChatWriter,
+	snapshot func() (orcaChatTitle, orcaChatTitle, error)) error {
+	// Forwarding may finish after the Orca reply. All further operations on this
+	// connection are reads and still have to match the original target.
+	delays := []time.Duration{0}
+	if mode == engine.OrcaChatForward {
+		delays = []time.Duration{0, 200 * time.Millisecond, 400 * time.Millisecond, 800 * time.Millisecond}
+	}
+	for _, delay := range delays {
+		if delay != 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+		o, n, err := snapshot()
+		if err == nil {
+			err = engine.ConfirmOrcaChatReply(ctx, target, o.Title, o.Origin, n.Title, o.Locked || n.Locked)
+		}
+		if !errors.Is(err, engine.ErrSyncReadPending) && !errors.Is(err, ErrNativePending) {
+			return err
+		}
+	}
+	return engine.ErrSyncReadPending
 }
 
 func (p *authenticatedOrcaPipe) renameChat(ctx context.Context, id, before, title string, send func(func() error) error) (string, error) {

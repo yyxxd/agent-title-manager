@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,9 +18,13 @@ const fixtureChatTitle = "🧩 构建｜修复路径"
 
 func TestOrdinaryChatQueueUsesOnePinnedSend(t *testing.T) {
 	for _, agent := range []string{"codex", "claude", "antigravity"} {
-		cases := []string{"same", "wrong-runtime", "restarted"}
+		cases := []string{"same", "ordinary-match", "ordinary-user-picked-same-name", "ordinary-already-equal", "wrong-runtime", "restarted"}
+		if agent == "antigravity" {
+			cases = append(cases, "ordinary-auto-drift")
+		}
 		if agent == "codex" {
-			cases = append(cases, "stale-native-readback", "lost-receipt", "unattributed-same-name", "unattributed-change",
+			cases = append(cases, "ordinary-delayed-native", "ordinary-stale-native", "ordinary-lost-reply", "ordinary-wrong-name",
+				"stale-native-readback", "lost-receipt", "unattributed-same-name", "unattributed-change",
 				"lock-before-frame", "rebind-before-frame", "lock-before-reply")
 		}
 		for _, peer := range cases {
@@ -73,27 +78,37 @@ func replayPinnedChat(t *testing.T, agent, peer string) {
 		if reconnect && (peer == "lock-before-frame" || peer == "rebind-before-frame") {
 			pipe.conn = &pausedChatDeadline{Conn: pipe.conn, ctx: ctx, paused: paused, resume: resume}
 		}
-		return &verifiedOrcaChatWriter{pipe: pipe, mode: mode,
+		w := &verifiedOrcaChatWriter{pipe: pipe, mode: mode,
 			readOrca: func(context.Context) (orcaChatTitle, error) {
 				orcaReads.Add(1)
 				o := orcaChatTitle{ID: orcaID, Scope: scope, Revision: revision, Title: "Orca baseline", Origin: "auto"}
-				if changed.Load() {
+				if reconnect && peer == "ordinary-auto-drift" {
+					o.Title = "New automatic baseline"
+				}
+				if changed.Load() || reconnect && peer == "ordinary-already-equal" {
 					o.Title, o.Origin = fixtureChatTitle, "manual"
 				}
 				return o, nil
 			},
 			readNative: func(context.Context) (orcaChatTitle, error) {
-				nativeReads.Add(1)
+				reads := nativeReads.Add(1)
 				n := orcaChatTitle{ID: nativeID, Scope: scope, Revision: revision}
-				if changed.Load() && mode == engine.OrcaChatForward && peer != "stale-native-readback" {
-					n.Title = fixtureChatTitle
+				if changed.Load() && mode == engine.OrcaChatForward && peer != "stale-native-readback" && peer != "ordinary-stale-native" {
+					if peer != "ordinary-delayed-native" || reads >= 4 {
+						n.Title = fixtureChatTitle
+					}
 				}
 				return n, nil
 			},
 			changed: func(_ context.Context, request string) (bool, error) {
 				id := attested.Load()
 				return id != nil && *id == request, nil
-			}}, nil
+			}}
+		if strings.HasPrefix(peer, "ordinary-") {
+			w.changed = nil
+			w.acceptMatchingReply = true
+		}
+		return w, nil
 	}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		modelCalls.Add(1)
@@ -210,6 +225,12 @@ func replayPinnedChat(t *testing.T, agent, peer string) {
 		_ = json.Unmarshal(call(ctx, "records.sessions.list", struct{}{}), &records)
 		if len(records.Items) == 1 {
 			r := records.Items[0]
+			if peer == "ordinary-already-equal" && (r.OrcaStatus == "unchanged" || r.OrcaStatus == "skipped") {
+				if sends.Load() != 0 || r.OrcaTitle != "" {
+					t.Fatalf("preexisting name was attributed: %+v", r)
+				}
+				return
+			}
 			ambiguous := peer == "unattributed-same-name" || peer == "unattributed-change"
 			if ambiguous && r.OrcaStatus == "synced" {
 				t.Fatalf("same-name acknowledgement was credited: %+v", r)
@@ -226,15 +247,21 @@ func replayPinnedChat(t *testing.T, agent, peer string) {
 				}
 				return
 			}
-			if (peer == "stale-native-readback" || peer == "lost-receipt") &&
+			if (peer == "stale-native-readback" || peer == "lost-receipt" || peer == "ordinary-stale-native" ||
+				peer == "ordinary-lost-reply" || peer == "ordinary-wrong-name") &&
 				nativeReads.Load() >= 3 && r.OrcaStatus == "pending" {
 				if sends.Load() != 1 || r.OrcaTitle != "" || r.NativeStatus == "confirmed" {
 					t.Fatalf("unconfirmed write became attributed: %+v, sends=%d", r, sends.Load())
 				}
 				return
 			}
-			if peer == "same" && r.OrcaStatus == "synced" {
-				if sends.Load() != 1 || orcaReads.Load() != 3 || nativeReads.Load() != 3 ||
+			if (peer == "same" || peer == "ordinary-match" || peer == "ordinary-user-picked-same-name" ||
+				peer == "ordinary-auto-drift" || peer == "ordinary-delayed-native") && r.OrcaStatus == "synced" {
+				wantReads := int32(3)
+				if peer == "ordinary-delayed-native" {
+					wantReads = 4
+				}
+				if sends.Load() != 1 || orcaReads.Load() != wantReads || nativeReads.Load() != wantReads ||
 					modelCalls.Load() != 1 || r.OrcaTitle != fixtureChatTitle || r.NativeStatus != wantNative {
 					t.Fatalf("wrong replay result: %+v, sends=%d, reads=%d/%d, models=%d",
 						r, sends.Load(), orcaReads.Load(), nativeReads.Load(), modelCalls.Load())

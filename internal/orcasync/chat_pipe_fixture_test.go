@@ -51,7 +51,7 @@ func fixtureChatPipe(ctx context.Context, t *testing.T, source orcaSource, sends
 					return
 				}
 				sends.Add(1)
-				if peer == "unattributed-same-name" {
+				if peer == "unattributed-same-name" || peer == "ordinary-user-picked-same-name" {
 					// A user picked the candidate before the rename arrived.
 					changed.Store(true)
 				}
@@ -59,10 +59,13 @@ func fixtureChatPipe(ctx context.Context, t *testing.T, source orcaSource, sends
 					attested.Store(&req.ID)
 				}
 				beforeReply()
-				if peer == "lost-receipt" {
+				if peer == "lost-receipt" || peer == "ordinary-lost-reply" {
 					return
 				}
 				result = map[string]any{"applied": true, "name": fixtureChatTitle}
+				if peer == "ordinary-wrong-name" {
+					result["name"] = "unrelated name"
+				}
 			default:
 				t.Errorf("unexpected pipe method: %s", req.Method)
 				return

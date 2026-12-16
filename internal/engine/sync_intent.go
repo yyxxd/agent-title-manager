@@ -63,7 +63,8 @@ func (i *syncIntent) withEndpoint(ctx context.Context, target string, verify fun
 		e := endpointEvidence{revision: job.revision, version: job.version}
 		var same bool
 		err = tx.QueryRowContext(ctx, `SELECT host_target,before_origin,write_started,
-			write_receipt=CASE WHEN policy_id IN `+orcaChatPolicies+` THEN 2 ELSE 1 END,
+			CASE WHEN policy_id IN `+orcaChatPolicies+` THEN write_receipt=2 OR (write_receipt=3 AND readback_confirmed=1)
+			ELSE write_receipt=1 END,
 			claim_state='claimed' AND before_title_digest=? AND after_title=? AND source_revision=?
 			AND source_version=? AND source_scope=? AND protection_epoch=? AND expires_at>?
 			AND (?='' OR (policy_id=? AND write_token=?))

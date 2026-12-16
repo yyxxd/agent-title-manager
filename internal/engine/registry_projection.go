@@ -105,7 +105,7 @@ WITH scoped AS (
 		AND co.write_token=r.session_key||':'||r.generation AND co.source_scope=r.scoped_account
 		ORDER BY ce.created DESC,ce.rowid DESC LIMIT 1)
 	LEFT JOIN title_operations write ON write.op_id='orca:'||chat_event.id
-		AND write.claim_state='committed' AND write.write_started=1 AND write.write_receipt=2 AND write.readback_confirmed=1
+		AND write.claim_state='committed' AND write.write_started=1 AND write.write_receipt IN (2,3) AND write.readback_confirmed=1
 		AND chat_event.sync_status='synced'
 	LEFT JOIN events retry ON retry.rowid=(SELECT e.rowid FROM events e WHERE e.agent=r.agent AND e.session_id=s.session_id
 		AND ` + recordRetryable + ` ORDER BY e.created DESC,e.rowid DESC LIMIT 1)
