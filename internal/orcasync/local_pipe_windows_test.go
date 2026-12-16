@@ -77,6 +77,11 @@ func TestPinnedOrcaWindowsPipeChecksTheHandleItAuthenticates(t *testing.T) {
 	}
 	pin := localOrcaPin{profile: profile, source: source, artifactProof: func() bool { return true },
 		process: platform.LocalProcess{Image: image, PID: pid, Started: uint64(started.HighDateTime)<<32 | uint64(started.LowDateTime)}}
+	stale := pin
+	stale.process.Started++
+	if c, err := openPinnedOrcaPipe(t.Context(), stale); err != ErrUnverifiedOrcaPeer || c != nil {
+		t.Fatal("stale process identity used the live pipe")
+	}
 	c, err := openPinnedOrcaPipe(t.Context(), pin)
 	if err != nil {
 		t.Fatal(err)

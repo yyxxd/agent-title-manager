@@ -1,13 +1,52 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/yyxxd/agent-title-manager/internal/orcasync"
 	"github.com/yyxxd/agent-title-manager/internal/pluginmgr"
 )
+
+func TestObserverFailureUsesRedactedCategories(t *testing.T) {
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("private path: %w", orcasync.ErrUnsupportedOrcaEntrypoint), "orca_entrypoint_unsupported"},
+		{orcasync.ErrUnverifiedOrcaPeer, "orca_peer_unverified"},
+		{fmt.Errorf("private payload: %w", context.DeadlineExceeded), "timeout"},
+		{context.Canceled, "canceled"},
+		{fs.ErrPermission, "permission_denied"},
+		{fs.ErrNotExist, "not_found"},
+		{orcasync.ErrUnavailable, "unavailable"},
+		{errors.New("private path and payload"), "observer_error"},
+	} {
+		output.Reset()
+		logObserverFailure(observerFailure(tc.err))
+		if !strings.HasSuffix(output.String(), "Observer failed: "+tc.want+"\n") || strings.Count(output.String(), "\n") != 1 ||
+			strings.Contains(output.String(), "private") {
+			t.Errorf("expected one fixed log record with category %q", tc.want)
+		}
+	}
+	output.Reset()
+	logObserverFailure(observerFailureKind(255))
+	if !strings.HasSuffix(output.String(), "Observer failed: observer_error\n") {
+		t.Error("unknown category did not use the fixed fallback")
+	}
+}
 
 func TestObserversFollowRegistrySwitchesAndShutdown(t *testing.T) {
 	manager := pluginmgr.New(t.TempDir(), "")

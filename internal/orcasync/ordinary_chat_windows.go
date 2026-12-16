@@ -2,7 +2,6 @@ package orcasync
 
 import (
 	"context"
-	"encoding/json"
 	"path/filepath"
 	"time"
 
@@ -93,10 +92,6 @@ func (i *Integration) WatchOrdinaryNames(ctx context.Context) error {
 	}
 	defer p.close()
 	defer func() { i.ordinaryNames.observe("", time.Now(), nil) }()
-	var result struct{ FolderWorkspaces []json.RawMessage }
-	if err := p.call(ctx, "folderWorkspace.list", struct{}{}, true, &result); err != nil {
-		return err
-	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {

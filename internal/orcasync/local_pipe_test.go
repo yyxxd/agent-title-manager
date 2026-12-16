@@ -87,3 +87,79 @@ func TestPinnedPipeIgnoresFieldsFromUnmatchedReply(t *testing.T) {
 		t.Fatalf("an incomplete response acquired another request's result: %v", err)
 	}
 }
+
+func TestPinnedPipeRejectsStatusFromAnotherProfileOrRuntime(t *testing.T) {
+	source := orcaSource{"runtime-a", "source-a"}
+	for _, tc := range []struct {
+		name  string
+		reply orcaSource
+	}{
+		{"profile", orcaSource{source.RuntimeID, "source-b"}},
+		{"runtime", orcaSource{"runtime-b", source.SourceID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer server.Close()
+			done := make(chan error, 1)
+			go func() {
+				var req struct{ ID, Method string }
+				if err := json.NewDecoder(server).Decode(&req); err != nil {
+					done <- err
+					return
+				}
+				if req.Method != "status.get" {
+					done <- errors.New("unexpected RPC before profile validation")
+					return
+				}
+				result := map[string]any{"runtimeId": tc.reply.RuntimeID,
+					"hostDescriptor": map[string]string{"installationId": tc.reply.SourceID}}
+				done <- json.NewEncoder(server).Encode(map[string]any{"id": req.ID, "ok": true, "result": result})
+			}()
+			pipe, err := authenticateOrcaPipe(t.Context(), client, source, "fixture-token", func() bool { return true })
+			if pipe != nil {
+				pipe.close()
+			}
+			if !errors.Is(err, ErrUnverifiedOrcaPeer) {
+				t.Fatalf("wrong instance acquired a pipe: %v", err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestPinnedPipeRefusesWrongFolderForPinnedSource(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	source := orcaSource{"runtime-a", "source-a"}
+	p := &authenticatedOrcaPipe{conn: client, reader: bufio.NewScanner(client), source: source,
+		current: func() bool { return true }}
+	defer p.close()
+	done := make(chan error, 1)
+	go func() {
+		var req struct {
+			ID, Method            string
+			Params                struct{ FolderWorkspaceID string }
+			ExpectedRuntimeSource *orcaSource
+		}
+		if err := json.NewDecoder(server).Decode(&req); err != nil {
+			done <- err
+			return
+		}
+		if req.Method != "folderWorkspace.show" || req.Params.FolderWorkspaceID != "folder-fixture" ||
+			req.ExpectedRuntimeSource == nil || *req.ExpectedRuntimeSource != source {
+			done <- errors.New("folder proof was sent without its expected scope")
+			return
+		}
+		result := map[string]any{"folderWorkspace": map[string]string{"id": "another-folder"}}
+		done <- json.NewEncoder(server).Encode(map[string]any{"id": req.ID, "ok": true, "result": result})
+	}()
+	err := p.verifyFolder(t.Context(), "folder:folder-fixture")
+	if !errors.Is(err, ErrUnverifiedOrcaPeer) {
+		t.Fatalf("wrong folder was accepted: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
