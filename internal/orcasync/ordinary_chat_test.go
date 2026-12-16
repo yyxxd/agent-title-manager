@@ -43,7 +43,7 @@ func TestOrdinaryCodexReadsSameSettledHostAndProviderTurn(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000000"
 	at := time.Now().Add(-time.Minute).UnixMilli()
 	_, err = db.Exec(`UPDATE agent_session_records SET record_json=json_set(record_json,
-		'$.createdAt',?,'$.lastTurn.at',?,'$.location.workspaceId','folder-fixture',
+		'$.createdAt',?,'$.lastTurn.at',?,'$.location.workspaceId','folder:folder-fixture',
 		'$.providerHandleChain[0]',json_object('origin','created','linkId','link-fixture','handle',
 		json_object('transport','codex-app-server','agent','codex','nativeId',?))) WHERE session_id=?`, at-1, at, id, id)
 	if err != nil {
@@ -62,6 +62,16 @@ func TestOrdinaryCodexReadsSameSettledHostAndProviderTurn(t *testing.T) {
 	}
 	if _, err := readOrdinaryChatRecord(t.Context(), path, "codex", id, id, nativeScopeDigest(account), at-3); err == nil {
 		t.Fatal("ambiguous settlement was accepted")
+	}
+}
+
+func TestOrdinaryFolderRPCUsesOnlyTheFolderIdentifier(t *testing.T) {
+	for workspace, want := range map[string]string{
+		"folder:folder-fixture": "folder-fixture", "folder-fixture": "", "worktree:folder-fixture": "", "folder:other:folder": "",
+	} {
+		if got := ordinaryFolderID(workspace); got != want {
+			t.Fatalf("workspace %q: got %q, want %q", workspace, got, want)
+		}
 	}
 }
 

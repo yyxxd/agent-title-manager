@@ -83,7 +83,7 @@ func decodeOrdinaryChatRecord(raw []byte, r *ordinaryChatRecord, path, agent, id
 	if json.Unmarshal(raw, r) != nil || json.Unmarshal(raw, &r.Name) != nil || r.SchemaVersion != 2 || r.SessionID != id || r.Provider != agent ||
 		r.Location.ExecutionHostID != "local" || r.Location.WorkspaceKind != "folder" || r.CreatedAt <= since ||
 		r.ProviderContextBoundary != nil || r.LegacyAlias != nil || len(r.ProviderHandleChain) != 1 ||
-		r.LastTurn.State != "settled" || r.LastTurn.Outcome != "success" || r.LastTurn.At < r.CreatedAt {
+		r.LastTurn.State != "settled" || r.LastTurn.Outcome != "success" || r.LastTurn.At < r.CreatedAt || r.LastTurn.At > time.Now().UnixMilli() {
 		return ErrUnverifiedOrcaPeer
 	}
 	var identity struct {
@@ -99,7 +99,7 @@ func decodeOrdinaryChatRecord(raw []byte, r *ordinaryChatRecord, path, agent, id
 	r.Account, r.Workspace, r.Link = r.AccountHome.Path, identity.Location.WorkspaceID, l.LinkID
 	transport := map[string]string{"codex": "codex-app-server", "claude": "claude-sdk", "antigravity": "acp"}[agent]
 	if transport == "" || h.Transport != transport || h.Agent != agent || h.NativeID != native || registryNativeID(agent, h) != native ||
-		l.Origin != "created" || !sessionID.MatchString(r.Workspace) || !sessionID.MatchString(r.Link) {
+		l.Origin != "created" || ordinaryFolderID(r.Workspace) == "" || !sessionID.MatchString(r.Link) {
 		return ErrNativeStale
 	}
 	if err := r.bindAccount(path, agent, native, scope); err != nil {
@@ -139,18 +139,27 @@ func (r *ordinaryChatRecord) bindAccount(path, agent, native, scope string) erro
 	return nil
 }
 
+func ordinaryFolderID(workspace string) string {
+	id, ok := strings.CutPrefix(workspace, "folder:")
+	if !ok || !sessionID.MatchString(id) {
+		return ""
+	}
+	return id
+}
+
 func (p *authenticatedOrcaPipe) verifyFolder(ctx context.Context, workspace string) error {
-	if !sessionID.MatchString(workspace) {
+	id := ordinaryFolderID(workspace)
+	if id == "" {
 		return ErrUnverifiedOrcaPeer
 	}
 	var reply struct {
 		FolderWorkspace struct{ ID, FolderWorkspaceID string }
 	}
-	if err := p.call(ctx, "folderWorkspace.show", map[string]string{"folderWorkspaceId": workspace}, true, &reply); err != nil {
+	if err := p.call(ctx, "folderWorkspace.show", map[string]string{"folderWorkspaceId": id}, true, &reply); err != nil {
 		return err
 	}
 	folder := reply.FolderWorkspace
-	if folder.ID != "" && folder.ID != workspace || folder.FolderWorkspaceID != "" && folder.FolderWorkspaceID != workspace ||
+	if folder.ID != "" && folder.ID != id || folder.FolderWorkspaceID != "" && folder.FolderWorkspaceID != id ||
 		folder.ID == "" && folder.FolderWorkspaceID == "" {
 		return ErrUnverifiedOrcaPeer
 	}
