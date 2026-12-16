@@ -13,7 +13,7 @@ func TestVerifiedChatLateReceiptAndReadOnlyRetry(t *testing.T) {
 	writes, reads := 0, 0
 	e.syncer = func(ctx context.Context, _, before, _ string) error {
 		intent, _ := OrcaChatSync(ctx)
-		ready, err := BeginOrcaChatWrite(ctx, intent.Target, before, "auto", intent.NativeBefore, false)
+		ready, err := SendOrcaChatWrite(ctx, intent.Target, before, "auto", intent.NativeBefore, false, func() error { return nil })
 		if !ready || err != nil {
 			t.Fatalf("write permit: %t %v", ready, err)
 		}
@@ -36,7 +36,7 @@ func TestVerifiedChatLateReceiptAndReadOnlyRetry(t *testing.T) {
 		t.Fatal(worked, err)
 	}
 	e.syncer = func(ctx context.Context, _, before, desired string) error {
-		ready, err := BeginOrcaChatWrite(ctx, intent.Target, before, "auto", intent.NativeBefore, false)
+		ready, err := SendOrcaChatWrite(ctx, intent.Target, before, "auto", intent.NativeBefore, false, func() error { return nil })
 		if ready || !errors.Is(err, ErrSyncReadPending) {
 			t.Fatalf("old title reopened send: %t %v", ready, err)
 		}
@@ -63,7 +63,7 @@ func TestVerifiedChatRestartDoesNotReissueUnknownSend(t *testing.T) {
 	var sends int
 	e.syncer = func(ctx context.Context, _, before, _ string) error {
 		intent, _ := OrcaChatSync(ctx)
-		ready, err := BeginOrcaChatWrite(ctx, intent.Target, before, "auto", intent.NativeBefore, false)
+		ready, err := SendOrcaChatWrite(ctx, intent.Target, before, "auto", intent.NativeBefore, false, func() error { return nil })
 		if !ready || err != nil {
 			t.Fatalf("write permit: %t %v", ready, err)
 		}
@@ -83,7 +83,7 @@ func TestVerifiedChatRestartDoesNotReissueUnknownSend(t *testing.T) {
 	reads := 0
 	reopened.syncer = func(ctx context.Context, _, _, desired string) error {
 		intent, _ := OrcaChatSync(ctx)
-		ready, err := BeginOrcaChatWrite(ctx, intent.Target, desired, "manual", desired, false)
+		ready, err := SendOrcaChatWrite(ctx, intent.Target, desired, "manual", desired, false, func() error { return nil })
 		if ready || !errors.Is(err, ErrSyncReadPending) {
 			t.Fatalf("matching titles without a receipt proved a write: %t %v", ready, err)
 		}

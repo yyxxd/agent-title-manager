@@ -101,6 +101,19 @@ func (e *Engine) nextSync() (*syncJob, error) {
 	})
 }
 
+func (e *Engine) setSyncRetryDelays(delays []time.Duration) {
+	e.retryMu.Lock()
+	e.syncRetryDelays = append([]time.Duration(nil), delays...)
+	e.retryMu.Unlock()
+}
+
+func (e *Engine) getSyncRetryDelays() []time.Duration {
+	e.retryMu.RLock()
+	delays := append([]time.Duration(nil), e.syncRetryDelays...)
+	e.retryMu.RUnlock()
+	return delays
+}
+
 func (e *Engine) processSync() (bool, error) {
 	job, err := e.nextSync()
 	if err != nil || job == nil {

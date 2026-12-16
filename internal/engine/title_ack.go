@@ -20,6 +20,10 @@ func (e *Engine) ackWriter(ctx context.Context, p ackRequest, scope string, toke
 	if !validKey(p.Agent, p.SessionID) || p.ID == "" || !validString(p.ID, 128) || !validString(p.ObservedTitle, 2048) {
 		return accepted{}, errors.New("回执无效")
 	}
+	unlock, err := e.chatSends.lock(ctx, chatSendKey{agent: p.Agent, id: p.SessionID})
+	if err != nil {
+		return accepted{}, err
+	}
 	result, err := transact(ctx, e.db, func(tx *sql.Tx) (accepted, error) {
 		if c := e.canary; c != nil {
 			if allowed, err := c.binding(ctx, tx); err != nil || !allowed {
@@ -112,6 +116,7 @@ func (e *Engine) ackWriter(ctx context.Context, p ackRequest, scope string, toke
 		return accepted{Accepted: true, SyncStatus: syncStatus, EventRevision: revision, SessionRevision: s.revision},
 			e.applyAck(ctx, tx, p, title, syncStatus)
 	})
+	unlock()
 	if err == nil && result.Accepted {
 		signal(e.syncWake)
 		signal(e.modelWake)

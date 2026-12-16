@@ -7,6 +7,9 @@ import (
 
 const orcaChatPolicies = "('orca_chat_forward','orca_chat_only')"
 
+const pendingChatWrite = `EXISTS(SELECT 1 FROM title_operations op WHERE op.op_id='orca:'||events.id
+	AND op.policy_id IN ` + orcaChatPolicies + ` AND op.write_started=1 AND op.readback_confirmed=0)`
+
 func orcaChatGeneration(ctx context.Context, q queryer, agent, native, orca, scope, revision, opID string) (string, error) {
 	var generation string
 	err := q.QueryRowContext(ctx, `SELECT r.session_key||':'||r.generation
@@ -18,8 +21,9 @@ func orcaChatGeneration(ctx context.Context, q queryer, agent, native, orca, sco
 			JOIN sessions locked ON locked.agent=src.agent AND locked.session_id=src.session_id
 			WHERE old.registry_id=r.id AND old.ended_at IS NOT NULL AND (locked.manual=1 OR locked.protection_reason<>''))
 		AND NOT EXISTS(SELECT 1 FROM title_operations previous
-			WHERE previous.agent=r.agent AND previous.session_id=b.native_id AND previous.source_scope IN ('',b.scope)
-			AND previous.op_id<>? AND previous.write_started=1 AND previous.readback_confirmed=0)
+			WHERE previous.agent=r.agent AND previous.op_id<>? AND previous.write_started=1 AND previous.readback_confirmed=0
+			AND ((previous.session_id=b.native_id AND previous.source_scope IN ('',b.scope))
+				OR (previous.policy_id IN `+orcaChatPolicies+` AND previous.write_token GLOB r.session_key||':*')))
 		AND NOT EXISTS(SELECT 1 FROM events unresolved
 			WHERE unresolved.agent=r.agent AND unresolved.session_id=b.native_id AND unresolved.orca_id=r.source_session
 			AND 'orca:'||unresolved.id<>? AND unresolved.sync_status IN ('recheck_required','readback_required'))
@@ -97,10 +101,27 @@ func InspectOrcaChatEndpoint(ctx context.Context, target, orca, origin, native s
 	return inspectOrcaChatEndpoint(ctx, target, orca, origin, native, locked, false)
 }
 
-// BeginOrcaChatWrite persists the single-send marker in the same transaction
-// that checks the fresh observations and the current binding.
-func BeginOrcaChatWrite(ctx context.Context, target, orca, origin, native string, locked bool) (bool, error) {
-	return inspectOrcaChatEndpoint(ctx, target, orca, origin, native, locked, true)
+// SendOrcaChatWrite checks and records the send at the frame boundary. The
+// transaction ends before writeFrame, which must not wait for the host reply.
+func SendOrcaChatWrite(ctx context.Context, target, orca, origin, native string, locked bool, writeFrame func() error) (bool, error) {
+	i := getSyncIntent(ctx)
+	if i == nil || i.job.chatWriter == "" || writeFrame == nil {
+		return false, ErrSyncStale
+	}
+	keys, err := i.engine.chatTargetKeys(ctx, i.job)
+	if err != nil {
+		return false, err
+	}
+	unlock, err := i.engine.chatSends.lock(ctx, keys...)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	ready, err := inspectOrcaChatEndpoint(ctx, target, orca, origin, native, locked, true)
+	if err != nil || !ready {
+		return false, err
+	}
+	return true, writeFrame()
 }
 
 func inspectOrcaChatEndpoint(ctx context.Context, target, orca, origin, native string, locked, begin bool) (bool, error) {

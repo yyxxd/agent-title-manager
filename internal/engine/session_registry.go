@@ -111,7 +111,17 @@ func (e *Engine) ObserveSessions(ctx context.Context, source SessionSource, batc
 	}
 	now := e.now().UnixMilli()
 	reason := "session.observe"
-	err := transactVoid(ctx, e.db, func(tx *sql.Tx) error {
+	keys := make([]chatSendKey, 0, len(batch))
+	if source.Entry == "orca" || source.Entry == "bot" {
+		for _, item := range batch {
+			keys = append(keys, chatSendKey{agent: source.Agent, id: item.SessionID, orca: true})
+		}
+	}
+	unlock, err := e.chatSends.lock(ctx, keys...)
+	if err != nil {
+		return err
+	}
+	err = transactVoid(ctx, e.db, func(tx *sql.Tx) error {
 		if err := ensureSessionSource(ctx, tx, source); err != nil {
 			return err
 		}
@@ -127,6 +137,7 @@ func (e *Engine) ObserveSessions(ctx context.Context, source SessionSource, batc
 		}
 		return nil
 	})
+	unlock()
 	if err == nil {
 		e.notifyChange(reason)
 	}

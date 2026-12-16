@@ -44,6 +44,10 @@ func (e *Engine) claimScoped(ctx context.Context, p claimRequest, scope string) 
 	if !validKey(p.Agent, p.SessionID) || !validString(p.CurrentTitle, 2048) || !validString(p.Revision, 512) {
 		return claimResponse{}, errors.New("会话键、版本或标题无效")
 	}
+	unlock, err := e.chatSends.lock(ctx, chatSendKey{agent: p.Agent, id: p.SessionID})
+	if err != nil {
+		return claimResponse{}, err
+	}
 	e.activeMu.Lock()
 	defer e.activeMu.Unlock()
 	manual, changed := false, false
@@ -127,6 +131,7 @@ func (e *Engine) claimScoped(ctx context.Context, p claimRequest, scope string) 
 		changed = status == "candidate"
 		return e.issueClaim(ctx, tx, c, status)
 	})
+	unlock()
 	if err == nil {
 		if changed {
 			e.notifyChange("title.claim")

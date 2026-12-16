@@ -82,36 +82,51 @@ func (i *Integration) syncVerifiedChat(ctx context.Context, id, expected, title,
 	if target != intent.Target || w.mode != intent.Writer {
 		return engine.ErrSyncSkipped
 	}
-	inspect := func(check func(context.Context, string, string, string, string, bool) (bool, error)) (bool, error) {
+	snapshot := func() (orcaChatTitle, orcaChatTitle, error) {
 		o, n, err := w.snapshot(ctx, id, native, intent.Scope)
 		if err != nil {
-			return false, err
+			return o, n, err
 		}
 		if o.Revision != intent.Revision {
-			return false, engine.ErrSyncStale
+			return o, n, engine.ErrSyncStale
 		}
-		return check(ctx, target, o.Title, o.Origin, n.Title, o.Locked || n.Locked)
+		return o, n, nil
 	}
-	ready, err := inspect(engine.BeginOrcaChatWrite)
+	o, n, err := snapshot()
+	if err != nil {
+		return err
+	}
+	ready, err := engine.InspectOrcaChatEndpoint(ctx, target, o.Title, o.Origin, n.Title, o.Locked || n.Locked)
 	if err != nil || !ready {
 		return err
 	}
 	if !i.Active(ctx, agent) {
-		return engine.ErrSyncReadPending
+		return engine.ErrSyncSkipped
 	}
-	if err := w.pipe.renameChat(ctx, id, expected, title); err != nil {
-		return errors.Join(engine.ErrSyncReadPending, err)
+	_, err = w.pipe.renameChat(ctx, id, expected, title, func(frame func() error) error {
+		sent, err := engine.SendOrcaChatWrite(ctx, target, o.Title, o.Origin, n.Title, o.Locked || n.Locked, frame)
+		if err == nil && !sent {
+			return engine.ErrSyncReadPending
+		}
+		return err
+	})
+	if err != nil {
+		return err
 	}
 	if err := engine.RecordSyncReceipt(ctx, target); err != nil {
 		return err
 	}
-	_, err = inspect(engine.InspectOrcaChatEndpoint)
+	o, n, err = snapshot()
+	if err != nil {
+		return err
+	}
+	_, err = engine.InspectOrcaChatEndpoint(ctx, target, o.Title, o.Origin, n.Title, o.Locked || n.Locked)
 	return err
 }
 
-func (p *authenticatedOrcaPipe) renameChat(ctx context.Context, id, before, title string) error {
+func (p *authenticatedOrcaPipe) renameChat(ctx context.Context, id, before, title string, send func(func() error) error) (string, error) {
 	if !sessionID.MatchString(id) || !validTitle(title) {
-		return ErrSkipped
+		return "", ErrSkipped
 	}
 	var expected *string
 	if before != "" {
@@ -121,11 +136,14 @@ func (p *authenticatedOrcaPipe) renameChat(ctx context.Context, id, before, titl
 		Applied bool
 		Name    string
 	}
-	err := p.call(ctx, "agentSession.rename", map[string]any{
+	request, err := p.callWithFrame(ctx, "agentSession.rename", map[string]any{
 		"sessionId": id, "name": title, "expectedName": expected, "expectedNameSource": nil,
-	}, true, &reply)
-	if err != nil || !reply.Applied || reply.Name != title {
-		return ErrUnconfirmed
+	}, true, &reply, send)
+	if err != nil {
+		return "", err
 	}
-	return nil
+	if !reply.Applied || reply.Name != title {
+		return "", ErrUnconfirmed
+	}
+	return request, nil
 }

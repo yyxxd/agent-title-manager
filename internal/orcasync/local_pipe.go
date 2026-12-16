@@ -62,15 +62,20 @@ func (p *authenticatedOrcaPipe) read(ctx context.Context, method string, params 
 }
 
 func (p *authenticatedOrcaPipe) call(ctx context.Context, method string, params any, guarded bool, dest any) error {
+	_, err := p.callWithFrame(ctx, method, params, guarded, dest, nil)
+	return err
+}
+
+func (p *authenticatedOrcaPipe) callWithFrame(ctx context.Context, method string, params any, guarded bool, dest any, send func(func() error) error) (string, error) {
 	if ctx.Err() != nil || !p.current() {
-		return ErrUnverifiedOrcaPeer
+		return "", ErrUnverifiedOrcaPeer
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	if sooner, ok := ctx.Deadline(); ok && sooner.Before(deadline) {
 		deadline = sooner
 	}
 	if p.conn.SetDeadline(deadline) != nil {
-		return ErrUnavailable
+		return "", ErrUnavailable
 	}
 	stop := context.AfterFunc(ctx, func() { p.conn.Close() })
 	defer stop()
@@ -84,8 +89,20 @@ func (p *authenticatedOrcaPipe) call(ctx context.Context, method string, params 
 	if guarded {
 		req.ExpectedRuntimeSource = &p.source
 	}
-	if json.NewEncoder(p.conn).Encode(req) != nil {
-		return ErrUnavailable
+	writeFrame := func() error {
+		if ctx.Err() != nil || !p.current() {
+			return ErrUnverifiedOrcaPeer
+		}
+		if json.NewEncoder(p.conn).Encode(req) != nil {
+			return ErrUnavailable
+		}
+		return nil
+	}
+	if send == nil {
+		send = func(write func() error) error { return write() }
+	}
+	if err := send(writeFrame); err != nil {
+		return "", err
 	}
 	var reply struct {
 		ID     string
@@ -94,18 +111,18 @@ func (p *authenticatedOrcaPipe) call(ctx context.Context, method string, params 
 	}
 	for range 24 {
 		if !p.reader.Scan() {
-			return ErrUnavailable
+			return "", ErrUnavailable
 		}
 		if json.Unmarshal(p.reader.Bytes(), &reply) != nil {
-			return ErrUnverifiedOrcaPeer
+			return "", ErrUnverifiedOrcaPeer
 		}
 		if reply.ID == req.ID {
 			if !reply.OK || json.Unmarshal(reply.Result, dest) != nil {
-				return ErrUnverifiedOrcaPeer
+				return "", ErrUnverifiedOrcaPeer
 			}
-			return nil
+			return req.ID, nil
 		}
 		reply.ID = ""
 	}
-	return ErrUnverifiedOrcaPeer
+	return "", ErrUnverifiedOrcaPeer
 }

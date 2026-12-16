@@ -152,6 +152,10 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 	if err != nil {
 		return accepted{}, err
 	}
+	unlock, err := e.chatSends.lock(ctx, chatSendKey{agent: p.Agent, id: p.SessionID})
+	if err != nil {
+		return accepted{}, err
+	}
 	e.activeMu.Lock()
 	defer e.activeMu.Unlock()
 	var observed session
@@ -324,6 +328,7 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 		}
 		return finish(accepted{Accepted: true}, InboxApplied, "")
 	})
+	unlock()
 	if err == nil {
 		if observed.abortNaming {
 			e.cancelSuperseded(p.Agent, p.SessionID)
@@ -420,7 +425,8 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 		}
 	}
 	if s.protectionReason == decisionManual {
-		_, err = tx.ExecContext(ctx, `UPDATE events SET sync_status='stale',updated=?
+		_, err = tx.ExecContext(ctx, `UPDATE events SET sync_status=CASE WHEN `+pendingChatWrite+`
+			THEN 'readback_required' ELSE 'stale' END,updated=?
 			WHERE agent=? AND session_id=? AND sync_status IN ('pending','writing','failed','protected','blocked','readback_required','recheck_required')`, now, p.Agent, p.SessionID)
 		if err != nil {
 			return s, err

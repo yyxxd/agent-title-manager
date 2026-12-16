@@ -2,10 +2,95 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 )
+
+func TestVerifiedChatFrameDoesNotHoldDatabaseOrOtherTargets(t *testing.T) {
+	e := engineAt(t, t.TempDir(), nil)
+	entered, release := make(chan struct{}), make(chan struct{})
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	e.setSyncRetryDelays(nil)
+	e.syncer = func(ctx context.Context, _, before, _ string) error {
+		intent, _ := OrcaChatSync(ctx)
+		_, err := SendOrcaChatWrite(ctx, intent.Target, before, "auto", intent.NativeBefore, false, func() error {
+			close(entered)
+			select {
+			case <-release:
+				return ErrSyncReadPending
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		return err
+	}
+	stageOrcaChat(t, e, "codex", OrcaChatForward)
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.processSync()
+		done <- err
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("frame did not start")
+	}
+
+	source := SessionSource{"codex", "orca", DigestTitle("host profile")}
+	// An independent target can commit while this frame is blocked.
+	if err := e.ObserveSessions(ctx, source, []SessionSighting{{
+		SessionID: "other-chat", State: "discovered",
+	}}, nil); err != nil {
+		t.Fatalf("unrelated registry write blocked: %v", err)
+	}
+	rebound := make(chan error, 1)
+	go func() {
+		rebound <- e.ObserveSessions(ctx, source, []SessionSighting{{
+			SessionID: "host-chat", NativeID: "replacement", NativeScope: DigestTitle("native account"),
+			PreviousGeneration: 1, Revision: "new-turn", State: "ready", Verified: true,
+		}}, nil)
+	}()
+	if err := e.CheckSessionBinding(ctx, readChatRegistryKey(t, e), 1, 0, DigestTitle("native account"), event("new-turn", "").SessionID, "new-turn"); err != nil {
+		t.Fatalf("binding was retired while its frame was starting: %v", err)
+	}
+	close(release)
+	released = true
+	for _, step := range []<-chan error{done, rebound} {
+		select {
+		case err := <-step:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal("frame or same-target rebind did not finish")
+		}
+	}
+	if got := latest(t, e).SyncStatus; got != "readback_required" {
+		t.Fatalf("started send lost its uncertainty: %s", got)
+	}
+	if _, err := orcaChatGeneration(ctx, e.db, "codex", "replacement", "host-chat", DigestTitle("native account"), "new-turn", "new-op"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("rebind made an unknown send on the same Chat retryable: %v", err)
+	}
+}
+
+func readChatRegistryKey(t *testing.T, e *Engine) string {
+	t.Helper()
+	var key string
+	if err := e.db.QueryRow("SELECT session_key FROM session_registry WHERE source_session='host-chat'").Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
 
 func stageOrcaChat(t *testing.T, e *Engine, agent string, writer OrcaChatWriter, nativeRow ...bool) {
 	t.Helper()
@@ -59,7 +144,7 @@ func TestVerifiedChatAgYProjectionAlongsideNative(t *testing.T) {
 	e := engineAt(t, t.TempDir(), nil)
 	e.syncer = func(ctx context.Context, _, before, desired string) error {
 		intent, _ := OrcaChatSync(ctx)
-		ready, err := BeginOrcaChatWrite(ctx, intent.Target, before, "auto", intent.NativeBefore, false)
+		ready, err := SendOrcaChatWrite(ctx, intent.Target, before, "auto", intent.NativeBefore, false, func() error { return nil })
 		if !ready || err != nil {
 			t.Fatalf("write permit: %t %v", ready, err)
 		}
@@ -132,7 +217,7 @@ func TestVerifiedChatDispatchAndReadback(t *testing.T) {
 				if err := BeginSyncWrite(ctx, intent.Target); !errors.Is(err, ErrSyncStale) {
 					t.Fatalf("legacy sync could claim the writer: %v", err)
 				}
-				ready, err = BeginOrcaChatWrite(ctx, intent.Target, before, "auto", "", false)
+				ready, err = SendOrcaChatWrite(ctx, intent.Target, before, "auto", "", false, func() error { return nil })
 				if !ready || err != nil {
 					t.Fatalf("write permit: %t %v", ready, err)
 				}
@@ -140,7 +225,7 @@ func TestVerifiedChatDispatchAndReadback(t *testing.T) {
 				if err := RecordSyncReceipt(ctx, intent.Target); err != nil {
 					return err
 				}
-				if ready, err := BeginOrcaChatWrite(ctx, intent.Target, before, "auto", "", false); ready || !errors.Is(err, ErrSyncReadPending) {
+				if ready, err := SendOrcaChatWrite(ctx, intent.Target, before, "auto", "", false, func() error { return nil }); ready || !errors.Is(err, ErrSyncReadPending) {
 					t.Fatalf("write can be sent twice: %v", err)
 				}
 				native := desired

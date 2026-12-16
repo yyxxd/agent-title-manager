@@ -3,9 +3,9 @@ package orcasync
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +19,8 @@ func TestOrdinaryChatQueueUsesOnePinnedSend(t *testing.T) {
 	for _, agent := range []string{"codex", "claude", "antigravity"} {
 		cases := []string{"same", "wrong-runtime", "restarted"}
 		if agent == "codex" {
-			cases = append(cases, "stale-native-readback", "lost-receipt")
+			cases = append(cases, "stale-native-readback", "lost-receipt",
+				"lock-before-frame", "rebind-before-frame", "lock-before-reply")
 		}
 		for _, peer := range cases {
 			t.Run(agent+"/"+peer, func(t *testing.T) { replayPinnedChat(t, agent, peer) })
@@ -39,6 +40,10 @@ func replayPinnedChat(t *testing.T, agent, peer string) {
 	}
 	var opens, sends, orcaReads, nativeReads, modelCalls atomic.Int32
 	var changed atomic.Bool
+	paused, resume := make(chan struct{}), make(chan struct{})
+	finished := make(chan struct{}, 1)
+	resumeSend := sync.OnceFunc(func() { close(resume) })
+	defer resumeSend()
 	integration := &Integration{Enabled: func(context.Context, string) (bool, error) { return true, nil }}
 	integration.chat = func(ctx context.Context, _, _, _, _, _ string) (*verifiedOrcaChatWriter, error) {
 		source := orcaSource{"runtime-fixture", profile}
@@ -46,13 +51,26 @@ func replayPinnedChat(t *testing.T, agent, peer string) {
 		if reconnect && peer == "wrong-runtime" {
 			source.RuntimeID = "other-runtime"
 		}
-		pipe, err := fixtureChatPipe(ctx, t, source, &sends, &changed, peer == "lost-receipt")
+		beforeReply := func() {}
+		if reconnect && peer == "lock-before-reply" {
+			beforeReply = func() {
+				close(paused)
+				select {
+				case <-resume:
+				case <-ctx.Done():
+				}
+			}
+		}
+		pipe, err := fixtureChatPipe(ctx, t, source, &sends, &changed, peer == "lost-receipt", beforeReply)
 		if err != nil {
 			return nil, err
 		}
 		pipe.incarnation = "fixture-profile+process+artifact"
 		if reconnect && peer == "restarted" {
 			pipe.incarnation = "fixture-profile+new-process+artifact"
+		}
+		if reconnect && (peer == "lock-before-frame" || peer == "rebind-before-frame") {
+			pipe.conn = &pausedChatDeadline{Conn: pipe.conn, ctx: ctx, paused: paused, resume: resume}
 		}
 		return &verifiedOrcaChatWriter{pipe: pipe, mode: mode,
 			readOrca: func(context.Context) (orcaChatTitle, error) {
@@ -79,6 +97,12 @@ func replayPinnedChat(t *testing.T, agent, peer string) {
 	}))
 	defer api.Close()
 	core, err := engine.Open(t.TempDir(), func(ctx context.Context, id, before, title string) error {
+		defer func() {
+			select {
+			case finished <- struct{}{}:
+			default:
+			}
+		}()
 		target, _ := engine.SyncTargetFromContext(ctx)
 		return integration.SyncVerified(ctx, id, before, title, target.Agent, target.SessionID, target.NativeHandle)
 	})
@@ -131,6 +155,49 @@ func replayPinnedChat(t *testing.T, agent, peer string) {
 	if err != nil || !result.Accepted {
 		t.Fatalf("event submission: %+v %v", result, err)
 	}
+	switch peer {
+	case "lock-before-frame", "rebind-before-frame", "lock-before-reply":
+		select {
+		case <-paused:
+		case <-ctx.Done():
+			t.Fatal("chat did not reach the send barrier")
+		}
+		if peer == "rebind-before-frame" {
+			if err := core.ObserveSessions(ctx, engine.SessionSource{Agent: agent, Entry: "orca", Scope: profile},
+				[]engine.SessionSighting{{SessionID: orcaID, NativeID: "replacement-native", NativeScope: scope,
+					Revision: revision, State: "ready", Verified: true, PreviousGeneration: 1}}, nil); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			call(ctx, "event.submit", map[string]any{"agent": agent, "sessionId": nativeID, "revision": revision,
+				"currentTitle": "Hand edited native title", "titleOrigin": "manual", "nativeTitleOnly": true, "sourceScope": scope,
+				"orcaSessionId": orcaID, "orcaNativeHandle": nativeID, "orcaTitle": b.Title, "orcaTitleOrigin": b.Origin, "turns": []any{}})
+			var protection struct{ Locked bool }
+			if err := json.Unmarshal(call(ctx, "event.eligibility", lookup), &protection); err != nil || !protection.Locked {
+				t.Fatalf("manual protection did not commit while transport was paused: %s", peer)
+			}
+		}
+		resumeSend()
+		select {
+		case <-finished:
+		case <-ctx.Done():
+			t.Fatal("send did not finish after the barrier")
+		}
+		want := int32(0)
+		if peer == "lock-before-reply" {
+			want = 1
+		}
+		if sends.Load() != want {
+			t.Fatalf("write crossed the protection boundary: sends=%d, want %d", sends.Load(), want)
+		}
+		if peer != "rebind-before-frame" {
+			var protection struct{ Locked bool }
+			if err := json.Unmarshal(call(ctx, "event.eligibility", lookup), &protection); err != nil || !protection.Locked {
+				t.Fatal("late transport result displaced the local manual lock")
+			}
+		}
+		return
+	}
 	for {
 		var records struct {
 			Items []struct{ OrcaStatus, NativeStatus, OrcaTitle string }
@@ -166,45 +233,4 @@ func replayPinnedChat(t *testing.T, agent, peer string) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-}
-
-func fixtureChatPipe(ctx context.Context, t *testing.T, source orcaSource, sends *atomic.Int32, changed *atomic.Bool, loseReceipt bool) (*authenticatedOrcaPipe, error) {
-	client, server := net.Pipe()
-	go func() {
-		defer server.Close()
-		dec, enc := json.NewDecoder(server), json.NewEncoder(server)
-		for {
-			var req struct {
-				ID, Method, AuthToken string
-				ExpectedRuntimeSource *orcaSource
-				Params                map[string]any
-			}
-			if dec.Decode(&req) != nil {
-				return
-			}
-			result := map[string]any{"runtimeId": source.RuntimeID, "hostDescriptor": map[string]string{"installationId": source.SourceID}}
-			switch req.Method {
-			case "status.get":
-			case "agentSession.rename":
-				if req.AuthToken != "fixture-auth" || req.ExpectedRuntimeSource == nil || *req.ExpectedRuntimeSource != source ||
-					req.Params["sessionId"] != "host-chat" || req.Params["expectedName"] != "Orca baseline" || req.Params["name"] != fixtureChatTitle {
-					t.Error("rename was not addressed to the observed peer and baseline")
-					return
-				}
-				sends.Add(1)
-				changed.Store(true)
-				if loseReceipt {
-					return
-				}
-				result = map[string]any{"applied": true, "name": fixtureChatTitle}
-			default:
-				t.Errorf("unexpected pipe method: %s", req.Method)
-				return
-			}
-			if enc.Encode(map[string]any{"id": req.ID, "ok": true, "result": result}) != nil {
-				return
-			}
-		}
-	}()
-	return authenticateOrcaPipe(ctx, client, source, "fixture-auth", func() bool { return true })
 }
