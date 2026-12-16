@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yyxxd/agent-title-manager/internal/engine"
 )
 
 func TestACPResolveKeepsSevenSecondProbeBudget(t *testing.T) {
@@ -47,11 +49,17 @@ func TestACPResolveKeepsSevenSecondProbeBudget(t *testing.T) {
 	fields := map[string]json.RawMessage{
 		"agent":     json.RawMessage(`"antigravity"`),
 		"sessionId": json.RawMessage(`"` + nativeFixture + `"`),
+		"revision":  json.RawMessage(`"observed-turn"`),
 	}
 	handled := false
 	result, err := i.handleACP(t.Context(), acpChat, "event.submit", fields,
-		func(context.Context, string, json.RawMessage) (any, error) {
+		func(ctx context.Context, _ string, _ json.RawMessage) (any, error) {
 			handled = true
+			proof, ok := engine.OrcaIngressBinding(ctx)
+			if !ok || proof.Agent != "antigravity" || proof.SessionID != nativeFixture || proof.OrcaID != acpChat ||
+				proof.Revision != "observed-turn" || proof.Writer != "" {
+				t.Fatalf("ACP submission did not carry its unprivileged binding: %+v", proof)
+			}
 			return map[string]bool{"accepted": true}, nil
 		})
 	if err != nil || !handled {

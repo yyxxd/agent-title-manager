@@ -6,9 +6,11 @@ import (
 	"errors"
 	"log"
 	"time"
+
+	"github.com/yyxxd/agent-title-manager/internal/engine"
 )
 
-func (i *Integration) handleACP(ctx context.Context, id, method string, fields map[string]json.RawMessage, engine Handler) (any, error) {
+func (i *Integration) handleACP(ctx context.Context, id, method string, fields map[string]json.RawMessage, handle Handler) (any, error) {
 	var agent, session string
 	if json.Unmarshal(fields["agent"], &agent) != nil || agent != "antigravity" ||
 		json.Unmarshal(fields["sessionId"], &session) != nil || !nativeID.MatchString(session) || !i.Active(ctx, agent) {
@@ -49,6 +51,7 @@ func (i *Integration) handleACP(ctx context.Context, id, method string, fields m
 		for key, value := range map[string]string{"orcaSessionId": bound.ID, "orcaNativeHandle": bound.Handle, "orcaTitle": bound.Title, "orcaTitleOrigin": bound.Origin} {
 			fields[key], _ = json.Marshal(value)
 		}
+		ctx = acpIngressBinding(ctx, fields["revision"], agent, session, observation.Scope, bound)
 	case "event.eligibility":
 		if _, err := acpRoot(ctx, id, session); err != nil {
 			return nil, err
@@ -67,5 +70,18 @@ func (i *Integration) handleACP(ctx context.Context, id, method string, fields m
 	if err != nil {
 		return nil, err
 	}
-	return engine(ctx, method, params)
+	return handle(ctx, method, params)
+}
+
+func acpIngressBinding(ctx context.Context, wire json.RawMessage, agent, session, scope string, b Binding) context.Context {
+	var revision string
+	writer := b.ChatWriter
+	if json.Unmarshal(wire, &revision) != nil || revision == "" || scope == "" {
+		writer = ""
+	}
+	return engine.WithOrcaIngressBinding(ctx, engine.OrcaIngressEvidence{
+		Agent: agent, SessionID: session, Revision: revision, Scope: scope,
+		OrcaID: b.ID, NativeHandle: b.Handle, Surface: b.Surface,
+		TargetIdentity: b.TargetIdentity, Instance: b.RuntimeIdentity, Bot: b.Kind == "bot", Writer: writer,
+	})
 }
