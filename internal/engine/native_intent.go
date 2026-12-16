@@ -112,6 +112,12 @@ func (e *Engine) authorizeNativeWriteWith(ctx context.Context, q nativeAuthorize
 		SET write_started=1,updated_at=?,next_attempt_at=0,attempts=attempts+1
 		WHERE op_id=? AND host_target=? AND source_scope=? AND write_token=? AND claim_state='claimed'
 		AND write_started=0 AND attempts=0 AND before_title_digest=? AND expires_at>?
+		AND NOT EXISTS(SELECT 1 FROM title_operations writer WHERE writer.agent=op.agent AND writer.session_id=op.session_id
+			AND writer.source_scope=op.source_scope AND writer.policy_id IN `+orcaChatPolicies+`
+			AND ((writer.write_started=1 AND writer.readback_confirmed=0) OR (writer.claim_state='claimed' AND EXISTS(
+				SELECT 1 FROM events task WHERE writer.op_id='orca:'||task.id
+				AND task.status IN ('queued','running','orca_candidate')
+				AND task.sync_status IN ('','pending','writing','readback_required')))))
 		AND EXISTS(SELECT 1 FROM events e JOIN sessions s USING(agent,session_id)
 			JOIN ingress_observations source USING(agent,session_id)
 			WHERE e.id=? AND e.agent=? AND e.session_id=? AND e.status='claimed' AND e.title=op.after_title

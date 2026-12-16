@@ -56,6 +56,7 @@ type registryRecord struct {
 	NamingReason   string           `json:"namingReason"`
 	NativeStatus   string           `json:"nativeStatus"`
 	OrcaStatus     string           `json:"orcaStatus"`
+	OrcaTitle      string           `json:"orcaTitle,omitempty"`
 	RecoveryStatus string           `json:"recoveryStatus,omitempty"`
 	InboxReason    string           `json:"inboxReason,omitempty"`
 	SuggestedTitle string           `json:"suggestedTitle,omitempty"`
@@ -81,7 +82,7 @@ type registryList struct {
 
 const registryFields = `id,session_key,source_id,agent,entry,first_seen,last_seen,historical,
 	generation,verified,revision,state,reason,title,protection,locked,event_id,naming_status,orca_status,naming_reason,native_status,naming_id,
-	inbox_reason,suggested_title,public_id,kind,orca_id,orca_origin,sync_error,failure_code,failure_length,failure_limit,recovery_status`
+	inbox_reason,suggested_title,public_id,kind,orca_id,orca_origin,sync_error,failure_code,failure_length,failure_limit,recovery_status,orca_title`
 
 func scanRegistryRecord(scanner interface{ Scan(...any) error }) (registryRecord, error) {
 	var r registryRecord
@@ -89,7 +90,7 @@ func scanRegistryRecord(scanner interface{ Scan(...any) error }) (registryRecord
 	err := scanner.Scan(&r.id, &r.SessionKey, &r.SourceID, &r.Agent, &r.Entry, &r.FirstSeenAt, &r.LastSeenAt, &r.Historical,
 		&r.Generation, &r.Verified, &r.Revision, &r.State, &r.Reason, &r.Title, &r.Protection, &r.Locked, &r.EventID, &r.NamingStatus,
 		&r.OrcaStatus, &r.NamingReason, &r.NativeStatus, &r.namingID, &r.InboxReason, &r.SuggestedTitle, &r.SessionID,
-		&r.Kind, &r.orcaID, &r.OrcaOrigin, &r.SyncError, &failure.Code, &failure.Length, &failure.Limit, &r.RecoveryStatus)
+		&r.Kind, &r.orcaID, &r.OrcaOrigin, &r.SyncError, &failure.Code, &failure.Length, &failure.Limit, &r.RecoveryStatus, &r.OrcaTitle)
 	sanitizeRegistryRecord(&r, failure)
 	r.Actions = []registryAction{}
 	r.Attempts = []attemptRecord{}

@@ -18,11 +18,12 @@ type orcaSource struct {
 }
 
 type authenticatedOrcaPipe struct {
-	conn    net.Conn
-	reader  *bufio.Scanner
-	source  orcaSource
-	auth    string
-	current func() bool
+	conn        net.Conn
+	reader      *bufio.Scanner
+	source      orcaSource
+	incarnation string
+	auth        string
+	current     func() bool
 }
 
 func authenticateOrcaPipe(ctx context.Context, conn net.Conn, source orcaSource, auth string, current func() bool) (*authenticatedOrcaPipe, error) {
@@ -54,7 +55,14 @@ func (p *authenticatedOrcaPipe) listWorktrees(ctx context.Context) error {
 
 func (p *authenticatedOrcaPipe) read(ctx context.Context, method string, params any, guarded bool, dest any) error {
 	if method != "status.get" && method != "worktree.list" ||
-		guarded != (method == "worktree.list") || ctx.Err() != nil || !p.current() {
+		guarded != (method == "worktree.list") {
+		return ErrUnverifiedOrcaPeer
+	}
+	return p.call(ctx, method, params, guarded, dest)
+}
+
+func (p *authenticatedOrcaPipe) call(ctx context.Context, method string, params any, guarded bool, dest any) error {
+	if ctx.Err() != nil || !p.current() {
 		return ErrUnverifiedOrcaPeer
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -76,7 +84,7 @@ func (p *authenticatedOrcaPipe) read(ctx context.Context, method string, params 
 	if guarded {
 		req.ExpectedRuntimeSource = &p.source
 	}
-	if json.NewEncoder(p.conn).Encode(req) != nil || !p.reader.Scan() {
+	if json.NewEncoder(p.conn).Encode(req) != nil {
 		return ErrUnavailable
 	}
 	var reply struct {
@@ -84,9 +92,20 @@ func (p *authenticatedOrcaPipe) read(ctx context.Context, method string, params 
 		OK     bool
 		Result json.RawMessage
 	}
-	if json.Unmarshal(p.reader.Bytes(), &reply) != nil || reply.ID != req.ID || !reply.OK ||
-		json.Unmarshal(reply.Result, dest) != nil {
-		return ErrUnverifiedOrcaPeer
+	for range 24 {
+		if !p.reader.Scan() {
+			return ErrUnavailable
+		}
+		if json.Unmarshal(p.reader.Bytes(), &reply) != nil {
+			return ErrUnverifiedOrcaPeer
+		}
+		if reply.ID == req.ID {
+			if !reply.OK || json.Unmarshal(reply.Result, dest) != nil {
+				return ErrUnverifiedOrcaPeer
+			}
+			return nil
+		}
+		reply.ID = ""
 	}
-	return nil
+	return ErrUnverifiedOrcaPeer
 }

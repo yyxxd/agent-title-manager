@@ -71,14 +71,17 @@ func (e *Engine) nextSync() (*syncJob, error) {
 			CASE WHEN o.claim_state='claimed' THEN o.source_version ELSE coalesce(src.version,'') END,
 			CASE WHEN o.claim_state='claimed' THEN o.source_scope ELSE coalesce(src.scope,'') END,
 			CASE WHEN o.claim_state='claimed' THEN o.attempts ELSE 0 END,
-			CASE WHEN o.claim_state='claimed' THEN o.expires_at ELSE 0 END
+			CASE WHEN o.claim_state='claimed' THEN o.expires_at ELSE 0 END,
+			CASE WHEN o.policy_id IN `+orcaChatPolicies+` THEN o.policy_id ELSE '' END,
+			coalesce(o.write_token,''),coalesce(o.host_target,''),e.base
 			FROM events e JOIN sessions s USING(agent,session_id)
 			LEFT JOIN ingress_observations src USING(agent,session_id)
 			LEFT JOIN title_operations o ON o.op_id='orca:'||e.id
 			WHERE e.sync_status='pending' AND coalesce(o.next_attempt_at,0)<=? AND (?='' OR e.id=?)
 			ORDER BY e.updated,e.rowid LIMIT 1`, now, canaryEvent, canaryEvent).
 			Scan(&job.id, &job.agent, &job.sessionID, &job.orcaID, &job.expected, &job.title, &job.nativeHandle,
-				&job.revision, &job.protectionEpoch, &job.manual, &job.origin, &job.managed, &job.unnamedBot, &job.manualRetry, &job.version, &job.scope, &claimed, &expired)
+				&job.revision, &job.protectionEpoch, &job.manual, &job.origin, &job.managed, &job.unnamedBot, &job.manualRetry,
+				&job.version, &job.scope, &claimed, &expired, &job.chatWriter, &job.chatGeneration, &job.chatTarget, &job.nativeBefore)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -166,6 +169,8 @@ func (e *Engine) finishSync(ctx context.Context, job syncJob, syncErr error) (bo
 		switch {
 		case errors.Is(syncErr, ErrSyncAlreadyPresent):
 			status, claim = "unchanged", Invalidated
+		case job.chatWriter != "" && started && (errors.Is(syncErr, ErrSyncStale) || errors.Is(syncErr, ErrSyncSkipped)):
+			status, claim = "readback_required", Claimed
 		case errors.Is(syncErr, ErrSyncStale):
 			status, claim = "stale", Invalidated
 		case errors.Is(syncErr, ErrSyncSkipped):
@@ -213,6 +218,9 @@ func (e *Engine) finishSync(ctx context.Context, job syncJob, syncErr error) (bo
 			return err
 		}
 		if status == "synced" {
+			if job.chatWriter != "" {
+				return finishOrcaChat(ctx, tx, job, now)
+			}
 			_, err := tx.ExecContext(ctx, "UPDATE sessions SET orca_managed=? WHERE agent=? AND session_id=? AND orca_id=?",
 				job.title, job.agent, job.sessionID, job.orcaID)
 			return err

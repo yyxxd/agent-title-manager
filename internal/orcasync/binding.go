@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/yyxxd/agent-title-manager/internal/engine"
 )
 
 var (
@@ -20,6 +22,7 @@ type Binding struct {
 	Surface                         string
 	TargetIdentity                  string
 	RuntimeIdentity                 string
+	ChatWriter                      engine.OrcaChatWriter
 	unnamedBot                      bool
 	location                        place // Private physical evidence from resolve.
 }

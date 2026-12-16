@@ -1,0 +1,201 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+)
+
+func stageOrcaChat(t *testing.T, e *Engine, agent string, writer OrcaChatWriter, nativeRow ...bool) {
+	t.Helper()
+	p := event("new-turn", "")
+	p.Agent, p.OrcaID, p.OrcaNativeHandle, p.OrcaOrigin = agent, "host-chat", p.SessionID, "auto"
+	old := "Orca baseline"
+	p.OrcaTitle = &old
+	scope := DigestTitle("native account")
+	source := SessionSource{agent, "orca", DigestTitle("host profile")}
+	if err := e.ObserveSessions(t.Context(), source, []SessionSighting{{SessionID: p.OrcaID, NativeID: p.SessionID,
+		NativeScope: scope, Revision: p.Revision, State: "ready", Verified: true}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(nativeRow) != 0 {
+		if err := e.ObserveSessions(t.Context(), SessionSource{agent, "native", scope}, []SessionSighting{{
+			SessionID: p.SessionID, Revision: p.Revision, State: "ready", Verified: true,
+		}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.generate = func(_ context.Context, _ attemptRequest, start func() error) modelResult {
+		if err := start(); err != nil {
+			t.Error(err)
+		}
+		return modelResult{status: "completed", decision: decision{Action: "rename", Title: goodTitle}}
+	}
+	state := call[titleEligibility](t, e, "event.eligibility", sessionRequest{p.Agent, p.SessionID, p.Revision})
+	p.Observation = &eventObservation{Version: *state.ObservationVersion, Scope: scope}
+	p.ProtectionEpoch = &state.Epoch
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithOrcaIngressBinding(t.Context(), OrcaIngressEvidence{
+		Agent: agent, SessionID: p.SessionID, Revision: p.Revision, Scope: scope, OrcaID: p.OrcaID, NativeHandle: p.SessionID,
+		Surface: "chat", TargetIdentity: "pinned-target", Instance: "verified-instance", Writer: writer,
+	})
+	result, err := e.Handle(ctx, "event.submit", raw)
+	if err != nil || !result.(accepted).Accepted {
+		t.Fatalf("submission: %+v %v", result, err)
+	}
+	eventually(t, func() bool { return revisionRecord(t, e, p.Revision).Status == "orca_candidate" })
+	claim := call[claimResponse](t, e, "title.claim", scopedClaimRequest{claimRequest: claimRequest{
+		Agent: agent, SessionID: p.SessionID, Revision: p.Revision}, SourceScope: scope, NativeWriteProtocol: nativeWriteProtocol})
+	if claim.Candidate != nil {
+		t.Fatal("native hook could race the Orca writer")
+	}
+}
+
+func TestVerifiedChatAgYProjectionAlongsideNative(t *testing.T) {
+	e := engineAt(t, t.TempDir(), nil)
+	e.syncer = func(ctx context.Context, _, before, desired string) error {
+		intent, _ := OrcaChatSync(ctx)
+		ready, err := BeginOrcaChatWrite(ctx, intent.Target, before, "auto", intent.NativeBefore, false)
+		if !ready || err != nil {
+			t.Fatalf("write permit: %t %v", ready, err)
+		}
+		if err := RecordSyncReceipt(ctx, intent.Target); err != nil {
+			return err
+		}
+		_, err = InspectOrcaChatEndpoint(ctx, intent.Target, desired, "manual", intent.NativeBefore, false)
+		return err
+	}
+	stageOrcaChat(t, e, "antigravity", OrcaChatOnly, true)
+	if worked, err := e.processSync(); !worked || err != nil {
+		t.Fatal(worked, err)
+	}
+	list := call[registryList](t, e, "records.sessions.list", registryListRequest{})
+	if len(list.Items) != 2 {
+		t.Fatalf("expected both scoped entries: %+v", list.Items)
+	}
+	for _, row := range list.Items {
+		if row.Entry == "orca" && (row.OrcaTitle != goodTitle || row.NativeStatus != "not_synced" || row.OrcaStatus != "synced") ||
+			row.Entry == "native" && (row.OrcaTitle != "" || row.NativeStatus == "not_synced" || row.OrcaStatus == "synced") {
+			t.Fatalf("status attached to wrong entry: %+v", row)
+		}
+	}
+}
+
+func TestVerifiedChatDoesNotSendWhenOnlyNativeMatches(t *testing.T) {
+	e := engineAt(t, t.TempDir(), nil)
+	e.syncer = func(ctx context.Context, _, before, desired string) error {
+		intent, _ := OrcaChatSync(ctx)
+		ready, err := InspectOrcaChatEndpoint(ctx, intent.Target, before, "auto", desired, false)
+		if ready || !errors.Is(err, ErrSyncSkipped) {
+			t.Fatalf("partial match is not a write permit: %t %v", ready, err)
+		}
+		return err
+	}
+	// Model output can't normally match the native baseline. Exercise that
+	// case using a persisted candidate, as during an upgrade or recovery.
+	stageOrcaChat(t, e, "codex", OrcaChatForward)
+	if _, err := e.db.Exec("UPDATE events SET base=? WHERE status='orca_candidate'", goodTitle); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.Exec("UPDATE sessions SET title=?", goodTitle); err != nil {
+		t.Fatal(err)
+	}
+	if worked, err := e.processSync(); !worked || err != nil {
+		t.Fatal(worked, err)
+	}
+}
+
+func TestVerifiedChatDispatchAndReadback(t *testing.T) {
+	for _, mode := range []struct {
+		agent, nativeStatus string
+		writer              OrcaChatWriter
+	}{
+		{"codex", "confirmed", OrcaChatForward},
+		{"antigravity", "not_synced", OrcaChatOnly},
+	} {
+		t.Run(mode.agent, func(t *testing.T) {
+			e := engineAt(t, t.TempDir(), nil)
+			writes, reads := 0, 0
+			e.syncer = func(ctx context.Context, _, before, desired string) error {
+				intent, ok := OrcaChatSync(ctx)
+				if !ok || intent.Writer != mode.writer {
+					t.Fatal("ordinary sync queue lost the selected writer")
+				}
+				ready, err := InspectOrcaChatEndpoint(ctx, intent.Target, before, "auto", "", false)
+				if !ready || err != nil {
+					t.Fatalf("write preparation: %t %v", ready, err)
+				}
+				if err := BeginSyncWrite(ctx, intent.Target); !errors.Is(err, ErrSyncStale) {
+					t.Fatalf("legacy sync could claim the writer: %v", err)
+				}
+				ready, err = BeginOrcaChatWrite(ctx, intent.Target, before, "auto", "", false)
+				if !ready || err != nil {
+					t.Fatalf("write permit: %t %v", ready, err)
+				}
+				writes++
+				if err := RecordSyncReceipt(ctx, intent.Target); err != nil {
+					return err
+				}
+				if ready, err := BeginOrcaChatWrite(ctx, intent.Target, before, "auto", "", false); ready || !errors.Is(err, ErrSyncReadPending) {
+					t.Fatalf("write can be sent twice: %v", err)
+				}
+				native := desired
+				if mode.writer == OrcaChatOnly {
+					native = ""
+				}
+				_, err = InspectOrcaChatEndpoint(ctx, intent.Target, desired, "manual", native, false)
+				reads++
+				return err
+			}
+			stageOrcaChat(t, e, mode.agent, mode.writer)
+			if worked, err := e.processSync(); !worked || err != nil || writes != 1 || reads != 1 {
+				t.Fatalf("dispatch worked=%t writes=%d reads=%d error=%v", worked, writes, reads, err)
+			}
+			list := call[registryList](t, e, "records.sessions.list", registryListRequest{})
+			if len(list.Items) != 1 || list.Items[0].OrcaTitle != goodTitle ||
+				list.Items[0].OrcaStatus != "synced" || list.Items[0].NativeStatus != mode.nativeStatus {
+				t.Fatalf("unexpected current projection: %+v", list.Items)
+			}
+			if mode.writer == OrcaChatOnly && list.Items[0].Title != "" {
+				t.Fatal("Orca-only result replaced the native title")
+			}
+		})
+	}
+}
+
+func TestVerifiedChatRefusesWrongTargetOrHandEdit(t *testing.T) {
+	for _, name := range []string{"different instance", "hand edit", "native lock", "generation changed"} {
+		t.Run(name, func(t *testing.T) {
+			e := engineAt(t, t.TempDir(), nil)
+			writes := 0
+			e.syncer = func(ctx context.Context, _, before, _ string) error {
+				intent, _ := OrcaChatSync(ctx)
+				target, origin, locked := intent.Target, "auto", false
+				switch name {
+				case "different instance":
+					target = "different-pinned-target"
+				case "hand edit":
+					before, origin = "user edit", "manual"
+				case "native lock":
+					locked = true
+				case "generation changed":
+					if _, err := e.db.Exec("UPDATE session_registry SET generation=generation+1"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if ready, err := InspectOrcaChatEndpoint(ctx, target, before, origin, "", locked); ready && err == nil {
+					writes++
+				}
+				return ErrSyncSkipped
+			}
+			stageOrcaChat(t, e, "codex", OrcaChatForward)
+			if worked, err := e.processSync(); !worked || err != nil || writes != 0 {
+				t.Fatalf("unexpected write: worked=%t writes=%d err=%v", worked, writes, err)
+			}
+		})
+	}
+}

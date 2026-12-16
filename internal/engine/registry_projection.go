@@ -39,7 +39,7 @@ WITH scoped AS (
 	WHERE b.ended_at IS NOT NULL
 ), records AS (
 	SELECT id,session_key,source_id,agent,entry,first_seen,last_seen,historical,generation,verified,revision,state AS discovered_state,reason AS discovered_reason,
-		CASE WHEN link_rank=1 THEN naming_id ELSE '' END AS naming_id,scoped_account,bound_after
+		CASE WHEN link_rank=1 THEN naming_id ELSE '' END AS naming_id,scoped_id,scoped_account,bound_after
 	FROM linked
 	UNION ALL
 	SELECT 0,'legacy-'||atm_digest(hex(l.agent)||':'||hex(l.session_id)),'',l.agent,
@@ -49,7 +49,7 @@ WITH scoped AS (
 		coalesce(i.last_seen,(SELECT max(updated) FROM events WHERE agent=l.agent AND session_id=l.session_id),0),
 		coalesce(i.latest,0)<=(SELECT last_inbox_id FROM session_registry_cutover WHERE id=1),0,0,coalesce(s.revision,''),
 		CASE WHEN s.revision<>'' THEN 'ready' ELSE 'discovered' END,
-		'legacy_unverified',l.session_id,coalesce(o.scope,''),0
+		'legacy_unverified',l.session_id,l.session_id,coalesce(o.scope,''),0
 	FROM legacy l LEFT JOIN sessions s USING(agent,session_id)
 	LEFT JOIN intake i USING(agent,session_id) LEFT JOIN ingress_observations o USING(agent,session_id)
 	WHERE NOT EXISTS(SELECT 1 FROM represented a WHERE a.agent=l.agent AND a.naming_id=l.session_id)
@@ -64,13 +64,16 @@ WITH scoped AS (
 		coalesce(s.title,'') AS title,CASE WHEN incoming.status IN ('terminal_failed','skipped_protected') THEN incoming.error_code ELSE '' END AS inbox_reason,
 		(coalesce(s.manual,0) OR EXISTS(SELECT 1 FROM represented h JOIN sessions hs
 			ON hs.agent=h.agent AND hs.session_id=h.naming_id WHERE h.id=r.id AND hs.manual=1)) AS locked,
-		coalesce(e.id,'') AS event_id,coalesce(e.status,'') AS naming_status,
+		coalesce(e.id,'') AS event_id,CASE WHEN e.status='orca_candidate' THEN 'candidate' ELSE coalesce(e.status,'') END AS naming_status,
 		coalesce(nullif(s.session_kind,''),CASE WHEN r.entry IN ('orca','bot') THEN r.entry ELSE '' END) AS kind,
 		coalesce(nullif(s.orca_id,''),CASE WHEN r.entry IN ('orca','bot') AND r.id<>0
 			THEN (SELECT source_session FROM session_registry WHERE id=r.id) END,'') AS orca_id,
 		coalesce(nullif(r.naming_id,''),(SELECT source_session FROM session_registry WHERE id=r.id),'') AS public_id,
 		CASE WHEN e.status='needs_review' THEN e.title ELSE '' END AS suggested_title,
-		coalesce(retry.sync_status,e.sync_status,'') AS orca_status,coalesce(retry.sync_error,e.sync_error,'') AS sync_error,
+		CASE WHEN chat_event.id IS NOT NULL THEN chat_event.sync_status
+			WHEN chat_history.op_id IS NOT NULL THEN '' ELSE coalesce(retry.sync_status,e.sync_status,'') END AS orca_status,
+		CASE WHEN chat_event.id IS NOT NULL THEN chat_event.sync_error
+			WHEN chat_history.op_id IS NOT NULL THEN '' ELSE coalesce(retry.sync_error,e.sync_error,'') END AS sync_error,
 		coalesce(retry.orca_origin,e.orca_origin,'') AS orca_origin,
 		CASE WHEN incoming.status IN ('terminal_failed','skipped_protected') THEN incoming.status ELSE coalesce(e.decision_reason,'') END AS naming_reason,
 		coalesce(e.failure_code,'') AS failure_code,e.failure_length,e.failure_limit,
@@ -79,9 +82,12 @@ WITH scoped AS (
 			r.discovered_state IN ('failed','format_error','identity_unverified') OR coalesce(recovery.phase='format_error',0) OR
 			coalesce(incoming.status='terminal_failed',0) OR
 			coalesce(e.sync_status='blocked' OR ` + recordAdoptable + `,0)) AS attention,
-		CASE WHEN op.readback_confirmed=1 THEN 'confirmed' WHEN op.claim_state='claimed' AND op.write_started=1 THEN 'readback_pending'
+		CASE WHEN write.policy_id='orca_chat_only' THEN 'not_synced'
+			WHEN write.policy_id='orca_chat_forward' THEN 'confirmed'
+			WHEN op.readback_confirmed=1 THEN 'confirmed' WHEN op.claim_state='claimed' AND op.write_started=1 THEN 'readback_pending'
 			WHEN op.claim_state IS NOT NULL THEN op.claim_state
-			WHEN e.status='applied' THEN 'legacy_applied' ELSE 'unobserved' END AS native_status
+			WHEN e.status='applied' THEN 'legacy_applied' ELSE 'unobserved' END AS native_status,
+		coalesce(write.after_title,'') AS orca_title
 	FROM records r LEFT JOIN ingress_observations source ON source.agent=r.agent AND source.session_id=r.naming_id AND source.scope=r.scoped_account
 	LEFT JOIN session_recovery_attempts recovery ON recovery.source_id=r.source_id AND recovery.session_id=
 		(SELECT source_session FROM session_registry WHERE id=r.id) AND recovery.generation=r.generation AND recovery.revision=r.revision
@@ -89,6 +95,17 @@ WITH scoped AS (
 	LEFT JOIN events e ON e.rowid=(SELECT rowid FROM events WHERE agent=r.agent AND session_id=r.naming_id
 		AND s.session_id IS NOT NULL ORDER BY (status='kept' AND decision_reason='pending_proposal') ASC,created DESC,rowid DESC LIMIT 1)
 	LEFT JOIN title_operations op ON op.op_id='event:'||e.id
+	LEFT JOIN title_operations chat_history ON chat_history.op_id='orca:'||e.id AND chat_history.policy_id IN ` + orcaChatPolicies + `
+	LEFT JOIN events chat_event ON chat_event.rowid=(SELECT ce.rowid FROM events ce
+		JOIN title_operations co ON co.op_id='orca:'||ce.id AND co.policy_id IN ` + orcaChatPolicies + `
+		WHERE r.entry='orca' AND r.verified=1 AND r.historical=0 AND r.scoped_account<>''
+		AND ce.agent=r.agent AND ce.session_id=r.scoped_id AND ce.revision=r.revision AND ce.archived_revision=''
+		AND ce.orca_id=(SELECT source_session FROM session_registry WHERE id=r.id)
+		AND co.write_token=r.session_key||':'||r.generation AND co.source_scope=r.scoped_account
+		ORDER BY ce.created DESC,ce.rowid DESC LIMIT 1)
+	LEFT JOIN title_operations write ON write.op_id='orca:'||chat_event.id
+		AND write.claim_state='committed' AND write.write_started=1 AND write.write_receipt=1 AND write.readback_confirmed=1
+		AND chat_event.sync_status='synced'
 	LEFT JOIN events retry ON retry.rowid=(SELECT e.rowid FROM events e WHERE e.agent=r.agent AND e.session_id=s.session_id
 		AND ` + recordRetryable + ` ORDER BY e.created DESC,e.rowid DESC LIMIT 1)
 	LEFT JOIN event_inbox incoming ON incoming.id=(SELECT ix.id FROM event_inbox ix

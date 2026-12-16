@@ -46,12 +46,14 @@ type idRequest struct {
 }
 
 const currentSyncSession = `EXISTS(SELECT 1 FROM sessions s WHERE s.agent=e.agent
-	AND s.session_id=e.session_id AND s.title=e.title AND s.orca_id=e.orca_id AND (e.native_only=1 OR s.manual=0))`
+	AND s.session_id=e.session_id AND s.title=CASE WHEN e.status='orca_candidate' THEN e.base ELSE e.title END
+	AND s.orca_id=e.orca_id AND (e.native_only=1 OR s.manual=0))`
 
 // A newer synchronization for the same title supersedes an older failure. Checks
 // with no synchronization state leave the earlier failure actionable.
 const recordRetryable = `((e.sync_status='failed' AND ` + currentSyncSession + ` AND EXISTS(
-	SELECT 1 FROM title_operations o WHERE o.op_id='orca:'||e.id AND o.claim_state='failed' AND o.write_started=0)
+	SELECT 1 FROM title_operations o WHERE o.op_id='orca:'||e.id AND o.claim_state='failed' AND o.write_started=0
+	AND o.policy_id NOT IN ` + orcaChatPolicies + `)
 	AND NOT EXISTS(
 	SELECT 1 FROM events later WHERE later.agent=e.agent AND later.session_id=e.session_id
 	AND later.orca_id=e.orca_id AND later.title=e.title AND (later.created,later.rowid)>(e.created,e.rowid)
@@ -94,6 +96,8 @@ type syncJob struct {
 	version, scope                                                        string
 	attempts                                                              int
 	expires                                                               int64
+	chatWriter                                                            OrcaChatWriter
+	chatGeneration, chatTarget, nativeBefore                              string
 }
 
 func (job syncJob) check(ctx context.Context, q queryer) error {
@@ -102,11 +106,17 @@ func (job syncJob) check(ctx context.Context, q queryer) error {
 		LEFT JOIN ingress_observations source USING(agent,session_id)
 		WHERE e.id=? AND (e.sync_status='writing' OR (? AND s.manual=0 AND e.sync_status IN ('pending','readback_required')))
 		AND e.orca_id=? AND e.orca_base=? AND e.title=? AND e.native_handle=?
-		AND s.orca_id=e.orca_id AND s.title=e.title AND s.manual=? AND s.revision=? AND s.protection_epoch=?
+		AND s.orca_id=e.orca_id AND s.title=CASE WHEN ? THEN e.base ELSE e.title END
+		AND s.manual=? AND s.revision=? AND s.protection_epoch=?
+		AND (NOT ? OR (e.status='orca_candidate' AND s.protection_reason=''))
 		AND s.protection_reason<>'manual_locked' AND e.archived_revision=''
 		AND coalesce(source.version,'')=? AND coalesce(source.scope,'')=? AND `+currentRegistryDestination+`
 		AND `+noNewerSync+`)`,
-		job.id, job.recordingReceipt, job.orcaID, job.expected, job.title, job.nativeHandle, job.manual, job.revision, job.protectionEpoch, job.version, job.scope).Scan(&current)
+		job.id, job.recordingReceipt, job.orcaID, job.expected, job.title, job.nativeHandle, job.chatWriter != "",
+		job.manual, job.revision, job.protectionEpoch, job.chatWriter != "", job.version, job.scope).Scan(&current)
+	if err == nil && current && job.chatWriter != "" {
+		return job.checkChatGeneration(ctx, q)
+	}
 	if err == nil && current && job.unnamedBot {
 		current, err = validBotReceipt(ctx, q, job.id, job.version, job.scope, job.revision, job.protectionEpoch)
 	}

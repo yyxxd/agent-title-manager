@@ -28,6 +28,7 @@ type Integration struct {
 
 	run    runCLI
 	origin func(context.Context, string, string, string) string
+	chat   openOrcaChatWriter
 }
 
 func (i *Integration) Active(ctx context.Context, agent string) bool {
@@ -162,6 +163,16 @@ func (i *Integration) resolve(ctx context.Context, agent, session, handle, hint,
 		identity = endpointDigest(at, agent, session, handle, "", "")
 	}
 	bound := Binding{ID: id, Title: *at.Title, Origin: origin, Handle: handle, Kind: category, Surface: at.Kind, TargetIdentity: identity, unnamedBot: at.unnamedBot}
+	if i.chat != nil && bound.Surface == "chat" && !at.Bot {
+		if agent == "antigravity" {
+			locator, err := acpLocation(ctx, id, session)
+			if err == nil {
+				i.bindVerifiedChat(ctx, &bound, agent, session, locator.Scope)
+			}
+		} else if account, err := NativeNamingScope(ctx, agent, session, bound); err == nil {
+			i.bindVerifiedChat(ctx, &bound, agent, session, nativeScopeDigest(account))
+		}
+	}
 	// Protection compares Binding by value. Keep ordinary bindings unchanged;
 	// the title is already captured by value, never retain its pointer.
 	if inspectingBot(ctx) {
@@ -177,6 +188,9 @@ func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, age
 	}
 	ctx, cancel := i.operation(ctx, agent)
 	defer cancel()
+	if intent, ok := engine.OrcaChatSync(ctx); ok {
+		return i.syncVerifiedChat(ctx, id, expected, title, agent, session, handle, intent)
+	}
 	scope, durable := engine.SyncIntentScope(ctx)
 	if !durable {
 		lock.Lock()

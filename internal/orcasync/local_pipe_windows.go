@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 	"unsafe"
 
 	"github.com/Microsoft/go-winio"
+	"github.com/yyxxd/agent-title-manager/internal/engine"
 	"github.com/yyxxd/agent-title-manager/internal/platform"
 	"golang.org/x/sys/windows"
 )
@@ -22,10 +24,11 @@ var localDriveProfile = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 // The caller pins the process, profile, installation and artifact before
 // dialing. A successful read by itself grants no title-writing capability.
 type localOrcaPin struct {
-	profile       string
-	source        orcaSource
-	process       platform.LocalProcess
-	artifactProof func() bool
+	profile          string
+	source           orcaSource
+	process          platform.LocalProcess
+	artifactIdentity string
+	artifactProof    func() bool
 }
 
 func openPinnedOrcaPipe(ctx context.Context, pin localOrcaPin) (*authenticatedOrcaPipe, error) {
@@ -79,7 +82,13 @@ func openPinnedOrcaPipe(ctx context.Context, pin localOrcaPin) (*authenticatedOr
 		ok, _, _ := localOrcaPipePID.Call(handle.Fd(), uintptr(unsafe.Pointer(&peer)))
 		return ok != 0 && peer == pin.process.PID && pin.process.Matches() && pin.artifactProof()
 	}
-	return authenticateOrcaPipe(ctx, conn, pin.source, metadata.AuthToken, current)
+	p, err := authenticateOrcaPipe(ctx, conn, pin.source, metadata.AuthToken, current)
+	if err == nil && pin.artifactIdentity != "" {
+		p.incarnation = engine.DigestTitle(fmt.Sprintf("%s\x00%s\x00%d\x00%d\x00%s",
+			strings.ToLower(filepath.Clean(pin.profile)), strings.ToLower(filepath.Clean(pin.process.Image)),
+			pin.process.PID, pin.process.Started, pin.artifactIdentity))
+	}
+	return p, err
 }
 
 func readOrcaPipeMetadata(path string) ([]byte, error) {

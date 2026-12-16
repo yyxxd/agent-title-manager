@@ -8,6 +8,19 @@ type OrcaIngressEvidence struct {
 	Agent, SessionID, Revision, Scope                       string
 	OrcaID, NativeHandle, Surface, TargetIdentity, Instance string
 	Bot                                                     bool
+	Writer                                                  OrcaChatWriter
+}
+
+type OrcaChatWriter string
+
+const (
+	OrcaChatForward OrcaChatWriter = "orca_chat_forward"
+	OrcaChatOnly    OrcaChatWriter = "orca_chat_only"
+)
+
+func (writer OrcaChatWriter) Covers(agent string) bool {
+	return writer == OrcaChatForward && (agent == "codex" || agent == "claude") ||
+		writer == OrcaChatOnly && agent == "antigravity"
 }
 
 type orcaIngressKey struct{}
@@ -44,5 +57,11 @@ func unverifiedOrcaWriter(ctx context.Context, p submission, scope string) bool 
 	}
 	// The desktop resolver proves the existing Bot/Terminal location. A Chat
 	// needs a separately verified writer and can never fall back to native.
-	return !binding.Bot && binding.Surface != "terminal"
+	return !binding.Bot && binding.Surface != "terminal" && !verifiedOrcaChat(binding, p)
+}
+
+func verifiedOrcaChat(b OrcaIngressEvidence, p submission) bool {
+	return b.Writer.Covers(p.Agent) && !b.Bot && b.Surface == "chat" && b.Instance != "" &&
+		b.Scope != "" && !p.NativeOnly && p.OrcaTitle != nil &&
+		(p.OrcaOrigin == "auto" || *p.OrcaTitle == "" && p.OrcaOrigin != "manual")
 }

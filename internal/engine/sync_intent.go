@@ -65,9 +65,10 @@ func (i *syncIntent) withEndpoint(ctx context.Context, target string, verify fun
 		err = tx.QueryRowContext(ctx, `SELECT host_target,before_origin,write_started,write_receipt,
 			claim_state='claimed' AND before_title_digest=? AND after_title=? AND source_revision=?
 			AND source_version=? AND source_scope=? AND protection_epoch=? AND expires_at>?
+			AND (?='' OR (policy_id=? AND write_token=?))
 			FROM title_operations WHERE op_id=? AND agent=? AND session_id=? AND surface='orca' AND ownership_state='atm_owned'`,
 			DigestTitle(i.job.expected), i.job.title, job.revision, job.version, i.job.scope, i.job.protectionEpoch,
-			i.engine.now().UnixMilli(), i.job.operationID(), i.job.agent, i.job.sessionID).
+			i.engine.now().UnixMilli(), i.job.chatWriter, i.job.chatWriter, i.job.chatGeneration, i.job.operationID(), i.job.agent, i.job.sessionID).
 			Scan(&e.target, &e.origin, &e.started, &e.receipt, &same)
 		if err == sql.ErrNoRows {
 			return ErrSyncStale
@@ -109,7 +110,7 @@ func BeginSyncRead(ctx context.Context) (context.Context, error) {
 // read. A matching title without our receipt cannot establish ownership.
 func InspectSyncEndpoint(ctx context.Context, target, title, origin string) error {
 	i := getSyncIntent(ctx)
-	if i == nil {
+	if i == nil || i.job.chatWriter != "" {
 		return ErrSyncStale
 	}
 	if err := CheckSyncTarget(ctx, title, origin); err != nil {
@@ -150,7 +151,7 @@ func InspectSyncEndpoint(ctx context.Context, target, title, origin string) erro
 
 func BeginSyncWrite(ctx context.Context, target string) error {
 	i := getSyncIntent(ctx)
-	if i == nil {
+	if i == nil || i.job.chatWriter != "" {
 		return ErrSyncStale
 	}
 	return i.withEndpoint(ctx, target, func(tx *sql.Tx, e endpointEvidence) error {

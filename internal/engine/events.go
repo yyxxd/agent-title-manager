@@ -40,6 +40,8 @@ type submission struct {
 	returning            bool
 	sourceChanged        bool
 	orcaManual, reassess bool
+	orcaWriter           OrcaIngressEvidence
+	orcaGeneration       string
 }
 
 type turn struct {
@@ -203,6 +205,17 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 		}
 		if e.canary == nil && unverifiedOrcaWriter(ctx, p, scope) && (!p.NativeOnly || p.TitleOrigin != "manual") {
 			return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, orcaWriterUnverified)
+		}
+		if b, ok := OrcaIngressBinding(ctx); e.canary == nil && ok &&
+			b.Writer.Covers(p.Agent) && verifiedOrcaChat(b, p) && !unverifiedOrcaWriter(ctx, p, scope) {
+			generation, err := orcaChatGeneration(ctx, tx, p.Agent, p.SessionID, p.OrcaID, scope, p.Revision, "")
+			if errors.Is(err, sql.ErrNoRows) || e.syncer == nil {
+				return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, orcaWriterUnverified)
+			}
+			if err != nil {
+				return accepted{}, err
+			}
+			p.orcaWriter, p.orcaGeneration = b, generation
 		}
 		p.sourceChanged = p.Observation != nil && current.Scope == ""
 		before, err := loadSession(ctx, tx, p.Agent, p.SessionID)
@@ -524,6 +537,9 @@ func (e *Engine) insertSubmission(ctx context.Context, tx *sql.Tx, p submission,
 		eventID, p.Agent, p.SessionID, p.Revision, p.NativeOnly, base, p.CurrentTitle,
 		status, payload, p.OrcaID, p.OrcaTitle, p.OrcaOrigin, syncStatus, now, now, finalized,
 		turnsHash(p.OriginalGoal, p.Turns), len(p.Turns), skips, p.OrcaNativeHandle, throttleSkip, strings.Join(hashes, ","), goalHash, reason, s.queuePosition)
+	if err == nil && status == "queued" && p.orcaGeneration != "" {
+		err = reserveOrcaChat(ctx, tx, p, eventID, s.protectionEpoch, now)
+	}
 	return err
 }
 

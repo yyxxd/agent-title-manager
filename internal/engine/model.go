@@ -228,12 +228,31 @@ func (e *Engine) finishModel(job *modelJob, r modelResult) error {
 				decisionReason = decisionCollision
 			}
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE events SET status=?,title=?,updated=?,finalized=?,
+		syncStatus := ""
+		if status == "candidate" {
+			orca, ready, err := prepareOrcaChatCandidate(ctx, tx, job.id, title, now)
+			if err != nil {
+				return false, err
+			}
+			if ready {
+				status, syncStatus = "orca_candidate", "pending"
+			} else if orca {
+				title, status, syncStatus = base, "stale", "stale"
+			}
+		}
+		if syncStatus == "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE title_operations SET claim_state='invalidated'
+				WHERE op_id=? AND policy_id IN `+orcaChatPolicies+` AND write_started=0`, "orca:"+job.id); err != nil {
+				return false, err
+			}
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE events SET status=?,title=?,updated=?,finalized=?,sync_status=coalesce(nullif(?,''),sync_status),
 			failure_code=?,failure_length=?,failure_limit=?,decision_reason=? WHERE id=? AND status='running'`,
-			status, title, now, finalized, reason.Code, reason.Length, reason.Limit, decisionReason, job.id)
+			status, title, now, finalized, syncStatus, reason.Code, reason.Length, reason.Limit, decisionReason, job.id)
 		return true, err
 	})
 	if err == nil {
+		signal(e.syncWake)
 		e.notifyChange("model.finished")
 	}
 	return err
