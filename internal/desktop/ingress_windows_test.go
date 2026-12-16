@@ -9,9 +9,51 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/yyxxd/agent-title-manager/internal/engine"
 	"github.com/yyxxd/agent-title-manager/internal/ipc"
 	"github.com/yyxxd/agent-title-manager/internal/orcasync"
 )
+
+func TestIngressHostBindingTravelsOutsideHookJSON(t *testing.T) {
+	var checked bool
+	backend := Backend{
+		Enabled:     func(context.Context, string) (bool, error) { return true, nil },
+		OrcaEnabled: func(context.Context, string) bool { return true },
+		BindingMatchesScope: func(_ context.Context, _, _ string, _ orcasync.Binding, scope string) bool {
+			return scope == "account"
+		},
+		ResolveTitleOrigin: func(context.Context, string, string, string, string) (orcasync.Binding, bool) {
+			return orcasync.Binding{ID: "verified", Handle: "native", Surface: "chat", TargetIdentity: "verified-target"}, true
+		},
+		Engine: func(ctx context.Context, _ string, raw json.RawMessage) (any, error) {
+			evidence, ok := engine.OrcaIngressBinding(ctx)
+			if !ok || evidence.Surface != "chat" || evidence.TargetIdentity != "verified-target" ||
+				evidence.OrcaID != "verified" || evidence.SessionID != "native" || evidence.Scope != "account" ||
+				evidence.Revision != "turn" {
+				t.Fatalf("trusted binding was not carried: %+v", evidence)
+			}
+			var promoted map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &promoted); err != nil {
+				t.Fatal(err)
+			}
+			if fieldString(promoted, "targetIdentity") != "" || fieldString(promoted, "orcaSessionId") != "verified" {
+				t.Fatal("hook fields could promote an Orca target")
+			}
+			checked = true
+			return nil, nil
+		},
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(`{"agent":"codex","sessionId":"native","revision":"turn","surface":"terminal","targetIdentity":"forged","orcaSessionId":"forged","observation":{"scope":"account"}}`), &fields); err != nil {
+		t.Fatal(err)
+	}
+	event := pendingEvent{key: eventKey{agent: "codex", session: "native", revision: "turn"}, fields: fields, probe: true}
+	late := startLateBindings(t.Context(), backend)
+	defer late.stop()
+	if err := event.forward(t.Context(), backend, late); err != nil || !checked {
+		t.Fatalf("forward: checked=%v err=%v", checked, err)
+	}
+}
 
 func TestBridgeChecksEnabledAgentAndQueuesBinding(t *testing.T) {
 	var enabled atomic.Bool

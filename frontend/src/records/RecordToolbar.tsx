@@ -2,34 +2,62 @@ import { RefreshCw, Search, X } from 'lucide-react';
 import { useRef } from 'react';
 import { Segmented } from '../Segmented';
 import { AgentSelect } from './AgentSelect';
-import type { AgentFilter, RecordFilter } from './messages';
+import { FilterSelect, type FilterSelectOption } from './FilterSelect';
+import type { AgentFilter, EntryFilter, RecordFilter, StateFilter } from './types';
 
 const viewTabs: { value: RecordFilter; label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'changes', label: '最近改名' },
-  { value: 'attention', label: '待处理' },
+  { value: 'attention', label: '需关注' },
   { value: 'locked', label: '已锁定' },
 ];
 
+export const entryFilterOptions: FilterSelectOption<EntryFilter>[] = [
+  { value: '', label: '全部入口' },
+  { value: 'native', label: '原生' },
+  { value: 'orca', label: 'Orca' },
+  { value: 'bot', label: 'Bot' },
+];
+
+export const stateFilterOptions: FilterSelectOption<StateFilter>[] = [
+  { value: '', label: '全部状态' },
+  { value: 'awaiting_content', label: '待正文' },
+  { value: 'discovered', label: '已发现' },
+  { value: 'ready', label: '已就绪' },
+  { value: 'protected', label: '已保护' },
+  { value: 'cancelled', label: '已取消' },
+  { value: 'failed', label: '处理失败' },
+  { value: 'format_error', label: '格式异常' },
+  { value: 'identity_unverified', label: '绑定异常' },
+];
+
 export function RecordToolbar({
-  filter,
+  view,
+  entry,
   agent,
+  state,
   query,
   attentionCount,
   loading,
-  onFilterChange,
+  onViewChange,
+  onEntryChange,
   onAgentChange,
+  onStateChange,
   onQueryChange,
   onQueryClear,
   onRefresh,
 }: {
-  filter: RecordFilter;
+  view: RecordFilter;
+  entry: EntryFilter;
   agent: AgentFilter;
+  state: StateFilter;
   query: string;
   attentionCount: number;
   loading: boolean;
-  onFilterChange: (next: RecordFilter) => void;
+  onViewChange: (next: RecordFilter) => void;
+  onEntryChange: (next: EntryFilter) => void;
   onAgentChange: (next: AgentFilter) => void;
+  onStateChange: (next: StateFilter) => void;
   onQueryChange: (next: string) => void;
   onQueryClear: () => void;
   onRefresh: () => void;
@@ -49,8 +77,8 @@ export function RecordToolbar({
     else if (event.key === 'Home') targetIndex = 0;
     else if (event.key === 'End') targetIndex = buttons.length - 1;
     const target = buttons[targetIndex];
-    const nextFilter = target.dataset.segment as RecordFilter | undefined;
-    if (nextFilter) onFilterChange(nextFilter);
+    const nextView = target.dataset.segment as RecordFilter | undefined;
+    if (nextView) onViewChange(nextView);
     target.focus();
   }
 
@@ -60,11 +88,11 @@ export function RecordToolbar({
         role="tablist"
         aria-label="记录视图"
         className="segmented records-segmented"
-        value={filter}
+        value={view}
         onKeyDown={handleSegmentKeyDown}
       >
         {viewTabs.map((tab) => {
-          const selected = filter === tab.value;
+          const selected = view === tab.value;
           return (
             <button
               key={tab.value}
@@ -74,7 +102,7 @@ export function RecordToolbar({
               aria-selected={selected}
               tabIndex={selected ? 0 : -1}
               className="seg-btn"
-              onClick={() => onFilterChange(tab.value)}
+              onClick={() => onViewChange(tab.value)}
             >
               <span>{tab.label}</span>
               {tab.value === 'attention' && attentionCount > 0 && (
@@ -86,7 +114,25 @@ export function RecordToolbar({
       </Segmented>
 
       <div className="records-controls">
+        <FilterSelect
+          options={entryFilterOptions}
+          value={entry}
+          onChange={onEntryChange}
+          ariaLabel="按入口筛选"
+          listAriaLabel="选择来源入口"
+          menuWidth={144}
+        />
+
         <AgentSelect value={agent} onChange={onAgentChange} />
+
+        <FilterSelect
+          options={stateFilterOptions}
+          value={state}
+          onChange={onStateChange}
+          ariaLabel="按状态筛选"
+          listAriaLabel="选择会话状态"
+          menuWidth={156}
+        />
 
         <div className="records-search">
           <span className="records-search-icon" aria-hidden="true">
@@ -96,10 +142,10 @@ export function RecordToolbar({
             ref={inputRef}
             type="text"
             className="input records-search-input"
-            placeholder="搜索标题、会话或模型…"
-            aria-label="搜索记录"
+            placeholder="搜索标题或版本…"
+            aria-label="搜索会话记录"
             value={query}
-            maxLength={500}
+            maxLength={256}
             onChange={(event) => onQueryChange(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Escape' && query) {

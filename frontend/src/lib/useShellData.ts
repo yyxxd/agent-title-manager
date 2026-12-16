@@ -143,10 +143,16 @@ export function useShellData() {
     });
     const stopNames = events.On('records:names-updated', () => {
       pageCache.invalidatePrefix('records.list:');
+      pageCache.invalidatePrefix('records.sessions.');
+    });
+    const stopSources = events.On('records:sources-changed', () => {
+      pageCache.invalidate(CACHE_KEYS.sourcesHealth);
+      pageCache.invalidatePrefix('records.sessions.');
     });
     return () => {
       stopChanged?.();
       stopNames?.();
+      stopSources?.();
     };
   }, [setUnread]);
 

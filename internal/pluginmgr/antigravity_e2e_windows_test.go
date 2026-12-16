@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,8 +39,8 @@ func TestAntigravityIsolatedCmdHookRoundTripWithRealBridge(t *testing.T) {
 	t.Setenv("USERPROFILE", root)
 	t.Setenv("HOME", root)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-	defer cancel()
+	buildCtx, cancelBuild := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancelBuild()
 	source, err := filepath.Abs("../../plugins/antigravity")
 	if err != nil {
 		t.Fatal(err)
@@ -46,15 +49,17 @@ func TestAntigravityIsolatedCmdHookRoundTripWithRealBridge(t *testing.T) {
 	if err := os.MkdirAll(target, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyLocal(ctx, source, target); err != nil {
+	if err := copyLocal(buildCtx, source, target); err != nil {
 		t.Fatal(err)
 	}
 	bridge := filepath.Join(filepath.Dir(bundle), "atm-bridge.exe")
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", bridge, "./cmd/atm-bridge")
+	cmd := exec.CommandContext(buildCtx, "go", "build", "-o", bridge, "./cmd/atm-bridge")
 	cmd.Dir = "../.."
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build test bridge: %v\n%s", err, out)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
 
 	_, scope, err := ipc.Profile()
 	if err != nil || scope == "" {
@@ -69,6 +74,34 @@ func TestAntigravityIsolatedCmdHookRoundTripWithRealBridge(t *testing.T) {
 		title   = "修复标题｜隔离验收"
 		private = "synthetic-body-must-not-enter-diagnostics"
 	)
+	var nativeTitle atomic.Value
+	nativeTitle.Store("")
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p struct {
+			ConversationID string `json:"conversationId"`
+			Annotations    struct{ Title string }
+		}
+		if r.Method != http.MethodPost || r.Header.Get("x-antigravity-csrf-token") != "fixture-csrf" ||
+			json.NewDecoder(r.Body).Decode(&p) != nil || p.ConversationID != id {
+			http.Error(w, "invalid fixture request", http.StatusBadRequest)
+			return
+		}
+		switch r.URL.Path {
+		case "/product.v1.ConversationService/UpdateConversation":
+			nativeTitle.Store(p.Annotations.Title)
+		case "/product.v1.ConversationService/GetConversation":
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"conversationId": p.ConversationID,
+			"annotations":    map[string]string{"title": nativeTitle.Load().(string)},
+		})
+	}))
+	t.Cleanup(service.Close)
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", service.URL)
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "fixture-csrf")
 	path := filepath.Join(data, "brain", id, ".system_generated", "logs", "transcript.jsonl")
 	writeFixture(t, path, `{"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":1,"content":"`+private+`"}`+"\n"+
 		`{"type":"PLANNER_RESPONSE","source":"MODEL","step_index":2,"content":"synthetic response","status":"DONE"}`+"\n")
@@ -157,9 +190,8 @@ func TestAntigravityIsolatedCmdHookRoundTripWithRealBridge(t *testing.T) {
 		wire, _ := os.ReadFile(filepath.Join(dir, "antigravity-diagnostics.log"))
 		t.Fatalf("no readback acknowledgement: %s", wire)
 	}
-	native := readFixture(t, filepath.Join(data, "annotations", id+".pbtxt"))
-	if !strings.Contains(native, title) {
-		t.Fatalf("native annotation missing confirmed title: %q", native)
+	if nativeTitle.Load().(string) != title {
+		t.Fatal("official fixture did not retain the confirmed title")
 	}
 	var diagnostics string
 	for ctx.Err() == nil {
@@ -169,7 +201,7 @@ func TestAntigravityIsolatedCmdHookRoundTripWithRealBridge(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	for _, stage := range []string{"hook.received", "submit.accepted", "claim.ready", "readback.confirmed", "worker.completed"} {
+	for _, stage := range []string{"hook.received", "submit.accepted", "claim.ready", "write.official.confirmed", "worker.completed"} {
 		if !strings.Contains(diagnostics, stage) {
 			t.Fatalf("missing stage %s in %s", stage, diagnostics)
 		}

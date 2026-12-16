@@ -18,6 +18,7 @@ import (
 )
 
 type Engine struct {
+	canary              *canaryRun
 	db                  *sql.DB
 	readDB              *sql.DB
 	dir                 string
@@ -42,21 +43,9 @@ type Engine struct {
 	retryMu             sync.RWMutex
 	activeMu            sync.Mutex
 	activeModels        map[modelSession]*activeModel
+	chatSends           chatSendGate
 	changeMu            sync.RWMutex
 	onChange            []func(ChangeEvent)
-}
-
-func (e *Engine) setSyncRetryDelays(delays []time.Duration) {
-	e.retryMu.Lock()
-	e.syncRetryDelays = append([]time.Duration(nil), delays...)
-	e.retryMu.Unlock()
-}
-
-func (e *Engine) getSyncRetryDelays() []time.Duration {
-	e.retryMu.RLock()
-	delays := append([]time.Duration(nil), e.syncRetryDelays...)
-	e.retryMu.RUnlock()
-	return delays
 }
 
 // Open starts the durable workers. dataDir belongs to a single running engine.
@@ -124,11 +113,11 @@ func (e *Engine) Close() error {
 		if e.db != nil {
 			e.closeErr = errors.Join(e.closeErr, e.db.Close())
 		}
-		if e.lock != nil {
-			e.closeErr = errors.Join(e.closeErr, e.lock.Close())
-		}
 		if e.readDB != nil {
 			e.closeErr = errors.Join(e.closeErr, e.readDB.Close())
+		}
+		if e.lock != nil {
+			e.closeErr = errors.Join(e.closeErr, e.lock.Close())
 		}
 	})
 	return e.closeErr
@@ -166,6 +155,9 @@ func signal(ch chan struct{}) {
 
 // Handle dispatches RPC for the trusted host. Bridge callers must pass a separate allowlist.
 func (e *Engine) Handle(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	if e.canary != nil && !e.canary.permitsRPC(method) {
+		return nil, ErrCanaryWriteBlocked
+	}
 	value, err := e.handle(ctx, method, params)
 	if err == nil {
 		switch method {
@@ -181,6 +173,8 @@ func (e *Engine) handle(ctx context.Context, method string, params json.RawMessa
 		return nil, errors.New("请求过大")
 	}
 	switch method {
+	case "session.observe", "records.sessions.list", "records.sessions.detail", "records.sources.health", "records.reconcile", "records.reconcile.status":
+		return e.handleSessionRegistry(ctx, method, params)
 	case "event.eligibility":
 		return dispatch(params, func(p sessionRequest) (titleEligibility, error) { return e.eventEligibility(ctx, p) })
 	case "event.submit":
@@ -262,11 +256,6 @@ func dispatch[P any, R any](params json.RawMessage, fn func(P) (R, error)) (R, e
 		}
 	}
 	return fn(p)
-}
-
-type queryer interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
 func readContext(ctx context.Context) (context.Context, context.CancelFunc) {

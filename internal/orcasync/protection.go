@@ -65,7 +65,17 @@ func (i *Integration) readBoundProtection(ctx context.Context, agent, session, h
 		return "", nil, errProtectionNative
 	}
 	var native string
-	if account != "" && i.ReadNativeAt != nil {
+	if agent == "antigravity" && binding.Surface == "chat" {
+		native, err = i.readAntigravityChatTitle(ctx, id, session)
+	} else if agent == "pi" && i.ReadPiAt != nil {
+		if account, known := i.piAccount(ctx, id, session, handle); known && account != "" {
+			native, err = i.ReadPiAt(ctx, session, handle, account)
+		} else if known || i.ReadNative == nil {
+			return "", nil, errProtectionNative
+		} else {
+			native, err = i.ReadNative(ctx, agent, session, binding.Handle)
+		}
+	} else if account != "" && i.ReadNativeAt != nil {
 		native, err = i.ReadNativeAt(ctx, agent, session, account)
 	} else if account == "" && i.ReadNative != nil {
 		native, err = i.ReadNative(ctx, agent, session, binding.Handle)
@@ -88,12 +98,21 @@ func (i *Integration) readBoundProtection(ctx context.Context, agent, session, h
 }
 
 func (i *Integration) readAntigravityChatTitle(ctx context.Context, id, session string) (string, error) {
-	root, err := acpRoot(ctx, id, session)
-	if err != nil || i.ReadNativeAt == nil {
+	locator, err := acpLocation(ctx, id, session)
+	if err != nil || locator.TitleRoot == "" {
 		return "", fmt.Errorf("%w: 无法确认 Antigravity Chat 数据目录", ErrNativePending)
 	}
 	if !i.Active(ctx, "antigravity") {
 		return "", ErrSkipped
 	}
-	return i.ReadNativeAt(ctx, "antigravity", session, root)
+	if !samePath(locator.TitleRoot, locator.TranscriptRoot) {
+		if i.ReadAntigravityAt == nil {
+			return "", ErrNativePending
+		}
+		return i.ReadAntigravityAt(ctx, session, locator.TitleRoot, locator.TranscriptRoot)
+	}
+	if i.ReadNativeAt == nil {
+		return "", ErrNativePending
+	}
+	return i.ReadNativeAt(ctx, "antigravity", session, locator.TitleRoot)
 }

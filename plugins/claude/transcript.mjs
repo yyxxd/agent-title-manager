@@ -106,7 +106,7 @@ function collect(line, sessionId) {
   }
   const tools = parts.some(part => typeof part?.type === "string" && /(?:^|_)tool_(?:use|result)$/.test(part.type)) ||
     record.message?.stop_reason === "tool_use";
-  if (text) return { id: record.uuid, role, text, final: !tools, extra: tools };
+  if (text) return { id: record.uuid, role, text, final: !tools, extra: tools, at: Date.parse(record.timestamp ?? "") };
   if (parts.length || tools) return { extra: true };
 }
 
@@ -135,6 +135,21 @@ function scanTail(identified) {
     else if (data && "title" in data) recordTitle = data.title;
   }
   return { recordTitle, messages, truncated };
+}
+
+export function settledTitleEvidence(identified) {
+  const { messages, truncated } = scanTail(identified);
+  if (truncated) return;
+  const user = messages.findLast(message => message.role === "user");
+  const reply = messages.findLast(message => message.id);
+  if (!user?.text || !reply?.final || !reply.text || !Number.isSafeInteger(reply.at) || reply.at <= 0 ||
+      messages.indexOf(user) >= messages.indexOf(reply) || messages.at(-1) !== reply) return;
+  for (let index = 0; index < messages.indexOf(user); index++) {
+    if (messages[index].role !== "user" || messages[index].text !== user.text) continue;
+    const end = messages.findIndex((entry, i) => i > index && entry.role === "user");
+    if (messages.slice(index + 1, end).some(entry => entry.final && entry.text === reply.text)) return;
+  }
+  return { revision: fingerprint(user.id, reply.id, reply.text), prompt: user.text, reply: reply.text, completedAt: reply.at };
 }
 
 const scanChunkBytes = 1024 * 1024;

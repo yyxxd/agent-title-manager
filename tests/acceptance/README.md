@@ -18,3 +18,7 @@ node tests/acceptance/windows-installed.mjs '<候选安装包.exe>' '<指定的 
 | 停用与保留 | 停用 v2 后，脚本用第三个原生会话提交事件并断言 bridge 拒绝，回环模型调用计数仍为 2。刷新 UI 确认两条记录、两次请求及累计 token `38/10/8`，脚本重启 Codex App Server 并读回两个标题。 |
 
 记录安装包 SHA256、Windows 和 Codex 版本、实际隔离方式、每步观察及脚本最终结果。回环模型返回固定的合成数据，实际订阅用量和 tier 需要单独的 Codex CLI JSONL 证据。脚本保留 TEMP 安装与测试目录，便于查错。报告中只保留脱敏结果，不附原始会话内容、本机路径、账户或凭据。
+
+## 会话登记离线验收
+
+四端扫描、持久收件箱与分端回读的可重复回放，以及 Pi 原生模块和 Orca 静态预检，见 [会话登记验收矩阵](session-registry-matrix.md)。该入口使用隔离 fixture。

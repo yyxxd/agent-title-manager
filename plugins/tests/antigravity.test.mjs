@@ -51,7 +51,7 @@ test("Antigravity annotation write preserves non-title fields and escapes text",
   assert.equal(readTitle(f.root, f.id), '新\\标题"');
 });
 
-test("Antigravity Stop submits, claims, writes, and acks", async t => {
+test("Antigravity annotation write remains unconfirmed until independent host readback", async t => {
   const f = await fixture(t, [
     { type: "USER_INPUT", source: "USER_EXPLICIT", step_index: 1, content: "开始" },
     { type: "PLANNER_RESPONSE", source: "MODEL", step_index: 2, content: "完成" },
@@ -73,7 +73,8 @@ test("Antigravity Stop submits, claims, writes, and acks", async t => {
   const out = await handleAntigravity("stop", { ...f.input, conversationId: f.id, transcriptPath: f.path, hookEventName: "Stop" }, rpc, () => {}, async () => ({}));
   assert.deepEqual(out, { decision: "" });
   assert.equal(readTitle(f.root, f.id), "新标题");
-  assert.ok(calls.includes("event.submit") && calls.includes("title.claim") && calls.includes("title.ack"));
+  assert.ok(calls.includes("event.submit") && calls.includes("title.claim"));
+  assert.equal(calls.includes("title.ack"), false);
 });
 
 test("Antigravity SessionStart claims before native fallback", async t => {

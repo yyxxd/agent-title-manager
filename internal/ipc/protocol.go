@@ -28,6 +28,14 @@ type Response struct {
 func Failure(err error) Response { return Response{Error: err.Error()} }
 
 func Parse(reader io.Reader) (Request, error) {
+	return parse(reader, false)
+}
+
+func ParseCanary(reader io.Reader) (Request, error) {
+	return parse(reader, true)
+}
+
+func parse(reader io.Reader, canary bool) (Request, error) {
 	var request Request
 	raw, err := io.ReadAll(io.LimitReader(reader, maxRequest+1))
 	if err != nil {
@@ -44,11 +52,15 @@ func Parse(reader io.Reader) (Request, error) {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return request, errors.New("每次只能发送一个请求")
 	}
-	if request.V != 1 {
+	if !canary && request.V != 1 || canary && request.V != 2 {
 		return request, errors.New("不支持的协议版本")
 	}
 	switch request.Method {
-	case "event.eligibility", "event.submit", "title.claim", "title.ack", "title.defer", "hook.observed":
+	case "event.eligibility", "event.submit", "title.claim", "title.ack", "title.defer", "hook.observed", "session.observe":
+	case "records.sessions.list", "records.sessions.detail", "records.sources.health", "records.reconcile", "records.reconcile.status":
+		if !canary {
+			return request, errors.New("records methods require the canary pipe")
+		}
 	default:
 		return request, errors.New("bridge 不允许调用此方法")
 	}

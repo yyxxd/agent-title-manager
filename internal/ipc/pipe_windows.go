@@ -43,6 +43,14 @@ func Listen(scope string) (net.Listener, error) {
 }
 
 func Serve(ctx context.Context, listener net.Listener, handler Handler) error {
+	return serve(ctx, listener, handler, Parse)
+}
+
+func ServeCanary(ctx context.Context, listener net.Listener, handler Handler) error {
+	return serve(ctx, listener, handler, ParseCanary)
+}
+
+func serve(ctx context.Context, listener net.Listener, handler Handler, parse func(io.Reader) (Request, error)) error {
 	const maxClients = 32
 	active := make(chan struct{}, maxClients)
 	var clients sync.WaitGroup
@@ -61,7 +69,7 @@ func Serve(ctx context.Context, listener net.Listener, handler Handler) error {
 			go func() {
 				defer clients.Done()
 				defer func() { <-active }()
-				serveConnection(ctx, connection, handler)
+				serveConnection(ctx, connection, handler, parse)
 			}()
 		default:
 			connection.Close()
@@ -69,7 +77,7 @@ func Serve(ctx context.Context, listener net.Listener, handler Handler) error {
 	}
 }
 
-func serveConnection(parent context.Context, connection net.Conn, handler Handler) {
+func serveConnection(parent context.Context, connection net.Conn, handler Handler, parse func(io.Reader) (Request, error)) {
 	defer connection.Close()
 	connection.SetDeadline(time.Now().Add(timeout))
 	ctx, cancel := context.WithTimeout(parent, timeout)
@@ -79,7 +87,7 @@ func serveConnection(parent context.Context, connection net.Conn, handler Handle
 	if err != nil {
 		return
 	}
-	request, err := Parse(bytes.NewReader(line[:len(line)-1]))
+	request, err := parse(bytes.NewReader(line[:len(line)-1]))
 	if err != nil {
 		_ = json.NewEncoder(connection).Encode(Failure(err))
 		return

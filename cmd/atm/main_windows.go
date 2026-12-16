@@ -7,10 +7,13 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/yyxxd/agent-title-manager/frontend"
 	"github.com/yyxxd/agent-title-manager/internal/applog"
+	"github.com/yyxxd/agent-title-manager/internal/canary"
 	"github.com/yyxxd/agent-title-manager/internal/desktop"
 	"github.com/yyxxd/agent-title-manager/internal/engine"
 	"github.com/yyxxd/agent-title-manager/internal/ipc"
@@ -20,6 +23,17 @@ import (
 )
 
 func main() {
+	if canary.Build {
+		if err := runCanary(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "--canary") {
+		fmt.Fprintln(os.Stderr, "canary commands require an atm_canary build")
+		os.Exit(1)
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Println(desktop.BuildVersion())
 		return
@@ -75,9 +89,10 @@ func run() error {
 			OnChange:     func(callback func(engine.ChangeEvent)) func() { return core.OnChange(callback) },
 			InboxEnqueue: core.EnqueueInbox, InboxRecover: core.RecoverProcessingInbox, InboxClaimDue: core.ClaimDueInbox,
 			InboxPending: core.InboxPending, InboxUpdate: core.UpdateInbox, InboxRetry: core.MarkInboxRetry,
-			ObserveCodexHook:   plugins.ObserveCodexHook,
-			AutoUpdateBuiltins: func(ctx context.Context) (any, error) { return plugins.AutoUpdateBuiltins(ctx) },
-			OrcaEnabled:        orca.Active, ResolveTitleOrigin: orca.ResolveTitleOrigin,
+			RegistryNeedsBinding: core.RegistryNeedsBinding,
+			ObserveCodexHook:     plugins.ObserveCodexHook,
+			AutoUpdateBuiltins:   func(ctx context.Context) (any, error) { return plugins.AutoUpdateBuiltins(ctx) },
+			OrcaEnabled:          orca.Active, ResolveTitleOrigin: orca.ResolveTitleOrigin,
 			RetryBinding: orca.RetryBinding, NativeTitleMatches: orca.NativeTitleMatches,
 			BindingMatchesScope:        orca.BindingMatchesScope,
 			ReadProtectionTitles:       orca.ReadProtectionTitles,
@@ -87,7 +102,17 @@ func run() error {
 			AttachBinding:              core.AttachBinding, Close: core.Close,
 			UnboundRetryTarget: core.UnboundRetryTarget, VerifyRebind: orca.VerifyRebind, QueueRebind: core.QueueRebind,
 			Observe: func(ctx context.Context) {
+				var registry sync.WaitGroup
+				registry.Go(func() { startSessionRegistry(ctx, core, plugins, orca) })
+				registry.Go(func() { core.RunRegistryReceipts(ctx) })
+				defer registry.Wait()
 				desktop.RunObservers(ctx, plugins.Changes,
+					desktop.Observer{Name: "Orca title provenance", Select: func(ctx context.Context) (string, error) {
+						if orca.Active(ctx, "codex") || orca.Active(ctx, "claude") || orca.Active(ctx, "antigravity") {
+							return dir, nil
+						}
+						return "", nil
+					}, Run: func(ctx context.Context, _ string) error { return orca.WatchOrdinaryNames(ctx) }},
 					desktop.Observer{Name: "Antigravity Desktop", Select: plugins.DesktopObserverEntry, Run: plugins.RunDesktopObserver},
 					desktop.Observer{Name: "Orca Codex", Select: func(ctx context.Context) (string, error) {
 						if !orca.Active(ctx, "codex") {
@@ -121,7 +146,7 @@ func run() error {
 }
 
 func orcaIntegration(plugins *pluginmgr.Manager) *orcasync.Integration {
-	return &orcasync.Integration{
+	integration := &orcasync.Integration{
 		Enabled: func(ctx context.Context, agent string) (bool, error) {
 			on, err := plugins.IntegrationEnabled(ctx, pluginmgr.OrcaIntegration)
 			if err != nil || !on {
@@ -130,9 +155,16 @@ func orcaIntegration(plugins *pluginmgr.Manager) *orcasync.Integration {
 			return plugins.Enabled(ctx, agent)
 		},
 		Changes: plugins.Changes, Validate: plugins.ValidateNativeHandle,
+		ValidatePiAt: plugins.ValidatePiAt, ReadPiAt: pluginmgr.ReadPiTitleAt,
 		ReadNative: plugins.ReadNativeTitle, ReadNativeAt: plugins.ReadNativeTitleAt,
+		ReadAntigravityAt: plugins.ReadAntigravityTitleAt,
 		ReadNativeInScope: plugins.ReadNativeTitleInScope,
 	}
+	integration.EnableOrdinaryChat(func(ctx context.Context, agent, id, root, transcriptRoot string) (orcasync.NativeTitleSettlement, error) {
+		got, err := plugins.ReadSettledTitleAt(ctx, agent, id, root, transcriptRoot)
+		return orcasync.NativeTitleSettlement(got), err
+	})
+	return integration
 }
 
 func syncer(orca *orcasync.Integration) func(context.Context, string, string, string) error {

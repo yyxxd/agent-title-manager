@@ -11,14 +11,34 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-)
+	"time"
 
-const maxPiTail = 768 << 10
+	"github.com/yyxxd/agent-title-manager/internal/platform"
+)
 
 // ReadPiTitle mirrors Pi's session manager: the latest session_info entry in
 // file order supplies the name, including an explicit empty name.
 func ReadPiTitle(ctx context.Context, id, handle string) (string, error) {
-	file, err := openPiSession(ctx, id, handle)
+	host, err := resolveHost("pi")
+	if err != nil {
+		return "", err
+	}
+	return ReadPiTitleAt(ctx, id, handle, host.dir)
+}
+
+func ReadPiTitleAt(ctx context.Context, id, handle, account string) (string, error) {
+	return readPiTitleAt(ctx, id, handle, account, "", 0)
+}
+
+func ReadCanaryPiTitle(ctx context.Context, id, handle, account, project string, createdAfter int64) (string, error) {
+	if !filepath.IsAbs(project) || createdAfter <= 0 {
+		return "", ErrNativePending
+	}
+	return readPiTitleAt(ctx, id, handle, account, project, createdAfter)
+}
+
+func readPiTitleAt(ctx context.Context, id, handle, account, project string, createdAfter int64) (string, error) {
+	file, err := openPiSessionAt(ctx, id, handle, account)
 	if err != nil {
 		return "", err
 	}
@@ -31,49 +51,52 @@ func ReadPiTitle(ctx context.Context, id, handle string) (string, error) {
 	if err != nil || header.Version != 3 || header.ID != id || header.Type != "session" {
 		return "", ErrNativePending
 	}
-	start := max(0, info.Size()-maxPiTail)
-	wire := make([]byte, info.Size()-start)
-	if _, err := file.ReadAt(wire, start); err != nil {
+	if project != "" {
+		var cwd string
+		var created time.Time
+		if info.Size() > 16<<20 || !platform.HasSingleFileLink(file) || json.Unmarshal(header.CWD, &cwd) != nil ||
+			!filepath.IsAbs(cwd) || !platform.SamePath(project, cwd) || json.Unmarshal(header.Timestamp, &created) != nil ||
+			created.IsZero() || created.UnixMilli() < createdAfter || created.After(time.Now()) {
+			return "", ErrNativePending
+		}
+	}
+	var last [1]byte
+	if _, err := file.ReadAt(last[:], info.Size()-1); err != nil || last[0] != '\n' {
+		return "", ErrNativePending
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return "", err
 	}
-	after, err := file.Stat()
-	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) || ctx.Err() != nil {
-		return "", ErrNativePending
-	}
-	// Only accept complete lines and discard the first fragment of a bounded tail.
-	if !bytes.HasSuffix(wire, []byte{'\n'}) {
-		return "", ErrNativePending
-	}
-	if start > 0 {
-		_, wire, _ = bytes.Cut(wire, []byte{'\n'})
-	}
-	return readPiName(wire, start > 0)
-}
-
-func readPiName(wire []byte, truncated bool) (string, error) {
-	lines := bytes.Split(wire, []byte{'\n'})
-	for i := len(lines) - 1; i >= 0; i-- {
-		if len(bytes.TrimSpace(lines[i])) == 0 {
+	scanner := bufio.NewScanner(io.LimitReader(file, info.Size()))
+	scanner.Buffer(make([]byte, 32<<10), 8<<20)
+	title := ""
+	for scanner.Scan() {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
 			continue
 		}
 		var entry struct {
-			Type string  `json:"type"`
-			Name *string `json:"name"`
+			Type string
+			Name *string
 		}
-		if json.Unmarshal(lines[i], &entry) != nil || entry.Type == "" {
+		if json.Unmarshal(line, &entry) != nil || entry.Type == "" {
 			return "", ErrNativePending
 		}
 		if entry.Type == "session_info" {
 			if entry.Name == nil {
 				return "", ErrNativePending
 			}
-			return strings.TrimSpace(*entry.Name), nil
+			title = strings.TrimSpace(*entry.Name)
 		}
 	}
-	if truncated {
+	after, err := file.Stat()
+	if scanner.Err() != nil || err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) || ctx.Err() != nil {
 		return "", ErrNativePending
 	}
-	return "", nil
+	return title, nil
 }
 
 func readPiHeader(file *os.File) (piHeader, error) {
@@ -89,9 +112,11 @@ func readPiHeader(file *os.File) (piHeader, error) {
 }
 
 type piHeader struct {
-	Type    string `json:"type"`
-	ID      string `json:"id"`
-	Version int    `json:"version"`
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Version   int             `json:"version"`
+	CWD       json.RawMessage `json:"cwd"`
+	Timestamp json.RawMessage `json:"timestamp"`
 }
 
 var piSessionID = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
@@ -108,17 +133,34 @@ func (m *Manager) ValidateNativeHandle(ctx context.Context, agent, id, handle st
 }
 
 func openPiSession(ctx context.Context, id, handle string) (*os.File, error) {
-	if ctx.Err() != nil || !piSessionID.MatchString(id) || !filepath.IsAbs(handle) ||
-		!strings.HasSuffix(filepath.Base(handle), "_"+id+".jsonl") {
-		return nil, ErrNativePending
-	}
 	host, err := resolveHost("pi")
 	if err != nil {
 		return nil, err
 	}
-	sessionRoot := filepath.Join(host.dir, "sessions")
+	return openPiSessionAt(ctx, id, handle, host.dir)
+}
+
+func (m *Manager) ValidatePiAt(ctx context.Context, id, handle, account string) bool {
+	file, err := openPiSessionAt(ctx, id, handle, account)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	header, err := readPiHeader(file)
+	return err == nil && header.Version == 3
+}
+
+func openPiSessionAt(ctx context.Context, id, handle, account string) (*os.File, error) {
+	if ctx.Err() != nil || !piSessionID.MatchString(id) || !filepath.IsAbs(handle) ||
+		!filepath.IsAbs(account) || !strings.HasSuffix(filepath.Base(handle), "_"+id+".jsonl") {
+		return nil, ErrNativePending
+	}
+	sessionRoot := filepath.Join(account, "sessions")
 	rel, err := filepath.Rel(sessionRoot, handle)
 	if err != nil || !filepath.IsAbs(sessionRoot) || !filepath.IsLocal(rel) {
+		return nil, ErrNativePending
+	}
+	if info, err := os.Lstat(sessionRoot); err != nil || !info.IsDir() || !platform.UnredirectedPath(sessionRoot, info) {
 		return nil, ErrNativePending
 	}
 	root, err := os.OpenRoot(sessionRoot)
@@ -126,13 +168,18 @@ func openPiSession(ctx context.Context, id, handle string) (*os.File, error) {
 		return nil, err
 	}
 	defer root.Close()
-	info, err := root.Stat(rel)
-	if err != nil || !info.Mode().IsRegular() {
+	info, err := root.Lstat(rel)
+	if err != nil || !info.Mode().IsRegular() || !platform.UnredirectedPath(handle, info) {
 		return nil, ErrNativePending
 	}
 	file, err := root.Open(rel)
 	if err != nil {
 		return nil, err
+	}
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		file.Close()
+		return nil, ErrNativePending
 	}
 	header, err := readPiHeader(file)
 	if err != nil || header.Type != "session" || header.ID != id {

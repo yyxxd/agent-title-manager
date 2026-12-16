@@ -1,13 +1,16 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { basename, isAbsolute, resolve } from "node:path";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 
 const exec = promisify(execFile);
-const terminalStatuses = new Set(["kept", "failed", "interrupted", "stale", "applied", "disabled", "locked", "needs_review", "upgrade_required"]);
-const nativeWriteProtocol = 1;
+const terminalStatuses = new Set(["kept", "failed", "interrupted", "stale", "applied", "disabled", "locked", "needs_review", "upgrade_required", "readback_pending"]);
+const canaryPermits = new WeakMap();
+export const canaryMode = () => Boolean(process.env.ATM_CANARY_CONFIG || process.env.ATM_CANARY_PIPE);
+export const canaryFixtureMode = () => canaryMode() && process.env.ATM_CANARY_AUTOMATION !== "1";
+const nativeWriteProtocol = () => canaryMode() ? 2 : 1;
 const confirmationTexts = new Set(["好", "好的", "可以", "收到", "谢谢", "继续", "ok", "okay", "thanks", "thank you", "continue", "嗯嗯"]);
 export const safeID = value => typeof value === "string" && /^[A-Za-z0-9_-]{1,120}$/.test(value);
 export const fingerprint = (...values) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
@@ -42,8 +45,12 @@ export async function readInput(stream = process.stdin) {
 }
 
 export function bridge({ bridgePath }, timeout = 1000) {
+  if (canaryMode() && (!process.env.ATM_CANARY_CONFIG || !process.env.ATM_CANARY_PIPE ||
+      basename(bridgePath).toLowerCase() !== "atm-canary-bridge.exe")) {
+    throw new Error("canary bridge configuration required");
+  }
   return async (method, params, signal) => {
-    const request = JSON.stringify({ v: 1, method, params });
+    const request = JSON.stringify({ v: canaryMode() ? 2 : 1, method, params });
     const result = exec(bridgePath, ["rpc"], { timeout, signal, windowsHide: true, maxBuffer: 64 * 1024 });
     result.child.stdin.on("error", () => {}); // 进程先行退出时由 execFile 报告。
     result.child.stdin.end(request);
@@ -58,6 +65,16 @@ export function bridge({ bridgePath }, timeout = 1000) {
     }
     return reply.result;
   };
+}
+
+export async function observeSession(rpc, { agent, sessionId, sourceScope, revision = "", state = "discovered", reason = "" }) {
+  if (!safeID(sessionId) || !sourceScope) return false;
+  try {
+    return (await rpc("session.observe", { agent, sessionId, sourceScope, revision, state, reason }))?.accepted === true;
+  } catch {
+    // 旧版桌面不识别登记请求，继续处理其原有命名事件。
+    return false;
+  }
 }
 
 export async function submitEvent(rpc, snapshot, { signal, fresh, pause = delay } = {}) {
@@ -132,10 +149,11 @@ export function validCandidate(candidate, snapshot) {
 }
 
 export async function waitCandidate(rpc, snapshot, options = {}) {
-  const { fresh = () => true, signal, resume = false, now = Date.now, pause = delay, refresh } = options;
+  const { fresh = () => true, signal, resume = false, now = Date.now, pause = delay, refresh,
+    initialInterval = 1000, timeout = 8 * 60_000 } = options;
   const started = now();
-  const deadline = started + 8 * 60_000;
-  let interval = 1000;
+  const deadline = started + timeout;
+  let interval = initialInterval;
   let refreshed = false;
   while (!signal?.aborted && fresh()) {
     const result = await requestCandidate(rpc, snapshot, signal);
@@ -149,7 +167,7 @@ export async function waitCandidate(rpc, snapshot, options = {}) {
     if (terminalStatuses.has(status)) return { status };
     const elapsed = now();
     if (resume && (status === "none" || !status)) return { status };
-    if (elapsed >= deadline) return { status: "pending" };
+    if (elapsed >= deadline) return { status: "timed_out" };
     await pause(Math.min(interval, deadline - elapsed), undefined, { signal });
     interval = Math.min(interval * 2, 20_000);
   }
@@ -157,16 +175,31 @@ export async function waitCandidate(rpc, snapshot, options = {}) {
 }
 
 export function requestCandidate(rpc, { agent, sessionId, revision, currentTitle, sourceScope }, signal) {
-  return rpc("title.claim", { agent, sessionId, revision, currentTitle, nativeWriteProtocol, ...(sourceScope && { sourceScope }) }, signal);
+  return rpc("title.claim", { agent, sessionId, revision, currentTitle, nativeWriteProtocol: nativeWriteProtocol(), ...(sourceScope && { sourceScope }) }, signal);
 }
 
 export async function authorizeWrite(rpc, snapshot, candidate, signal) {
   const { agent, sessionId, revision, currentTitle, sourceScope } = snapshot;
   if (typeof candidate.writeToken !== "string" || !candidate.writeToken || !sourceScope) return false;
   const result = await rpc("title.claim", {
-    agent, sessionId, revision, currentTitle, sourceScope, nativeWriteProtocol, id: candidate.id, writeToken: candidate.writeToken,
+    agent, sessionId, revision, currentTitle, sourceScope, nativeWriteProtocol: nativeWriteProtocol(), id: candidate.id, writeToken: candidate.writeToken,
   }, signal);
-  return result?.status === "authorized";
+  if (result?.status !== "authorized") return false;
+  if (result.canary) canaryPermits.set(candidate, result.canary);
+  return authorizedWriteCurrent(candidate);
+}
+
+export function authorizedWriteCurrent(candidate) {
+  const permit = canaryPermits.get(candidate);
+  if (!permit) return nativeWriteProtocol() === 1;
+  const config = process.env.ATM_CANARY_CONFIG;
+  if (!config || !isAbsolute(config) || !Number.isSafeInteger(permit.expiresAt) || Date.now() >= permit.expiresAt) return false;
+  try {
+    const wire = readFileSync(config);
+    return wire.length <= 16 * 1024 && createHash("sha256").update(wire).digest("hex") === permit.sha256;
+  } catch {
+    return false;
+  }
 }
 
 export async function ack(rpc, snapshot, candidate, observedTitle) {

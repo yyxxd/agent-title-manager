@@ -50,28 +50,38 @@ func (e *Engine) nextSync() (*syncJob, error) {
 	ctx := e.ctx
 	return transact(ctx, e.db, func(tx *sql.Tx) (*syncJob, error) {
 		now := e.now().UnixMilli()
-		_, err := tx.ExecContext(ctx, `UPDATE events AS e SET sync_status='stale',updated=?
-			WHERE sync_status='pending' AND (orca_base IS NULL OR archived_revision<>'' OR NOT `+currentSyncSession+`)`, now)
-		if err != nil {
-			return nil, err
+		canaryEvent := ""
+		if c := e.canary; c != nil {
+			if allowed, err := c.binding(ctx, tx); err != nil || !allowed || !c.live() || c.target.OrcaID == "" {
+				return nil, err
+			}
+			canaryEvent = c.eventID
+		} else {
+			if _, err := tx.ExecContext(ctx, `UPDATE events AS e SET sync_status='stale',updated=?
+				WHERE sync_status='pending' AND (orca_base IS NULL OR archived_revision<>'' OR NOT `+currentSyncSession+`)`, now); err != nil {
+				return nil, err
+			}
 		}
 		var job syncJob
 		var claimed, expired int64
-		err = tx.QueryRowContext(ctx, `SELECT e.id,e.agent,e.session_id,e.orca_id,e.orca_base,e.title,e.native_handle,
+		err := tx.QueryRowContext(ctx, `SELECT e.id,e.agent,e.session_id,e.orca_id,e.orca_base,e.title,e.native_handle,
 			CASE WHEN o.claim_state='claimed' THEN o.source_revision ELSE s.revision END,
 			CASE WHEN o.claim_state='claimed' THEN o.protection_epoch ELSE s.protection_epoch END,
 			s.manual,e.orca_origin,s.orca_managed,coalesce(o.policy_id='orca_unnamed_bot',0),coalesce(o.policy_id='orca_manual_retry',0),
 			CASE WHEN o.claim_state='claimed' THEN o.source_version ELSE coalesce(src.version,'') END,
 			CASE WHEN o.claim_state='claimed' THEN o.source_scope ELSE coalesce(src.scope,'') END,
 			CASE WHEN o.claim_state='claimed' THEN o.attempts ELSE 0 END,
-			CASE WHEN o.claim_state='claimed' THEN o.expires_at ELSE 0 END
+			CASE WHEN o.claim_state='claimed' THEN o.expires_at ELSE 0 END,
+			CASE WHEN o.policy_id IN `+orcaChatPolicies+` THEN o.policy_id ELSE '' END,
+			coalesce(o.write_token,''),coalesce(o.host_target,''),e.base,coalesce(o.host_revision,'')
 			FROM events e JOIN sessions s USING(agent,session_id)
 			LEFT JOIN ingress_observations src USING(agent,session_id)
 			LEFT JOIN title_operations o ON o.op_id='orca:'||e.id
-			WHERE e.sync_status='pending' AND coalesce(o.next_attempt_at,0)<=?
-			ORDER BY e.updated,e.rowid LIMIT 1`, now).
+			WHERE e.sync_status='pending' AND coalesce(o.next_attempt_at,0)<=? AND (?='' OR e.id=?)
+			ORDER BY e.updated,e.rowid LIMIT 1`, now, canaryEvent, canaryEvent).
 			Scan(&job.id, &job.agent, &job.sessionID, &job.orcaID, &job.expected, &job.title, &job.nativeHandle,
-				&job.revision, &job.protectionEpoch, &job.manual, &job.origin, &job.managed, &job.unnamedBot, &job.manualRetry, &job.version, &job.scope, &claimed, &expired)
+				&job.revision, &job.protectionEpoch, &job.manual, &job.origin, &job.managed, &job.unnamedBot, &job.manualRetry,
+				&job.version, &job.scope, &claimed, &expired, &job.chatWriter, &job.chatGeneration, &job.chatTarget, &job.nativeBefore, &job.hostRevision)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -89,6 +99,19 @@ func (e *Engine) nextSync() (*syncJob, error) {
 		_, err = tx.ExecContext(ctx, "UPDATE events SET sync_status='writing',updated=? WHERE id=?", now, job.id)
 		return &job, err
 	})
+}
+
+func (e *Engine) setSyncRetryDelays(delays []time.Duration) {
+	e.retryMu.Lock()
+	e.syncRetryDelays = append([]time.Duration(nil), delays...)
+	e.retryMu.Unlock()
+}
+
+func (e *Engine) getSyncRetryDelays() []time.Duration {
+	e.retryMu.RLock()
+	delays := append([]time.Duration(nil), e.syncRetryDelays...)
+	e.retryMu.RUnlock()
+	return delays
 }
 
 func (e *Engine) processSync() (bool, error) {
@@ -159,6 +182,8 @@ func (e *Engine) finishSync(ctx context.Context, job syncJob, syncErr error) (bo
 		switch {
 		case errors.Is(syncErr, ErrSyncAlreadyPresent):
 			status, claim = "unchanged", Invalidated
+		case job.chatWriter != "" && started && (errors.Is(syncErr, ErrSyncStale) || errors.Is(syncErr, ErrSyncSkipped)):
+			status, claim = "readback_required", Claimed
 		case errors.Is(syncErr, ErrSyncStale):
 			status, claim = "stale", Invalidated
 		case errors.Is(syncErr, ErrSyncSkipped):
@@ -193,12 +218,22 @@ func (e *Engine) finishSync(ctx context.Context, job syncJob, syncErr error) (bo
 			status, claim, next = "stale", Invalidated, 0
 		}
 		ended = status != "pending"
+		verifiedEqual := false
+		if status == "unchanged" && pinned != "" && !started {
+			verifiedEqual, err = registryRecoveredEvent(ctx, tx, job.id)
+			if err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE title_operations SET claim_state=?,next_attempt_at=?,attempts=attempts+1,
 			error_code=?,updated_at=?,readback_confirmed=?,ownership_epoch=ownership_epoch+?
-			WHERE op_id=? AND claim_state='claimed'`, claim, next, message, now, status == "synced", status == "synced", job.operationID()); err != nil {
+			WHERE op_id=? AND claim_state='claimed'`, claim, next, message, now, status == "synced" || verifiedEqual, status == "synced", job.operationID()); err != nil {
 			return err
 		}
 		if status == "synced" {
+			if job.chatWriter != "" {
+				return finishOrcaChat(ctx, tx, job, now)
+			}
 			_, err := tx.ExecContext(ctx, "UPDATE sessions SET orca_managed=? WHERE agent=? AND session_id=? AND orca_id=?",
 				job.title, job.agent, job.sessionID, job.orcaID)
 			return err

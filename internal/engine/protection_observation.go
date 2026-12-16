@@ -23,6 +23,8 @@ func verifiedOrcaManual(ctx context.Context, tx *sql.Tx, p submission, s session
 		WHERE agent=? AND session_id=? AND title=?
 		AND NOT EXISTS (SELECT 1 FROM title_operations w WHERE w.op_id='orca:'||e.id
 			AND w.policy_id='orca_unnamed_bot' AND w.write_started=0)
+		AND NOT EXISTS (SELECT 1 FROM title_operations w WHERE w.op_id='orca:'||e.id
+			AND w.policy_id IN `+orcaChatPolicies+` AND w.write_receipt<>2)
 		AND (
 			(orca_id=? AND (status='claimed' OR sync_status='writing')) OR
 			(? AND status='applied' AND renamed_at IS NOT NULL AND (orca_id='' OR orca_id=?))

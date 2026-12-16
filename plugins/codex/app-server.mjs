@@ -1,7 +1,58 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
+
+const windows = process.platform === "win32";
+const fold = path => windows ? path.toLowerCase() : path;
+
+function localPath(path) {
+  if (typeof path !== "string" || !isAbsolute(path)) return;
+  if (!windows) return resolve(path);
+  // App Server can return an extended drive path for an ordinary local file.
+  // Strip only that namespace spelling, before validating every component.
+  if (/^\\\\\?\\[a-z]:\\/i.test(path)) {
+    path = path.slice(4);
+    if (path.includes("/")) return;
+  }
+  path = path.replaceAll("/", "\\");
+  if (!/^[a-z]:\\/i.test(path)) return;
+  const parts = path.slice(3).split("\\");
+  if (path.length > 3 && parts.some(part => !part || /[. ]$/.test(part) ||
+      /[<>:"|?*\x00-\x1f]/.test(part) ||
+      /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)(?:\.|$)/i.test(part))) return;
+  return path;
+}
+
+function checkedPath(root, path, kind) {
+  const base = localPath(root);
+  const target = localPath(path);
+  if (!base || !target) return;
+  const rel = relative(base, target);
+  if (!rel || isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep)) return;
+  const info = lstatSync(target, { bigint: true });
+  if (kind === "file" ? (!info.isFile() || info.nlink !== 1n) : !info.isDirectory()) return;
+  if (fold(localPath(realpathSync.native(target)) ?? "") !== fold(target)) return;
+  for (let parent = dirname(target); ; parent = dirname(parent)) {
+    const attr = lstatSync(parent);
+    if (attr.isSymbolicLink() || !attr.isDirectory()) return;
+    if (dirname(parent) === parent) break;
+  }
+  return { path: target, dev: info.dev, ino: info.ino };
+}
+
+export function codexPathWithin(root, path, kind) {
+  try { return Boolean(checkedPath(root, path, kind)); }
+  catch { return false; }
+}
+
+export function sameCodexPath(root, observed, expected, kind) {
+  try {
+    const a = checkedPath(root, observed, kind);
+    const b = checkedPath(root, expected, kind);
+    return Boolean(a && b && fold(a.path) === fold(b.path) && a.ino === b.ino && a.dev === b.dev);
+  } catch { return false; }
+}
 
 export function findCodex(explicit, env = process.env) {
   if (explicit !== undefined) {

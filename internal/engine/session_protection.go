@@ -81,6 +81,10 @@ func (e *Engine) releaseProtection(ctx context.Context, p protectionRelease) (ac
 		(p.OrcaTitle != nil && !validString(*p.OrcaTitle, 2048)) {
 		return accepted{}, errors.New("现有标题未完整确认，无法解除保护")
 	}
+	unlock, err := e.chatSends.lock(ctx, chatSendKey{agent: p.Agent, id: p.SessionID})
+	if err != nil {
+		return accepted{}, err
+	}
 	e.activeMu.Lock()
 	defer e.activeMu.Unlock()
 	result, err := transact(ctx, e.db, func(tx *sql.Tx) (accepted, error) {
@@ -113,7 +117,8 @@ func (e *Engine) releaseProtection(ctx context.Context, p protectionRelease) (ac
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE events SET
 			status=CASE WHEN status IN ('queued','running','candidate','claimed','needs_review') THEN 'stale' ELSE status END,
-			sync_status=CASE WHEN sync_status IN ('pending','writing','failed','protected','blocked','recheck_required','readback_required') THEN 'stale' ELSE sync_status END,
+			sync_status=CASE WHEN sync_status IN ('pending','writing','failed','protected','blocked','recheck_required','readback_required')
+				THEN CASE WHEN `+pendingChatWrite+` THEN 'readback_required' ELSE 'stale' END ELSE sync_status END,
 			payload=NULL,updated=?
 			WHERE agent=? AND session_id=? AND (status IN ('queued','running','candidate','claimed','needs_review')
 			    OR sync_status IN ('pending','writing','failed','protected','blocked','recheck_required','readback_required'))`,
@@ -132,6 +137,7 @@ func (e *Engine) releaseProtection(ctx context.Context, p protectionRelease) (ac
 		}
 		return accepted{Accepted: err == nil}, err
 	})
+	unlock()
 	if err == nil && result.Accepted {
 		e.cancelSuperseded(p.Agent, p.SessionID)
 	}

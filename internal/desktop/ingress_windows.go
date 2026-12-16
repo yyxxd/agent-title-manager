@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/yyxxd/agent-title-manager/internal/engine"
-	"github.com/yyxxd/agent-title-manager/internal/orcasync"
 	"sync"
 	"time"
+
+	"github.com/yyxxd/agent-title-manager/internal/engine"
+	"github.com/yyxxd/agent-title-manager/internal/orcasync"
 )
 
 type eventKey struct {
@@ -32,6 +33,18 @@ type eventIngress struct {
 	pumpCancel   context.CancelFunc
 	pumpDone     chan struct{}
 	pumpWake     chan struct{}
+}
+
+// StartCanaryIngress reuses the desktop delivery path without starting the
+// desktop service, recovering old inbox entries, or starting its observers.
+func StartCanaryIngress(ctx context.Context, backend Backend) (func(context.Context, string, json.RawMessage) (any, error), func()) {
+	service := &Service{backend: backend, ingress: startIngress(ctx, backend)}
+	return func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+		if method == "event.submit" {
+			return service.pluginEvent(ctx, method, params)
+		}
+		return backend.Engine(ctx, method, params)
+	}, service.ingress.stop
 }
 
 func startIngress(parent context.Context, backend Backend) *eventIngress {
@@ -79,6 +92,13 @@ func (s *Service) pluginEvent(ctx context.Context, method string, params json.Ra
 	if !s.pluginEnabled(ctx, agent) {
 		return nil, errors.New("Agent 插件未启用或目前不可用")
 	}
+	if method == "session.observe" {
+		canonical, err := canonicalParams(fields, "agent", "sessionId", "sourceScope", "revision", "state", "reason")
+		if err != nil {
+			return nil, err
+		}
+		return s.backend.Engine(ctx, method, canonical)
+	}
 	if method == "event.eligibility" {
 		canonical, err := canonicalParams(fields, "agent", "sessionId", "revision")
 		if err != nil {
@@ -87,7 +107,7 @@ func (s *Service) pluginEvent(ctx context.Context, method string, params json.Ra
 		return s.backend.Engine(ctx, method, canonical)
 	}
 	if method != "event.submit" {
-		if method == "title.claim" {
+		if method == "title.claim" && fieldString(fields, "id") == "" && fieldString(fields, "writeToken") == "" {
 			session := fieldString(fields, "sessionId")
 			pending := false
 			if s.backend.InboxPending != nil {
@@ -100,8 +120,11 @@ func (s *Service) pluginEvent(ctx context.Context, method string, params json.Ra
 				pending = s.ingress.sessionPending(agent, session)
 			}
 			if pending {
-				return map[string]any{"candidate": nil, "status": "ingress_pending"}, nil
+				return map[string]any{"candidate": nil, "status": "pending"}, nil
 			}
+		}
+		if method == "title.claim" && s.backend.claimNeedsOrcaProof(ctx, agent, fields) {
+			return map[string]any{"candidate": nil, "status": "needs_review", "reason": "conditional_write_unavailable"}, nil
 		}
 		canonical, err := canonicalParams(fields, "agent", "sessionId", "currentTitle", "revision", "id", "observedTitle", "sourceScope", "writeToken", "nativeWriteProtocol")
 		if err != nil {
@@ -207,66 +230,25 @@ func (ingress *eventIngress) sessionPending(agent, session string) bool {
 func (backend Backend) orcaEnabled(ctx context.Context, agent string) bool {
 	return backend.OrcaEnabled != nil && backend.OrcaEnabled(ctx, agent)
 }
-func (event pendingEvent) forward(ctx context.Context, backend Backend, late *lateBindings) error {
-	agent := event.key.agent
-	var bound bool
-	if event.probe && backend.orcaEnabled(ctx, agent) && backend.ResolveTitleOrigin != nil {
-		timeout := 4 * time.Second
-		resolve := backend.ResolveTitleOrigin
-		if event.key.nativeOnly && backend.RetryBinding != nil {
-			timeout, resolve = 8*time.Second, backend.RetryBinding
-		}
-		bindingCtx, cancel := context.WithTimeout(ctx, timeout)
-		binding, approved := resolve(bindingCtx, agent, event.key.session, event.handle(), event.hint())
-		bound = approved && backend.bindingMatchesScope(bindingCtx, agent, event.key.session, binding, event.sourceScope())
-		cancel()
-		bound = bound && backend.orcaEnabled(ctx, agent)
-		if bound {
-			event.setBinding(binding)
-		}
-	}
-	if event.key.nativeOnly {
-		if !bound || backend.NativeTitleMatches == nil || !backend.orcaEnabled(ctx, agent) {
-			return nil
-		}
-		readCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
-		match, err := backend.NativeTitleMatches(readCtx, agent, event.key.session,
-			fieldString(event.fields, "orcaNativeHandle"), fieldString(event.fields, "currentTitle"))
-		cancel()
-		if err != nil || !match || !backend.orcaEnabled(ctx, agent) {
-			return err
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	enabled, err := backend.Enabled(ctx, agent)
-	if err != nil || !enabled {
-		return err
-	}
-	params, err := event.params(bound)
-	if err != nil {
-		return err
-	}
-	result, err := backend.Engine(ctx, "event.submit", params)
-	if err == nil && !event.key.nativeOnly && engine.EventWasAccepted(result) {
-		late.remember(event, event.probe && !bound && backend.orcaEnabled(ctx, agent))
-	}
-	return err
-}
 func (backend Backend) bindingMatchesScope(ctx context.Context, agent, session string, binding orcasync.Binding, scope string) bool {
 	return scope == "" || backend.BindingMatchesScope != nil && backend.BindingMatchesScope(ctx, agent, session, binding, scope)
 }
-func (event pendingEvent) handle() string { return fieldString(event.fields, "nativeHandle") }
-func (event pendingEvent) sourceScope() string {
-	if event.key.nativeOnly {
-		return fieldString(event.fields, "sourceScope")
+
+func (backend Backend) claimNeedsOrcaProof(ctx context.Context, agent string, fields map[string]json.RawMessage) bool {
+	if !engine.RequiresOrcaWriterProof(agent) || !backend.orcaEnabled(ctx, agent) {
+		return false
 	}
-	var observation struct {
-		Scope string `json:"scope"`
+	session, scope := fieldString(fields, "sessionId"), fieldString(fields, "sourceScope")
+	if backend.ResolveTitleOrigin == nil || session == "" {
+		return true
 	}
-	_ = json.Unmarshal(event.fields["observation"], &observation)
-	return observation.Scope
+	resolve, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	binding, verified := backend.ResolveTitleOrigin(resolve, agent, session, session, "")
+	return !verified || binding.TargetIdentity == "" || !backend.bindingMatchesScope(resolve, agent, session, binding, scope) ||
+		(binding.Kind != "bot" && binding.Surface != "terminal")
 }
+func (event pendingEvent) handle() string { return fieldString(event.fields, "nativeHandle") }
 func (event pendingEvent) hint() string {
 	wire, ok := event.fields["hostSessionHint"]
 	if !ok {
@@ -289,11 +271,21 @@ func (event pendingEvent) needsBinding() bool {
 	}
 	return false
 }
-func (event pendingEvent) setBinding(binding orcasync.Binding) {
+func (event pendingEvent) setBinding(binding orcasync.Binding) engine.OrcaIngressEvidence {
 	for key, value := range map[string]string{
 		"orcaSessionId": binding.ID, "orcaTitle": binding.Title,
 		"orcaTitleOrigin": binding.Origin, "orcaNativeHandle": binding.Handle, "sessionKind": binding.Kind,
 	} {
 		event.fields[key], _ = json.Marshal(value)
+	}
+	writer := binding.ChatWriter
+	if binding.NativeRevision != event.key.revision {
+		writer = ""
+	}
+	return engine.OrcaIngressEvidence{
+		Agent: event.key.agent, SessionID: event.key.session, Revision: event.key.revision, Scope: event.sourceScope(),
+		OrcaID: binding.ID, NativeHandle: binding.Handle, Surface: binding.Surface,
+		TargetIdentity: binding.TargetIdentity, Instance: binding.RuntimeIdentity, Bot: binding.Kind == "bot",
+		Writer: writer, HostRevision: binding.HostRevision, RegistryScope: binding.RegistryScope, NativeBaseline: binding.NativeBaseline,
 	}
 }

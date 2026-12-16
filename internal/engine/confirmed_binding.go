@@ -88,6 +88,10 @@ func (e *Engine) attachBinding(ctx context.Context, p ConfirmedBinding, guard st
 		p.SessionRevision = p.Revision
 	}
 	status := ""
+	unlock, err := e.chatSends.lock(ctx, chatSendKey{agent: p.Agent, id: p.SessionID})
+	if err != nil {
+		return "", false, err
+	}
 	changed, err := transact(ctx, e.db, func(tx *sql.Tx) (bool, error) {
 		s, err := loadSession(ctx, tx, p.Agent, p.SessionID)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && (s.revision != p.SessionRevision || s.title != p.NativeTitle || s.manual) {
@@ -141,6 +145,7 @@ func (e *Engine) attachBinding(ctx context.Context, p ConfirmedBinding, guard st
 			p.OrcaID, s.orcaManaged, p.Kind, p.Agent, p.SessionID)
 		return err == nil, err
 	})
+	unlock()
 	if err == nil && changed {
 		signal(e.syncWake)
 		e.notifyChange("binding.attached")

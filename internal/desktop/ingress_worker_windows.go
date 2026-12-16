@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -13,6 +14,17 @@ import (
 )
 
 func sha256Session(session string) [32]byte { return sha256.Sum256([]byte(session)) }
+
+func (event pendingEvent) sourceScope() string {
+	if event.key.nativeOnly {
+		return fieldString(event.fields, "sourceScope")
+	}
+	var observation struct {
+		Scope string `json:"scope"`
+	}
+	_ = json.Unmarshal(event.fields["observation"], &observation)
+	return observation.Scope
+}
 
 func (event pendingEvent) params(bound bool) (json.RawMessage, error) {
 	fields := []string{"agent", "sessionId", "revision", "currentTitle", "titleOrigin", "nativeTitleOnly", "originalGoal", "confirmationOnly", "substantiveActivity", "project", "turns", "protectionEpoch", "observation", "sourceScope", "turnCount", "turnId", "surface"}
@@ -126,4 +138,69 @@ func (ingress *eventIngress) run(ctx context.Context, backend Backend) {
 		close(event.complete)
 		ingress.mutex.Unlock()
 	}
+}
+
+func (event pendingEvent) forward(ctx context.Context, backend Backend, late *lateBindings) error {
+	agent := event.key.agent
+	var bound bool
+	evidence := engine.OrcaIngressEvidence{Agent: agent, SessionID: event.key.session, Revision: event.key.revision, Scope: event.sourceScope()}
+	if event.probe && backend.orcaEnabled(ctx, agent) && backend.ResolveTitleOrigin != nil {
+		timeout := 4 * time.Second
+		resolve := backend.ResolveTitleOrigin
+		if event.key.nativeOnly && backend.RetryBinding != nil {
+			timeout, resolve = 8*time.Second, backend.RetryBinding
+		}
+		bindingCtx, cancel := context.WithTimeout(ctx, timeout)
+		binding, approved := resolve(bindingCtx, agent, event.key.session, event.handle(), event.hint())
+		bound = approved && backend.bindingMatchesScope(bindingCtx, agent, event.key.session, binding, event.sourceScope())
+		cancel()
+		bound = bound && backend.orcaEnabled(ctx, agent)
+		if bound {
+			evidence = event.setBinding(binding)
+		}
+	}
+	if event.key.nativeOnly {
+		if !bound || backend.NativeTitleMatches == nil || !backend.orcaEnabled(ctx, agent) {
+			return nil
+		}
+		readCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
+		match, err := backend.NativeTitleMatches(readCtx, agent, event.key.session,
+			fieldString(event.fields, "orcaNativeHandle"), fieldString(event.fields, "currentTitle"))
+		cancel()
+		if err != nil || !match || !backend.orcaEnabled(ctx, agent) {
+			return err
+		}
+	}
+	needsBinding := fieldString(event.fields, "recoveryToken") != "" && event.hint() != ""
+	if !bound && !needsBinding && event.key.inbox != "" && backend.RegistryNeedsBinding != nil {
+		var err error
+		needsBinding, err = backend.RegistryNeedsBinding(ctx, event.key.inbox)
+		if err != nil {
+			return err
+		}
+	}
+	if !bound && needsBinding {
+		return errors.New("恢复任务的 Orca 归属尚未核验")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	enabled, err := backend.Enabled(ctx, agent)
+	if err != nil || !enabled {
+		if err == nil && fieldString(event.fields, "recoveryToken") != "" {
+			return errors.New("恢复任务的 Agent 当前不可用")
+		}
+		return err
+	}
+	params, err := event.params(bound)
+	if err != nil {
+		return err
+	}
+	if event.probe && engine.RequiresOrcaWriterProof(agent) {
+		ctx = engine.WithOrcaIngressBinding(ctx, evidence)
+	}
+	result, err := backend.Engine(ctx, "event.submit", params)
+	if err == nil && !event.key.nativeOnly && engine.EventWasAccepted(result) {
+		late.remember(event, event.probe && !bound && backend.orcaEnabled(ctx, agent))
+	}
+	return err
 }

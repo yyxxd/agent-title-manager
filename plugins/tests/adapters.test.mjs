@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -124,6 +125,89 @@ async function claudeFixture(t, records = []) {
   return { root, path, input: { session_id: sessionId, transcript_path: path } };
 }
 
+async function livePermit(t, root) {
+  const path = join(root, "canary.json");
+  const wire = "{}";
+  await writeFile(path, wire);
+  for (const [name, value] of Object.entries({ ATM_CANARY_AUTOMATION: "1", ATM_CANARY_CONFIG: path })) {
+    const old = process.env[name];
+    t.after(() => { if (old === undefined) delete process.env[name]; else process.env[name] = old; });
+    process.env[name] = value;
+  }
+  return () => ({ sha256: createHash("sha256").update(wire).digest("hex"), expiresAt: Date.now() + 2000 });
+}
+
+test("live Codex submits the settled turn and reads back a lost write response without resending", async t => {
+  const root = await mkdtemp(join(tmpdir(), "atm-codex-permit-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const permit = await livePermit(t, root);
+  let title = "", sends = 0, acked = 0, submitted = 0;
+  const rpc = async (method, params) => {
+    if (method === "event.submit") {
+      assert.equal(params.revision, turnId);
+      submitted++;
+      return { accepted: true };
+    }
+    if (method === "title.claim") {
+      assert.equal(params.nativeWriteProtocol, 2);
+      if (sends) return { status: "applied" };
+      if (params.writeToken) return { status: "authorized", canary: permit() };
+      return { candidate: { id: "claim", title: "Checked title", baseTitle: "", revision: turnId, writeToken: fixtureToken } };
+    }
+    assert.equal(method, "title.ack");
+    assert.equal(params.observedTitle, "Checked title");
+    acked++;
+    return { accepted: true };
+  };
+  const appServer = async (method, params) => {
+    assert.equal(params.threadId, sessionId);
+    if (method === "thread/name/set") {
+      sends++;
+      title = params.name;
+      throw new Error("response lost");
+    }
+    assert.equal(method, "thread/read");
+    return { thread: { id: sessionId, name: title, turns: [latest] } };
+  };
+  for (let replay = 0; replay < 2; replay++) {
+    assert.equal(await handleCodex("stop", { session_id: sessionId, turn_id: turnId }, rpc, native(appServer)), true);
+  }
+  assert.deepEqual({ submitted, sends, acked }, { submitted: 2, sends: 1, acked: 1 });
+});
+
+test("live Claude only emits sessionTitle from UserPromptSubmit and waits for persisted confirmation", async t => {
+  const { root, path, input } = await claudeFixture(t);
+  const permit = await livePermit(t, root);
+  const backgrounds = [];
+  let offered = 0, authorized = 0, acked = 0;
+  const rpc = async (method, params) => {
+    if (method === "event.submit") { offered++; return { accepted: true }; }
+    if (method === "title.claim") {
+      assert.equal(params.nativeWriteProtocol, 2);
+      if (authorized) return { status: "disabled" };
+      if (params.writeToken) {
+        authorized++;
+        return { status: "authorized", canary: permit() };
+      }
+      return { candidate: { id: "claim", title: "Checked Claude title", baseTitle: "", revision: params.revision, writeToken: fixtureToken } };
+    }
+    assert.equal(method, "title.ack");
+    assert.equal(params.observedTitle, "Checked Claude title");
+    acked++;
+  };
+  const background = (...args) => backgrounds.push(args);
+  assert.deepEqual(await handleClaude("stop", { ...input, hook_event_name: "Stop" }, rpc, background, root), {});
+  assert.deepEqual(await handleClaude("start", { ...input, hook_event_name: "SessionStart", source: "resume" }, rpc, background, root), {});
+  const prompt = { ...input, hook_event_name: "UserPromptSubmit" };
+  assert.equal((await handleClaude("prompt", prompt, rpc, background, root)).hookSpecificOutput.sessionTitle, "Checked Claude title");
+  assert.deepEqual(await handleClaude("prompt", prompt, rpc, background, root), {});
+  assert.equal(acked, 0);
+  assert.equal(backgrounds.length, 1);
+  await writeFile(path, JSON.stringify({ sessionId, type: "custom-title", customTitle: "Checked Claude title" }) + "\n", { flag: "a" });
+  await handleClaude(...backgrounds[0], rpc, background, root);
+  assert.deepEqual({ offered, authorized, acked }, { offered: 1, authorized: 1, acked: 1 });
+});
+
 test("Claude Stop 提交，Prompt 返回宿主标题，独立观察者读回才 ack", async t => {
   const { root, path, input } = await claudeFixture(t);
   const tasks = [];
@@ -160,16 +244,21 @@ test("Claude 新一轮或不同的原生标题阻止写回和确认", async t =>
   await handleClaude("confirm", { ...input, id: "claim", title: "候选", baseTitle: "" }, rpc, undefined, root);
 });
 
-test("Claude UserPromptSubmit 遇到仍在入队的候选只领取一次", async t => {
+test("Claude waits briefly for a candidate already in the durable inbox", async t => {
   const { root, input } = await claudeFixture(t);
   let claims = 0;
-  const result = await handleClaude("prompt", { ...input, hook_event_name: "UserPromptSubmit" }, async method => {
+  let elapsed = 0;
+  const background = [];
+  const result = await handleClaude("prompt", { ...input, hook_event_name: "UserPromptSubmit" }, async (method, params) => {
     assert.equal(method, "title.claim");
     claims++;
-    return { status: "ingress_pending", candidate: null };
-  }, () => assert.fail("没有候选时不启动读回观察"), root);
-  assert.deepEqual(result, {});
-  assert.equal(claims, 1);
+    if (claims === 1) return { status: "pending" };
+    if (params.writeToken) return { status: "authorized" };
+    return { candidate: { id: "late", title: "Late candidate", revision: params.revision, baseTitle: "", writeToken: fixtureToken } };
+  }, (...args) => background.push(args), root, { now: () => elapsed, pause: async ms => { elapsed += ms; } });
+  assert.equal(result.hookSpecificOutput.sessionTitle, "Late candidate");
+  assert.equal(claims, 3);
+  assert.equal(background.length, 1);
 });
 
 test("Claude 确认轮忽略宿主记账，保留附件、工具及额外上下文", async t => {
@@ -443,7 +532,7 @@ test("四个发布包都有独立 manifest 和运行入口", async () => {
     assert.equal(manifest.kind, "agent");
     assert.match(await readFile(new URL(manifest.entry, root), "utf8"), /from "\.\/client\.mjs"/);
     if (host !== "external") {
-      assert.equal(manifest.version, { antigravity: "0.4.3", codex: "0.2.5", claude: "0.2.2", pi: "0.2.2" }[id]);
+      assert.equal(manifest.version, { antigravity: "0.4.5", codex: "0.2.8", claude: "0.2.4", pi: "0.2.4" }[id]);
       for (const helper of ["orca.mjs", "orca-binding.mjs"]) {
         await assert.rejects(readFile(new URL(helper, root)), { code: "ENOENT" });
       }

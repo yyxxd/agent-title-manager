@@ -3,6 +3,7 @@ package ipc
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -54,7 +55,7 @@ func testBlockedPipe(t *testing.T, parent context.Context, scope string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range []string{"settings.get", "settings.save", "providers.test", "plugins.install", "sync.adopt"} {
+	for _, method := range []string{"settings.get", "settings.save", "providers.test", "plugins.install", "sync.adopt", "records.sources.health", "records.reconcile"} {
 		ctx, cancel := context.WithTimeout(parent, time.Second)
 		conn, err := winio.DialPipeContext(ctx, name)
 		cancel()
@@ -68,5 +69,40 @@ func testBlockedPipe(t *testing.T, parent context.Context, scope string) {
 		if err != nil || !strings.Contains(string(line), `"ok":false`) {
 			t.Fatalf("%s: %q, %v", method, line, err)
 		}
+	}
+}
+
+func TestCanaryPipeRecordsAndManualWriteBoundary(t *testing.T) {
+	scope := ".test-" + rand.Text()
+	listener, err := Listen(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeCanary(t.Context(), listener, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+			if method != "records.sources.health" {
+				t.Errorf("unexpected method reached canary handler: %s", method)
+			}
+			return []string{}, nil
+		})
+	}()
+	for _, test := range []struct {
+		method string
+		ok     bool
+	}{{"records.sources.health", true}, {"sync.retry", false}, {"records.releaseProtection", false}} {
+		r, err := Call(t.Context(), scope, Request{V: 2, Method: test.method, Params: json.RawMessage(`{}`)})
+		if err != nil || r.OK != test.ok {
+			t.Fatalf("%s: %+v %v", test.method, r, err)
+		}
+	}
+	r, err := Call(t.Context(), scope, Request{V: 1, Method: "session.observe", Params: json.RawMessage(`{}`)})
+	if err != nil || r.OK {
+		t.Fatalf("formal protocol reached the canary handler: %+v %v", r, err)
+	}
+	listener.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

@@ -75,12 +75,14 @@ func TestGroupedRecordsKeepActionableSyncAndModelHistory(t *testing.T) {
 		('repair-new','codex','repaired','r2','Same','Same','native','repair','Same','auto','unchanged','',15,16,16,'',''),
 		('replace-old','codex','replaced','r1','','Same','applied','replace','previous','auto','failed','old',10,11,11,'',''),
 		('replace-new','codex','replaced','r2','Same','Next','applied','replace','Same','auto','synced','',20,21,21,'','');
+		INSERT INTO title_operations(op_id,agent,session_id,surface,policy_id,ownership_state,before_title_digest,after_title,claim_state,created_at,updated_at)
+		VALUES('orca:rename','codex','same','orca','orca_sync','atm_owned',?,'Same','failed',10,11);
 		INSERT INTO attempts(event_id,agent,provider,model,source,requested_tier,status,started,input_tokens,output_tokens,cached_tokens) VALUES
 		('rename','codex','api','first','api','standard','completed',10,100,20,6),
 		('rename','codex','api','second','api','standard','completed',11,200,30,8),
 		('other','claude','api','different','api','standard','completed',25,600,40,0),
 		('rename','claude','api','misattributed','api','standard','completed',11,600,40,0);
-	`)
+	`, DigestTitle("previous"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -62,6 +62,9 @@ type RebindEvidence struct {
 }
 
 func (e *Engine) QueueRebind(ctx context.Context, t UnboundRetryTarget, b RebindEvidence) (string, error) {
+	if e.canary != nil {
+		return "", ErrCanaryWriteBlocked
+	}
 	p := ConfirmedBinding{ID: t.ID, Agent: t.Agent, SessionID: t.SessionID, Revision: t.Revision, NativeTitle: t.Title,
 		SessionRevision: t.SessionRevision, ProtectionEpoch: t.ProtectionEpoch, SourceScope: t.SourceScope, observationVersion: t.version,
 		OrcaID: b.ID, OrcaTitle: b.Title, Origin: b.Origin, NativeHandle: b.Handle, Kind: b.Kind}

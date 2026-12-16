@@ -15,6 +15,7 @@ const internalImport = "github.com/yyxxd/agent-title-manager/internal/"
 
 func TestInternalDependencyDirection(t *testing.T) {
 	allowed := map[string]map[string]bool{
+		"canary":    {"engine": true, "ipc": true, "platform": true},
 		"desktop":   {"applog": true, "engine": true, "ipc": true, "orcasync": true, "pluginmgr": true, "update": true},
 		"engine":    {"applog": true, "platform": true},
 		"orcasync":  {"applog": true, "engine": true, "platform": true},

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { CACHE_KEYS, recordsListKey, STALE_TIME } from '../lib/cacheKeys';
+import { CACHE_KEYS, sessionsListKey, STALE_TIME } from '../lib/cacheKeys';
 import { pageCache } from '../lib/pageCache';
-import { rpc, type RecordList } from '../rpc';
-import type { RecordFilter } from './messages';
+import { rpc } from '../rpc';
 import { createRecordsController } from './recordsController';
+import type { RecordFilter, SessionListResponse } from './types';
 
 export function useRecords({
   initialFilter = 'all',
@@ -25,13 +25,13 @@ export function useRecords({
   if (!controllerRef.current) {
     controllerRef.current = createRecordsController({
       initialFilter,
-      getCached: (params) => pageCache.peek<RecordList>(recordsListKey(params), STALE_TIME.records),
+      getCached: (params) => pageCache.peek<SessionListResponse>(sessionsListKey(params), STALE_TIME.records),
       shouldMarkRead: () =>
         (unreadRef.current ?? 1) > 0 || !pageCache.isFresh(CACHE_KEYS.recordCounts, STALE_TIME.recordCounts),
       fetchRecords: (params, options) =>
         pageCache.fetch(
-          recordsListKey(params),
-          (signal) => rpc<RecordList>('records.list', params, { signal }),
+          sessionsListKey(params),
+          (signal) => rpc<SessionListResponse>('records.sessions.list', params, { signal }),
           { signal: options?.signal, force: options?.force, staleTimeMs: STALE_TIME.records },
         ),
       markRead: () => rpc<{ accepted: boolean }>('records.markRead'),
@@ -68,19 +68,26 @@ export function useRecords({
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
 
   return {
-    filter: snapshot.filter,
+    view: snapshot.view,
+    entry: snapshot.entry,
     agent: snapshot.agent,
+    state: snapshot.state,
+    sourceId: snapshot.sourceId,
     query: snapshot.query,
     page: snapshot.cursors.length + 1,
     hasPrev: snapshot.cursors.length > 0,
     hasNext: Boolean(snapshot.data?.next),
+    attentionCount: snapshot.data?.attentionCount ?? 0,
     data: snapshot.data,
     error: snapshot.error,
     loading: snapshot.loading,
     initialLoading: snapshot.loading && !snapshot.data,
     hasUpdates: snapshot.hasUpdates,
-    selectFilter: controller.selectFilter,
+    selectView: controller.selectView,
+    selectEntry: controller.selectEntry,
     selectAgent: controller.selectAgent,
+    selectState: controller.selectState,
+    selectSourceId: controller.selectSourceId,
     setQuery: controller.setQuery,
     clearQuery: controller.clearQuery,
     resetFilters: controller.resetFilters,

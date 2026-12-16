@@ -7,7 +7,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"net/url"
 	"os"
@@ -89,7 +88,7 @@ func (i *Integration) acpRequest(ctx context.Context, wire []byte, send *json.En
 		var q settlementQuery
 		wire, marshalErr := json.Marshal(msg.Params)
 		if marshalErr != nil || json.Unmarshal(wire, &q) != nil || q.Since < 0 || q.Limit < 1 || q.Limit > 4 ||
-			len(q.After) > 256 || q.Only != "" && !nativeID.MatchString(q.Only) {
+			q.After != "" && !validACPDomainID(q.After) || q.Only != "" && !validACPDomainID(q.Only) {
 			return errors.New("invalid settlement page")
 		}
 		q.Since = max(q.Since, cursor.start)
@@ -106,7 +105,7 @@ func (i *Integration) acpRequest(ctx context.Context, wire []byte, send *json.En
 			return errors.New("Orca Chat 观察器时间范围无效")
 		}
 		result, err = i.readACPSettlements(ctx, since)
-	} else if nativeID.MatchString(msg.OrcaID) {
+	} else if validACPDomainID(msg.OrcaID) {
 		result, err = i.handleACP(ctx, msg.OrcaID, msg.Method, msg.Params, engine)
 	} else {
 		return errors.New("Orca Chat 观察器会话 ID 无效")
@@ -119,55 +118,54 @@ func (i *Integration) acpRequest(ctx context.Context, wire []byte, send *json.En
 }
 
 func acpRoot(ctx context.Context, id, session string) (string, error) {
+	locator, err := acpLocation(ctx, id, session)
+	if err == nil && locator.TitleRoot == "" {
+		err = ErrNativePending
+	}
+	return locator.TitleRoot, err
+}
+
+func acpLocation(ctx context.Context, id, session string) (acpLocator, error) {
 	id = strings.TrimPrefix(id, idPrefix)
-	if !nativeID.MatchString(id) || !nativeID.MatchString(session) {
-		return "", ErrNativePending
+	if !validACPDomainID(id) || !nativeID.MatchString(session) {
+		return acpLocator{}, ErrNativePending
 	}
 	path := orcaDatabase()
 	db, err := openOrcaDatabase(path)
 	if err != nil {
-		return "", err
+		return acpLocator{}, err
 	}
 	defer db.Close()
-	var account string
+	var raw string
 	err = db.QueryRowContext(ctx, `
-		SELECT json_extract(record_json, '$.accountHome.path')
+		SELECT record_json
 		FROM agent_session_records
 		WHERE session_id = ? AND json_extract(record_json, '$.sessionId') = session_id
 		  AND json_extract(record_json, '$.schemaVersion') = 2
 		  AND json_extract(record_json, '$.provider') = 'antigravity'
 		  AND json_extract(record_json, '$.location.executionHostId') = 'local'
-		  AND json_extract(record_json, '$.accountHome.variable') = 'GEMINI_HOME'
+		  AND coalesce(json_extract(record_json, '$.launchedAccount.accountHome.variable'),json_extract(record_json, '$.accountHome.variable')) = 'GEMINI_HOME'
 		  AND json_extract(record_json, '$.providerHandleChain[#-1].handle.transport') = 'acp'
 		  AND json_extract(record_json, '$.providerHandleChain[#-1].handle.agent') = 'antigravity'
-		  AND json_extract(record_json, '$.providerHandleChain[#-1].handle.nativeId') = ?`, id, session).Scan(&account)
+		  AND json_extract(record_json, '$.providerHandleChain[#-1].handle.nativeId') = ?`, id, session).Scan(&raw)
 	if err != nil {
-		return "", err
+		return acpLocator{}, err
 	}
-	return acpAccountRoot(path, account)
-}
-
-func acpAccountRoot(database, account string) (string, error) {
-	if !filepath.IsAbs(account) {
-		return "", ErrNativePending
+	var record orcaRegistryRecord
+	if json.Unmarshal([]byte(raw), &record) != nil {
+		return acpLocator{}, ErrNativePending
 	}
-	legacy := filepath.Join(filepath.Dir(database), "antigravity-chat")
-	root := filepath.Join(account, "antigravity-cli")
-	if samePath(account, legacy) {
-		root = filepath.Join(legacy, "antigravity-acp")
-	}
-	info, err := os.Lstat(root)
-	if err != nil || !info.IsDir() || !unredirectedPath(root, info) {
-		return "", fmt.Errorf("%w: 无法确认 Antigravity 账户目录", ErrNativePending)
-	}
-	return root, nil
+	return locateACPRecord(path, session, false, record)
 }
 
 type settlement struct {
-	Orca   string `json:"orca"`
-	Native string `json:"native"`
-	Root   string `json:"root"`
-	At     int64  `json:"at"`
+	Orca           string `json:"orca"`
+	Native         string `json:"native"`
+	Root           string `json:"root"`
+	TitleRoot      string `json:"titleRoot,omitempty"`
+	Scope          string `json:"scope,omitempty"`
+	TranscriptFile string `json:"transcriptFile,omitempty"`
+	At             int64  `json:"at"`
 }
 
 type settlementQuery struct {
@@ -205,7 +203,8 @@ func (i *Integration) readACPSettlementPage(ctx context.Context, q settlementQue
 	defer cancel()
 	rows, err := db.QueryContext(ctx, `
 		SELECT session_id, json_extract(record_json, '$.providerHandleChain[#-1].handle.nativeId'),
-		       json_extract(record_json, '$.lastTurn.at'), json_extract(record_json, '$.accountHome.path'),
+		       json_extract(record_json, '$.lastTurn.at'),
+		       record_json,
 		       coalesce(json_extract(record_json, '$.conversationName'), ''), coalesce(json_extract(record_json, '$.conversationNameSource'), '')
 		FROM agent_session_records
 		WHERE CASE WHEN json_valid(record_json) THEN (
@@ -213,7 +212,7 @@ func (i *Integration) readACPSettlementPage(ctx context.Context, q settlementQue
 		  AND json_extract(record_json, '$.sessionId') = session_id
 		  AND json_extract(record_json, '$.provider') = 'antigravity'
 		  AND json_extract(record_json, '$.location.executionHostId') = 'local'
-		  AND json_extract(record_json, '$.accountHome.variable') = 'GEMINI_HOME'
+		  AND coalesce(json_extract(record_json, '$.launchedAccount.accountHome.variable'),json_extract(record_json, '$.accountHome.variable')) = 'GEMINI_HOME'
 		  AND json_extract(record_json, '$.providerHandleChain[#-1].handle.transport') = 'acp'
 		  AND json_extract(record_json, '$.providerHandleChain[#-1].handle.agent') = 'antigravity'
 		  AND json_extract(record_json, '$.lastTurn.state') = 'settled'
@@ -222,7 +221,8 @@ func (i *Integration) readACPSettlementPage(ctx context.Context, q settlementQue
 		  AND json_extract(record_json, '$.lastTurn.at') > ?
 		) ELSE 0 END
 		  AND session_id COLLATE BINARY > ? AND (? = '' OR session_id = ?)
-		  AND length(session_id)=36 AND session_id NOT GLOB '*[^a-fA-F0-9-]*'
+		  AND length(session_id) BETWEEN 8 AND 128 AND session_id NOT GLOB '*[^A-Za-z0-9_-]*'
+		  AND substr(session_id,1,1) GLOB '[A-Za-z0-9]'
 		ORDER BY session_id COLLATE BINARY LIMIT ?`, q.Since, q.After, q.Only, q.Only, q.Limit)
 	if err != nil {
 		return result, err
@@ -231,15 +231,16 @@ func (i *Integration) readACPSettlementPage(ctx context.Context, q settlementQue
 	count := 0
 	for rows.Next() {
 		var item settlement
-		var native, account, name, source sql.NullString
-		if err := rows.Scan(&item.Orca, &native, &item.At, &account, &name, &source); err != nil {
+		var native, name, source sql.NullString
+		var raw string
+		if err := rows.Scan(&item.Orca, &native, &item.At, &raw, &name, &source); err != nil {
 			return result, err
 		}
 		count++
 		if count == q.Limit {
 			result.Next = item.Orca
 		}
-		if !nativeID.MatchString(item.Orca) || !nativeID.MatchString(native.String) {
+		if !validACPDomainID(item.Orca) || !nativeID.MatchString(native.String) {
 			continue
 		}
 		if source.String == "user" {
@@ -251,9 +252,13 @@ func (i *Integration) readACPSettlementPage(ctx context.Context, q settlementQue
 				continue
 			}
 		}
-		root, err := acpAccountRoot(path, account.String)
-		if err == nil {
-			item.Native, item.Root = native.String, root
+		var record orcaRegistryRecord
+		if json.Unmarshal([]byte(raw), &record) != nil {
+			continue
+		}
+		locator, err := locateACPRecord(path, native.String, true, record)
+		if err == nil && locator.TitleRoot != "" {
+			item.Native, item.Root, item.TitleRoot, item.Scope, item.TranscriptFile = native.String, locator.TranscriptRoot, locator.TitleRoot, locator.Scope, locator.TranscriptFile
 			result.Rows = append(result.Rows, item)
 		}
 	}

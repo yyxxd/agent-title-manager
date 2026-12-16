@@ -11,17 +11,25 @@ import (
 type Gate func(context.Context, string) (bool, error)
 
 type Integration struct {
-	Enabled           Gate
-	Changes           func() <-chan struct{}
-	Validate          NativeHandleValidator
-	ReadNative        NativeTitleReader
-	ReadNativeAt      NativeTitleReader
-	ReadNativeInScope func(context.Context, string, string, string, string) (string, error)
-	MatchManaged      func(context.Context, string, string, string, string) (bool, error)
-	ObserverProfile   string
+	Enabled                Gate
+	Changes                func() <-chan struct{}
+	Validate               NativeHandleValidator
+	ValidatePiAt           func(context.Context, string, string, string) bool
+	ReadPiAt               func(context.Context, string, string, string) (string, error)
+	ReadNative             NativeTitleReader
+	ReadNativeAt           NativeTitleReader
+	ReadAntigravityAt      func(context.Context, string, string, string) (string, error)
+	ReadNativeInScope      func(context.Context, string, string, string, string) (string, error)
+	MatchManaged           func(context.Context, string, string, string, string) (bool, error)
+	ObserverProfile        string
+	RegistryAccountAllowed func(string) bool
+	RegistryNoBots         func(context.Context) bool
+	RegistrySnapshot       func() (string, error)
 
-	run    runCLI
-	origin func(context.Context, string, string, string) string
+	run           runCLI
+	origin        func(context.Context, string, string, string) string
+	chat          openOrcaChatWriter
+	ordinaryNames *ordinaryNameWatch
 }
 
 func (i *Integration) Active(ctx context.Context, agent string) bool {
@@ -116,7 +124,11 @@ func (i *Integration) resolve(ctx context.Context, agent, session, handle, hint,
 	}
 	ctx, cancel := i.operation(ctx, agent)
 	defer cancel()
-	at, ok := discover(ctx, i.command(agent), i.Validate, agent, session, handle, hint, kind, delays)
+	validate := i.Validate
+	if agent == "pi" && i.ValidatePiAt != nil && hint != "" {
+		validate = i.piValidator(hint)
+	}
+	at, ok := discover(ctx, i.command(agent), validate, agent, session, handle, hint, kind, delays)
 	if !ok {
 		return Binding{}, false
 	}
@@ -148,8 +160,20 @@ func (i *Integration) resolve(ctx context.Context, agent, session, handle, hint,
 	identity := at.BotOwner
 	if at.Kind == "terminal" {
 		identity = at.PaneKey + "/" + at.Handle
+	} else if at.Kind == "chat" && !at.Bot {
+		identity = endpointDigest(at, agent, session, handle, "", "")
 	}
 	bound := Binding{ID: id, Title: *at.Title, Origin: origin, Handle: handle, Kind: category, Surface: at.Kind, TargetIdentity: identity, unnamedBot: at.unnamedBot}
+	if i.chat != nil && bound.Surface == "chat" && !at.Bot {
+		if agent == "antigravity" {
+			locator, err := acpLocation(ctx, id, session)
+			if err == nil {
+				i.bindVerifiedChat(ctx, &bound, agent, session, locator.Scope)
+			}
+		} else if account, err := NativeNamingScope(ctx, agent, session, bound); err == nil {
+			i.bindVerifiedChat(ctx, &bound, agent, session, nativeScopeDigest(account))
+		}
+	}
 	// Protection compares Binding by value. Keep ordinary bindings unchanged;
 	// the title is already captured by value, never retain its pointer.
 	if inspectingBot(ctx) {
@@ -165,14 +189,35 @@ func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, age
 	}
 	ctx, cancel := i.operation(ctx, agent)
 	defer cancel()
+	if intent, ok := engine.OrcaChatSync(ctx); ok {
+		return i.syncVerifiedChat(ctx, id, expected, title, agent, session, handle, intent)
+	}
 	scope, durable := engine.SyncIntentScope(ctx)
 	if !durable {
 		lock.Lock()
 		defer lock.Unlock()
 	}
+	validate, reader := i.Validate, i.ReadNative
+	var beforeWrite preflight
+	if i.run == nil && engine.RequiresOrcaWriterProof(agent) {
+		beforeWrite = requireVerifiedChatWriter
+	}
+	if agent == "pi" && i.ValidatePiAt != nil && i.ReadPiAt != nil {
+		validate = i.piValidator(id)
+		reader = func(ctx context.Context, agent, native, handle string) (string, error) {
+			if account, known := i.piAccount(ctx, id, native, handle); known {
+				if account == "" {
+					return "", ErrNativePending
+				}
+				return i.ReadPiAt(ctx, native, handle, account)
+			}
+			return i.ReadNative(ctx, agent, native, handle)
+		}
+	}
 	return syncWithChecks(ctx, i.command(agent), id, expected, title, agent, session, handle, syncChecks{
-		validate: i.Validate, read: i.ReadNative, readAt: i.ReadNativeAt, origin: i.titleOrigin, matchManaged: i.MatchManaged,
-		scope: scope, readScoped: i.readScopedTerminal,
+		validate: validate, read: reader, readAt: i.ReadNativeAt, origin: i.titleOrigin, matchManaged: i.MatchManaged,
+		beforeWrite: beforeWrite,
+		scope:       scope, readScoped: i.readScopedTerminal,
 		account: func(ctx context.Context, at place) (string, error) {
 			if scope == "" || at.Kind == "terminal" {
 				return "", nil
@@ -183,6 +228,13 @@ func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, age
 				return "", ErrNativePending
 			}
 			proven := account
+			if agent == "antigravity" {
+				locator, err := acpLocation(ctx, binding.ID, session)
+				if err != nil || locator.Scope != scope {
+					return "", ErrNativeStale
+				}
+				return account, nil
+			}
 			if agent == "pi" {
 				proven = handle
 			}
@@ -198,4 +250,11 @@ func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, age
 			return i.readAntigravityChatTitle(ctx, id, session)
 		},
 	})
+}
+
+func requireVerifiedChatWriter(_ context.Context, at place) error {
+	if at.Kind == "chat" && !at.Bot {
+		return ErrSkipped
+	}
+	return nil
 }

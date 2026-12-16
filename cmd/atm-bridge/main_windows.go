@@ -19,11 +19,11 @@ func run() ipc.Response {
 	if len(os.Args) != 2 || os.Args[1] != "rpc" {
 		return ipc.Failure(errors.New("用法: atm-bridge.exe rpc"))
 	}
-	request, err := ipc.Parse(os.Stdin)
+	request, err := parseRequest(os.Stdin)
 	if err != nil {
 		return ipc.Failure(err)
 	}
-	_, scope, err := ipc.Profile()
+	scope, err := bridgeScope()
 	if err != nil {
 		return ipc.Failure(err)
 	}

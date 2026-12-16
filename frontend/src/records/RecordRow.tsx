@@ -1,51 +1,57 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
+import { useEffect, useId, useState } from 'react';
 import { AgentIcon } from '../icons';
-import { agentName, canAdoptTitle, type RecordItem } from '../rpc';
-import {
-  formatCompactTime,
-  fullTimeTooltip,
-  recordIssueSummary,
-  recordPrimaryBadge,
-  rowDisplayTime,
-  type RecordFilter,
-} from './messages';
+import { agentName } from '../rpc';
 import { RecordDetail } from './RecordDetail';
+import {
+  entryLabel,
+  formatCompactTimeMs,
+  fullTimeMsTooltip,
+  nativeStatusInfo,
+  orcaStatusInfo,
+  sessionAuthorizedActions,
+  sessionIssueSummary,
+  sessionPrimaryBadge,
+  sessionTitleDisplay,
+  type SessionQuickAction,
+} from './sessionMessages';
+import type { SessionRecord } from './types';
 
 export function RecordRow({
   item,
-  rowKey,
-  filter,
   expanded,
   busy,
+  detailRefreshTick = 0,
   onToggleExpand,
-  onRetrySync,
-  onRebind,
-  onRequestAdopt,
-  onUnlock,
+  onQuickAction,
 }: {
-  item: RecordItem;
-  rowKey: string;
-  filter: RecordFilter;
+  item: SessionRecord;
   expanded: boolean;
   busy: boolean;
+  detailRefreshTick?: number;
   onToggleExpand: () => void;
-  onRetrySync: (retryId: string) => void;
-  onRebind: (id: string) => void;
-  onRequestAdopt: (item: RecordItem) => void;
-  onUnlock: (id: string) => void;
+  onQuickAction: (action: SessionQuickAction, item: SessionRecord) => void;
 }) {
-  const titleText = item.title || '会话标题尚未生成';
-  const badge = recordPrimaryBadge(item);
-  const issue = recordIssueSummary(item);
-  const displayTime = rowDisplayTime(item, filter);
-  const identityLabel =
-    item.identityName || (item.kind === 'bot' ? 'Bot 聊天' : item.kind === 'project' ? '项目' : item.kind === 'orca' ? 'Orca' : '');
-  const detailsId = `record-detail-${rowKey}`;
+  const detailsId = useId();
+  const [detailSession, setDetailSession] = useState<SessionRecord | null>(null);
 
-  const showRetry = item.syncStatus === 'failed' && (item.canRetry ?? true);
-  const showRebind = !showRetry && item.canRebind === true;
-  const showAdopt = !showRetry && !showRebind && canAdoptTitle(item);
-  const showUnlock = !showRetry && !showRebind && !showAdopt && (item.locked || item.protected);
+  useEffect(() => {
+    setDetailSession(null);
+  }, [item, expanded]);
+
+  const activeItem = detailSession ?? item;
+  const titleDisplay = sessionTitleDisplay(activeItem);
+  const badge = sessionPrimaryBadge(activeItem);
+  const issue = sessionIssueSummary(activeItem);
+  const actions = sessionAuthorizedActions(activeItem);
+  const displayTimeMs = activeItem.lastSeenAt > 0 ? activeItem.lastSeenAt : activeItem.firstSeenAt;
+  const nativeInfo = nativeStatusInfo(activeItem.nativeStatus);
+  const orcaInfo = orcaStatusInfo(activeItem.orcaStatus);
+  const showSides = activeItem.nativeStatus !== 'unobserved' || activeItem.orcaStatus !== 'unobserved';
+  const entryText = entryLabel(activeItem.entry);
+  const identityLabel =
+    activeItem.identityName ||
+    (activeItem.kind === 'bot' ? 'Bot 聊天' : activeItem.kind === 'project' ? '项目' : '');
 
   function handleMainClick(event: React.MouseEvent<HTMLDivElement>) {
     const target = event.target as HTMLElement | null;
@@ -58,47 +64,73 @@ export function RecordRow({
       <div className="record-main" onClick={handleMainClick}>
         <div className="record-left">
           <div className="record-title-line">
-            <span className="record-title" title={titleText}>
-              {titleText}
+            {titleDisplay.originTag && <span className="record-title-origin">{titleDisplay.originTag}</span>}
+            <span className={`record-title ${titleDisplay.hasTitle ? '' : 'is-untitled'}`} title={titleDisplay.headline}>
+              {titleDisplay.headline}
             </span>
           </div>
+          {titleDisplay.nativeSubline && (
+            <div className="record-alt-title" title={titleDisplay.nativeSubline}>
+              {titleDisplay.nativeSubline}
+            </div>
+          )}
 
           <div className="record-meta tabular">
             <span className="record-agent">
               <span className="record-agent-icon" aria-hidden="true">
-                <AgentIcon id={item.agent} size={13} />
+                <AgentIcon id={activeItem.agent} size={13} />
               </span>
-              <span>{agentName(item.agent)}</span>
+              <span>{agentName(activeItem.agent)}</span>
             </span>
 
-            {identityLabel && (
+            <span className="record-sep" aria-hidden="true">·</span>
+            <span>{entryText}</span>
+
+            {identityLabel && identityLabel !== entryText && (
               <>
                 <span className="record-sep" aria-hidden="true">·</span>
-                <span className="record-identity" title={item.identityName || identityLabel}>
+                <span className="record-identity" title={identityLabel}>
                   {identityLabel}
                 </span>
               </>
             )}
 
-            {displayTime && (
+            {displayTimeMs > 0 && (
               <>
                 <span className="record-sep" aria-hidden="true">·</span>
-                <time dateTime={displayTime} title={fullTimeTooltip(displayTime)}>
-                  {formatCompactTime(displayTime)}
+                <time
+                  dateTime={new Date(displayTimeMs).toISOString()}
+                  title={fullTimeMsTooltip(displayTimeMs)}
+                >
+                  {formatCompactTimeMs(displayTimeMs)}
                 </time>
+              </>
+            )}
+
+            {showSides && (
+              <>
+                <span className="record-sep" aria-hidden="true">·</span>
+                {!(activeItem.nativeStatus === 'not_synced' && badge.label === '原生未同步') && (
+                  <span className={`record-side-tag is-${nativeInfo.tone}`}>原生 {nativeInfo.label}</span>
+                )}
+                <span className={`record-side-tag is-${orcaInfo.tone}`}>Orca {orcaInfo.label}</span>
               </>
             )}
           </div>
 
           {issue && (
-            <div className={`record-issue ${issue.tone === 'warning' ? 'is-warn' : 'is-danger'}`}>
+            <div
+              className={`record-issue ${
+                issue.tone === 'danger' ? 'is-danger' : issue.tone === 'warning' ? 'is-warn' : 'is-muted'
+              }`}
+            >
               {issue.text}
             </div>
           )}
 
-          {item.suggestedTitle && (
-            <div className="record-suggested" title={item.suggestedTitle}>
-              建议标题：{item.suggestedTitle}
+          {activeItem.suggestedTitle && (
+            <div className="record-suggested" title={activeItem.suggestedTitle}>
+              建议标题：{activeItem.suggestedTitle}
             </div>
           )}
         </div>
@@ -106,49 +138,20 @@ export function RecordRow({
         <div className="record-right">
           <span className={`pill pill-${badge.tone}`}>{badge.label}</span>
 
-          {showRetry && (
+          {actions.map((action) => (
             <button
+              key={action.kind}
               type="button"
-              className="btn btn-sm btn-primary"
-              disabled={busy}
-              onClick={() => onRetrySync(item.syncRetryId || item.id)}
+              className={`btn btn-sm ${action.primary ? 'btn-primary' : ''}`}
+              title={action.title}
+              disabled={busy || action.disabled}
+              onClick={() => {
+                if (!action.disabled) onQuickAction(action, activeItem);
+              }}
             >
-              重试同步
+              {action.label}
             </button>
-          )}
-
-          {showRebind && (
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              disabled={busy}
-              onClick={() => onRebind(item.syncRebindId || item.id)}
-            >
-              补同步
-            </button>
-          )}
-
-          {showAdopt && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={busy}
-              onClick={() => onRequestAdopt(item)}
-            >
-              采用新标题
-            </button>
-          )}
-
-          {showUnlock && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={busy}
-              onClick={() => onUnlock(item.id)}
-            >
-              {item.locked ? '解锁' : '允许命名'}
-            </button>
-          )}
+          ))}
 
           <button
             type="button"
@@ -168,7 +171,15 @@ export function RecordRow({
         </div>
       </div>
 
-      {expanded && <RecordDetail id={detailsId} item={item} />}
+      {expanded && (
+        <RecordDetail
+          id={detailsId}
+          sessionKey={item.sessionKey}
+          fallbackSession={item}
+          refreshTick={detailRefreshTick}
+          onSessionLoaded={setDetailSession}
+        />
+      )}
     </article>
   );
 }

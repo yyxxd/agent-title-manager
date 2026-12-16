@@ -40,6 +40,8 @@ type submission struct {
 	returning            bool
 	sourceChanged        bool
 	orcaManual, reassess bool
+	orcaWriter           OrcaIngressEvidence
+	orcaGeneration       string
 }
 
 type turn struct {
@@ -150,10 +152,19 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 	if err != nil {
 		return accepted{}, err
 	}
+	unlock, err := e.chatSends.lock(ctx, chatSendKey{agent: p.Agent, id: p.SessionID})
+	if err != nil {
+		return accepted{}, err
+	}
 	e.activeMu.Lock()
 	defer e.activeMu.Unlock()
 	var observed session
 	result, err := transact(ctx, e.db, func(tx *sql.Tx) (accepted, error) {
+		if c := e.canary; c != nil {
+			if err := c.checkSubmit(ctx, tx, key, p); err != nil {
+				return accepted{}, err
+			}
+		}
 		finish := func(result accepted, status, code string) (accepted, error) {
 			return result, updateInbox(ctx, tx, key, status, code, e.now().UnixMilli())
 		}
@@ -167,6 +178,12 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 		}
 		if inboxStatus == InboxSkippedProtected && inboxError != "" {
 			return accepted{Accepted: true, Status: InboxSkippedProtected}, nil
+		}
+		if allowed, err := permitRegistryDelivery(ctx, tx, key, p); err != nil || !allowed {
+			if err != nil {
+				return accepted{}, err
+			}
+			return finish(accepted{Status: "binding_changed"}, InboxTerminalFailed, "binding_changed")
 		}
 		state, err := e.titleEligibility(ctx, tx, sessionRequest{Agent: p.Agent, SessionID: p.SessionID, Revision: p.Revision})
 		if err != nil {
@@ -189,6 +206,24 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 		}
 		if current.Scope != "" && scope != current.Scope {
 			return finish(accepted{Status: "observation_scope_unverified"}, InboxTerminalFailed, "observation_scope_unverified")
+		}
+		if e.canary == nil && unverifiedOrcaWriter(ctx, p, scope) && (!p.NativeOnly || p.TitleOrigin != "manual") {
+			return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, orcaWriterUnverified)
+		}
+		if b, ok := OrcaIngressBinding(ctx); e.canary == nil && ok &&
+			b.Writer.Covers(p.Agent) && verifiedOrcaChat(b, p) && !unverifiedOrcaWriter(ctx, p, scope) {
+			source := SessionSource{Agent: p.Agent, Entry: "orca", Scope: b.RegistryScope}
+			generation, err := orcaChatGeneration(ctx, tx, p.Agent, p.SessionID, p.OrcaID, scope, b.HostRevision, "", source.id())
+			if errors.Is(err, sql.ErrNoRows) || e.syncer == nil {
+				return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, orcaWriterUnverified)
+			}
+			if err != nil {
+				return accepted{}, err
+			}
+			p.orcaWriter, p.orcaGeneration = b, generation
+			if b.Writer == OrcaChatOnly && b.NativeBaseline != "" && p.TitleOrigin == "unknown" {
+				p.TitleOrigin = "auto"
+			}
 		}
 		p.sourceChanged = p.Observation != nil && current.Scope == ""
 		before, err := loadSession(ctx, tx, p.Agent, p.SessionID)
@@ -297,6 +332,7 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 		}
 		return finish(accepted{Accepted: true}, InboxApplied, "")
 	})
+	unlock()
 	if err == nil {
 		if observed.abortNaming {
 			e.cancelSuperseded(p.Agent, p.SessionID)
@@ -393,7 +429,8 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 		}
 	}
 	if s.protectionReason == decisionManual {
-		_, err = tx.ExecContext(ctx, `UPDATE events SET sync_status='stale',updated=?
+		_, err = tx.ExecContext(ctx, `UPDATE events SET sync_status=CASE WHEN `+pendingChatWrite+`
+			THEN 'readback_required' ELSE 'stale' END,updated=?
 			WHERE agent=? AND session_id=? AND sync_status IN ('pending','writing','failed','protected','blocked','readback_required','recheck_required')`, now, p.Agent, p.SessionID)
 		if err != nil {
 			return s, err
@@ -499,13 +536,20 @@ func (e *Engine) insertSubmission(ctx context.Context, tx *sql.Tx, p submission,
 	if s.manualChanged {
 		base = s.priorTitle
 	}
+	eventID := rand.Text()
+	if e.canary != nil {
+		eventID = e.canary.eventID
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO events(id,agent,session_id,revision,native_only,base,title,status,payload,
 		orca_id,orca_base,orca_origin,sync_status,created,updated,finalized,turns_hash,turn_count,confirmation_skips,native_handle,throttle_skips,
 		turn_hashes,goal_hash,decision_reason,queue_position)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,nullif(?,0))`,
-		rand.Text(), p.Agent, p.SessionID, p.Revision, p.NativeOnly, base, p.CurrentTitle,
+		eventID, p.Agent, p.SessionID, p.Revision, p.NativeOnly, base, p.CurrentTitle,
 		status, payload, p.OrcaID, p.OrcaTitle, p.OrcaOrigin, syncStatus, now, now, finalized,
 		turnsHash(p.OriginalGoal, p.Turns), len(p.Turns), skips, p.OrcaNativeHandle, throttleSkip, strings.Join(hashes, ","), goalHash, reason, s.queuePosition)
+	if err == nil && status == "queued" && p.orcaGeneration != "" {
+		err = reserveOrcaChat(ctx, tx, p, eventID, s.protectionEpoch, now)
+	}
 	return err
 }
 

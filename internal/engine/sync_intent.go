@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"time"
 )
 
 func (job syncJob) operationID() string { return "orca:" + job.id }
@@ -61,12 +62,19 @@ func (i *syncIntent) withEndpoint(ctx context.Context, target string, verify fun
 		}
 		e := endpointEvidence{revision: job.revision, version: job.version}
 		var same bool
-		err = tx.QueryRowContext(ctx, `SELECT host_target,before_origin,write_started,write_receipt,
+		err = tx.QueryRowContext(ctx, `SELECT host_target,before_origin,write_started,
+			CASE WHEN policy_id IN `+orcaChatPolicies+` THEN write_receipt=2 OR (write_receipt=3 AND readback_confirmed=1)
+			ELSE write_receipt=1 END,
 			claim_state='claimed' AND before_title_digest=? AND after_title=? AND source_revision=?
 			AND source_version=? AND source_scope=? AND protection_epoch=? AND expires_at>?
-			FROM title_operations WHERE op_id=?`, DigestTitle(i.job.expected), i.job.title, job.revision,
-			job.version, i.job.scope, i.job.protectionEpoch, i.engine.now().UnixMilli(), i.job.operationID()).
+			AND (?='' OR (policy_id=? AND write_token=? AND host_revision=?))
+			FROM title_operations WHERE op_id=? AND agent=? AND session_id=? AND surface='orca' AND ownership_state='atm_owned'`,
+			DigestTitle(i.job.expected), i.job.title, job.revision, job.version, i.job.scope, i.job.protectionEpoch,
+			i.engine.now().UnixMilli(), i.job.chatWriter, i.job.chatWriter, i.job.chatGeneration, i.job.hostRevision, i.job.operationID(), i.job.agent, i.job.sessionID).
 			Scan(&e.target, &e.origin, &e.started, &e.receipt, &same)
+		if err == sql.ErrNoRows {
+			return ErrSyncStale
+		}
 		if err != nil {
 			return err
 		}
@@ -104,7 +112,7 @@ func BeginSyncRead(ctx context.Context) (context.Context, error) {
 // read. A matching title without our receipt cannot establish ownership.
 func InspectSyncEndpoint(ctx context.Context, target, title, origin string) error {
 	i := getSyncIntent(ctx)
-	if i == nil {
+	if i == nil || i.job.chatWriter != "" {
 		return ErrSyncStale
 	}
 	if err := CheckSyncTarget(ctx, title, origin); err != nil {
@@ -130,7 +138,7 @@ func InspectSyncEndpoint(ctx context.Context, target, title, origin string) erro
 			}
 			_, err := tx.ExecContext(ctx, "UPDATE title_operations SET readback_confirmed=1 WHERE op_id=?", i.job.operationID())
 			return err
-		case (i.job.unnamedBot || i.job.manualRetry) && e.started && title == i.job.expected:
+		case e.started && title == i.job.expected:
 			// An old title after a timeout is not evidence that the write failed.
 			return ErrSyncReadPending
 		case title != i.job.expected || e.target != "" && e.origin != origin:
@@ -145,32 +153,83 @@ func InspectSyncEndpoint(ctx context.Context, target, title, origin string) erro
 
 func BeginSyncWrite(ctx context.Context, target string) error {
 	i := getSyncIntent(ctx)
-	if i == nil {
+	if i == nil || i.job.chatWriter != "" {
 		return ErrSyncStale
 	}
 	return i.withEndpoint(ctx, target, func(tx *sql.Tx, e endpointEvidence) error {
+		if c := i.engine.canary; c != nil {
+			ok, err := c.binding(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if !ok || !c.live() || c.eventID != i.job.id || i.job.orcaID != c.target.OrcaID ||
+				!c.match(i.job.agent, i.job.sessionID, i.job.scope) || e.started {
+				return ErrCanaryWriteBlocked
+			}
+		}
 		if e.target == "" {
 			return ErrSyncStale
 		}
-		if (i.job.unnamedBot || i.job.manualRetry) && e.started {
+		if e.started {
 			return ErrSyncReadPending
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE title_operations SET write_started=1,write_receipt=0,readback_confirmed=0
+		_, err := tx.ExecContext(ctx, `UPDATE title_operations SET write_started=1
 			WHERE op_id=?`, i.job.operationID())
 		return err
 	})
 }
 
 func RecordSyncReceipt(ctx context.Context, target string) error {
+	return recordSyncReceipt(ctx, target, false)
+}
+
+// RecordOrcaChatChange requires independent, request-correlated proof of an
+// actual change from the trusted writer. An applied reply alone is ambiguous.
+func RecordOrcaChatChange(ctx context.Context, target string) error {
+	return recordSyncReceipt(ctx, target, true)
+}
+
+func recordSyncReceipt(ctx context.Context, target string, chatChange bool) error {
 	i := getSyncIntent(ctx)
-	if i == nil {
+	if i == nil || chatChange != (i.job.chatWriter != "") {
 		return ErrSyncStale
 	}
-	return i.withEndpoint(ctx, target, func(tx *sql.Tx, e endpointEvidence) error {
+	// Keep legacy Chat receipts (1) distinguishable after a restart.
+	receiptKind := 1
+	if chatChange {
+		receiptKind = 2
+	}
+	receipt := *i
+	receipt.job.recordingReceipt = true
+	queued := false
+	// A trusted response can reach bookkeeping when the host deadline has
+	// elapsed. Keep the values but bound this local transaction separately.
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	err := receipt.withEndpoint(record, target, func(tx *sql.Tx, e endpointEvidence) error {
 		if e.target == "" || !e.started {
 			return ErrSyncStale
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE title_operations SET write_receipt=1 WHERE op_id=?", i.job.operationID())
+		if e.receipt {
+			return nil
+		}
+		now := i.engine.now().UnixMilli()
+		res, err := tx.ExecContext(record, `UPDATE events SET sync_status='pending',updated=?
+			WHERE id=? AND sync_status='readback_required'`, now, i.job.id)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		queued = n != 0
+		_, err = tx.ExecContext(record, `UPDATE title_operations SET write_receipt=?,
+			next_attempt_at=CASE WHEN ? THEN 0 ELSE next_attempt_at END WHERE op_id=?`, receiptKind, queued, i.job.operationID())
 		return err
 	})
+	if err == nil && queued {
+		signal(i.engine.syncWake)
+	}
+	return err
 }

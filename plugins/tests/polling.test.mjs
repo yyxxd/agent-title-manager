@@ -54,7 +54,7 @@ function clock() {
 }
 
 test("所有已知终态立即停止轮询，恢复时没有同版本记录也立即返回", async () => {
-  for (const status of ["kept", "failed", "interrupted", "stale", "applied", "disabled", "upgrade_required", "none"]) {
+  for (const status of ["kept", "failed", "interrupted", "stale", "applied", "disabled", "upgrade_required", "readback_pending", "none"]) {
     const time = clock();
     let claims = 0;
     const result = await waitCandidate(async () => { claims++; return { candidate: null, status }; }, state,
@@ -71,7 +71,7 @@ test("入口验证、排队和超过 65 秒的生成仍能领取候选", async (
   const result = await waitCandidate(async (_, params) => {
     assert.deepEqual(params, { ...state, nativeWriteProtocol: 1 });
     claims++;
-    if (time.now() < 160_000) return { candidate: null, status: time.now() < 12_000 ? "ingress_pending" : "running" };
+    if (time.now() < 160_000) return { candidate: null, status: time.now() < 12_000 ? "ingress_pending" : "pending" };
     return { candidate, status: "claimed" };
   }, state, time);
   assert.deepEqual(result, { candidate, status: "claimed" });
@@ -82,7 +82,7 @@ test("入口验证、排队和超过 65 秒的生成仍能领取候选", async (
 test("后台等待有上限，后来可用同一 revision 继续领取", async () => {
   const time = clock();
   const untouched = await waitCandidate(async () => ({ candidate: null, status: "queued" }), state, time);
-  assert.deepEqual(untouched, { status: "pending" });
+  assert.deepEqual(untouched, { status: "timed_out" });
   assert.equal(time.now(), 8 * 60_000);
   assert.ok(time.waits.length < 35);
   const recovered = await waitCandidate(async (_, params) => {
