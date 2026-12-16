@@ -1,9 +1,18 @@
 package orcasync
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestOrdinaryOrcaRejectsSameUserProcessWithoutTrustedEntrypoint(t *testing.T) {
+	_, _, _, err := pinnedOrcaProcess(uint32(os.Getpid()))
+	if !errors.Is(err, ErrUnsupportedOrcaEntrypoint) || !errors.Is(err, ErrUnverifiedOrcaPeer) {
+		t.Fatalf("expected unsupported entrypoint for the test process, got %v", err)
+	}
+}
 
 func TestOrdinaryOrcaEntrypointIsBundledAndDirect(t *testing.T) {
 	root := t.TempDir()

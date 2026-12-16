@@ -2,12 +2,31 @@ package desktop
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/yyxxd/agent-title-manager/internal/orcasync"
 	"github.com/yyxxd/agent-title-manager/internal/pluginmgr"
 )
+
+func TestObserverFailureUsesRedactedCategories(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("private path: %w", orcasync.ErrUnsupportedOrcaEntrypoint), "orca_entrypoint_unsupported"},
+		{orcasync.ErrUnverifiedOrcaPeer, "orca_peer_unverified"},
+		{fmt.Errorf("private payload: %w", context.DeadlineExceeded), "timeout"},
+		{errors.New("private path and payload"), "observer_error"},
+	} {
+		if got := observerFailure(tc.err); got != tc.want {
+			t.Errorf("unexpected category, want %q", tc.want)
+		}
+	}
+}
 
 func TestObserversFollowRegistrySwitchesAndShutdown(t *testing.T) {
 	manager := pluginmgr.New(t.TempDir(), "")

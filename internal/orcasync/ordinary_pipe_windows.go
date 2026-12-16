@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -18,6 +19,8 @@ import (
 
 // The rename and title-source rules were verified for this server bundle.
 const verifiedOrcaNode = "86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6"
+
+var ErrUnsupportedOrcaEntrypoint = fmt.Errorf("%w: unsupported server entrypoint", ErrUnverifiedOrcaPeer)
 
 func openOrdinaryOrcaPipe(ctx context.Context, profile string) (*authenticatedOrcaPipe, error) {
 	var runtime struct {
@@ -67,9 +70,12 @@ func pinnedOrcaProcess(pid uint32) (platform.LocalProcess, string, time.Time, er
 		return platform.LocalProcess{}, "", time.Time{}, ErrUnverifiedOrcaPeer
 	}
 	proc := platform.LocalProcess{Image: windows.UTF16ToString(image[:size]), PID: pid, Started: uint64(started.HighDateTime)<<32 | uint64(started.LowDateTime)}
-	entry := ordinaryOrcaEntrypoint(proc.Image, localProcessArguments(h))
-	if entry == "" || !proc.Matches() {
+	if !proc.Matches() {
 		return platform.LocalProcess{}, "", time.Time{}, ErrUnverifiedOrcaPeer
+	}
+	entry := ordinaryOrcaEntrypoint(proc.Image, localProcessArguments(h))
+	if entry == "" {
+		return platform.LocalProcess{}, "", time.Time{}, ErrUnsupportedOrcaEntrypoint
 	}
 	return proc, entry, time.Unix(0, started.Nanoseconds()), nil
 }
