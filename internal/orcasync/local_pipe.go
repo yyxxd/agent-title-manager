@@ -104,14 +104,14 @@ func (p *authenticatedOrcaPipe) callWithFrame(ctx context.Context, method string
 	if err := send(writeFrame); err != nil {
 		return "", err
 	}
-	var reply struct {
-		ID     string
-		OK     bool
-		Result json.RawMessage
-	}
 	for range 24 {
 		if !p.reader.Scan() {
 			return "", ErrUnavailable
+		}
+		var reply struct {
+			ID     string
+			OK     bool
+			Result json.RawMessage
 		}
 		if json.Unmarshal(p.reader.Bytes(), &reply) != nil {
 			return "", ErrUnverifiedOrcaPeer
@@ -122,7 +122,6 @@ func (p *authenticatedOrcaPipe) callWithFrame(ctx context.Context, method string
 			}
 			return req.ID, nil
 		}
-		reply.ID = ""
 	}
 	return "", ErrUnverifiedOrcaPeer
 }
