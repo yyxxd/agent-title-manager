@@ -56,14 +56,19 @@ func openOrdinaryChat(ctx context.Context, agent, id, native, scope string, name
 				return orcaChatTitle{}, ErrNativeStale
 			}
 			origin, title := ordinaryChatName(agent, row.Name, true)
+			var providerBaseline string
 			if origin == titleUnknown && len(row.Name.ConversationNameSource) == 0 && len(row.Name.CustomLabel) == 0 {
 				candidate := row.witnessedName()
-				if names.proves(p.incarnation, time.Now(), candidate) {
+				proven, providerProven := names.proof(p.incarnation, time.Now(), candidate)
+				if proven {
 					origin, title = titleAuto, candidate.title
+				}
+				if providerProven && candidate.providerID == native {
+					providerBaseline = candidate.providerTitle
 				}
 			}
 			return orcaChatTitle{ID: id, Scope: scope, Revision: row.HostRevision, NativeRevision: row.NativeRevision,
-				RoundContent: row.RoundContent, CompletedAt: row.LastTurn.At, Title: title, Origin: origin}, nil
+				RoundContent: row.RoundContent, CompletedAt: row.LastTurn.At, Title: title, Origin: origin, ProviderBaseline: providerBaseline}, nil
 		},
 		readNative: func(ctx context.Context) (orcaChatTitle, error) {
 			if validateAccountDirectory(baseline.TitleRoot) != nil || agent != "antigravity" && nativeScopeDigest(baseline.TitleRoot) != scope {

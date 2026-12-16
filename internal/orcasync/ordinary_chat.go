@@ -13,6 +13,7 @@ import (
 
 type ordinaryNameFields struct {
 	ConversationName, ConversationNameSource, CustomLabel json.RawMessage
+	ProviderConversationTitle                             *struct{ ProviderSessionID, Title string }
 }
 
 func ordinaryChatName(agent string, r ordinaryNameFields, fresh bool) (origin, title string) {

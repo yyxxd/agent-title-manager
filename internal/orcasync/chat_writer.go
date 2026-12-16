@@ -16,6 +16,7 @@ type openOrcaChatWriter func(context.Context, string, string, string, string, st
 type orcaChatTitle struct {
 	ID, Scope, Revision, Title, Origin string
 	NativeRevision, RoundContent       string
+	ProviderBaseline                   string
 	CompletedAt                        int64
 	Locked                             bool
 }
@@ -78,13 +79,18 @@ func (i *Integration) bindVerifiedChat(ctx context.Context, b *Binding, agent, n
 	}
 	defer w.pipe.close()
 	o, n, err := w.snapshot(ctx, b.ID, native, scope)
+	nativeEligible := w.physical == "" || n.Title == "" ||
+		w.mode == engine.OrcaChatOnly && n.Title == o.ProviderBaseline
 	if err == nil && !o.Locked && !n.Locked && w.mode.Covers(agent) && o.Title == b.Title && o.Origin == titleAuto &&
-		(b.Origin == titleAuto || w.physical != "" && b.Origin == titleUnknown) && (w.physical == "" || n.Title == "") {
+		(b.Origin == titleAuto || w.physical != "" && b.Origin == titleUnknown) && nativeEligible {
 		b.Origin = titleAuto
 		b.RuntimeIdentity = w.pipe.source.RuntimeID
 		b.TargetIdentity = w.identity(agent, b.ID, native, b.Handle, scope)
 		b.ChatWriter = w.mode
 		b.NativeRevision, b.HostRevision = n.Revision, o.Revision
+		if w.mode == engine.OrcaChatOnly {
+			b.NativeBaseline = n.Title
+		}
 		b.RegistryScope = w.registryScope
 	}
 }
@@ -114,6 +120,10 @@ func (i *Integration) syncVerifiedChat(ctx context.Context, id, expected, title,
 			return o, n, err
 		}
 		if n.Revision != intent.Revision || o.Revision != intent.HostRevision {
+			return o, n, engine.ErrSyncStale
+		}
+		if w.mode == engine.OrcaChatOnly && (n.Title != intent.NativeBefore ||
+			n.Title != "" && o.Origin == titleAuto && o.ProviderBaseline != n.Title) {
 			return o, n, engine.ErrSyncStale
 		}
 		return o, n, nil

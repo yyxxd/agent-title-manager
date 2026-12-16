@@ -221,6 +221,9 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 				return accepted{}, err
 			}
 			p.orcaWriter, p.orcaGeneration = b, generation
+			if b.Writer == OrcaChatOnly && b.NativeBaseline != "" && p.TitleOrigin == "unknown" {
+				p.TitleOrigin = "auto"
+			}
 		}
 		p.sourceChanged = p.Observation != nil && current.Scope == ""
 		before, err := loadSession(ctx, tx, p.Agent, p.SessionID)

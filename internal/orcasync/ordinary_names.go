@@ -14,13 +14,16 @@ const ordinaryNameContinuity = 2500 * time.Millisecond
 
 type ordinaryNameObservation struct {
 	id, agent, birth, title, source, link string
+	providerID, providerTitle             string
+	providerPresent                       bool
 	turns                                 int
 	createdAt                             int64
 }
 
 type ordinaryNameState struct {
-	row          ordinaryNameObservation
-	proven, lost bool
+	row                          ordinaryNameObservation
+	proven, lost                 bool
+	providerProven, providerLost bool
 }
 
 type ordinaryNameWatch struct {
@@ -67,6 +70,7 @@ func trackOrdinaryName(prior ordinaryNameState, exists bool, row ordinaryNameObs
 	}
 	if !exists {
 		state.lost = row.turns != 0 || row.title != ""
+		state.providerLost = row.providerPresent
 		return state
 	}
 	if prior.lost || prior.row.birth != row.birth || prior.row.agent != row.agent ||
@@ -75,17 +79,28 @@ func trackOrdinaryName(prior ordinaryNameState, exists bool, row ordinaryNameObs
 		return state
 	}
 	state.proven = (prior.proven || row.turns == 1) && row.link != "" && validTitle(row.title)
+	state.providerLost = prior.providerLost || prior.providerProven &&
+		(row.providerID != prior.row.providerID || row.providerTitle != prior.row.providerTitle)
+	state.providerProven = !state.providerLost && (prior.providerProven ||
+		row.agent == "antigravity" && row.turns == 1 && state.proven && nativeID.MatchString(row.providerID) &&
+			row.providerPresent && validTitle(row.providerTitle) && row.providerTitle == row.title)
 	return state
 }
 
 func (w *ordinaryNameWatch) proves(host string, now time.Time, row ordinaryNameObservation) bool {
+	proven, _ := w.proof(host, now, row)
+	return proven
+}
+
+func (w *ordinaryNameWatch) proof(host string, now time.Time, row ordinaryNameObservation) (bool, bool) {
 	if w == nil {
-		return false
+		return false, false
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	state := w.states[row.id]
-	return w.host == host && !now.Before(w.seen) && now.Sub(w.seen) <= ordinaryNameContinuity && state.proven && !state.lost && state.row == row
+	proven := w.host == host && !now.Before(w.seen) && now.Sub(w.seen) <= ordinaryNameContinuity && state.proven && !state.lost && state.row == row
+	return proven, proven && state.providerProven
 }
 
 const ordinaryCompletedTurns = `(SELECT count(*) FROM (SELECT 1 FROM journal_items j WHERE j.session_id=r.session_id
@@ -102,7 +117,10 @@ func readOrdinaryNameObservations(ctx context.Context, path string, startedAt in
 	rows, err := db.QueryContext(ctx, `SELECT r.session_id,json_extract(record_json,'$.provider'),json_extract(record_json,'$.createdAt'),
 		json_extract(record_json,'$.location.workspaceId'),coalesce(json_extract(record_json,'$.accountHome.path'),''),
 		coalesce(json_extract(record_json,'$.conversationName'),''),coalesce(json_type(record_json,'$.conversationNameSource'),''),
-		coalesce(json_extract(record_json,'$.providerHandleChain[0].linkId'),''), `+ordinaryCompletedTurns+`
+		coalesce(json_extract(record_json,'$.providerHandleChain[0].linkId'),''),
+		coalesce(json_extract(record_json,'$.providerConversationTitle.providerSessionId'),''),
+		coalesce(json_extract(record_json,'$.providerConversationTitle.title'),''),
+		json_type(record_json,'$.providerConversationTitle') IS NOT NULL, `+ordinaryCompletedTurns+`
 		FROM agent_session_records r WHERE CASE WHEN json_valid(record_json) THEN (
 		json_extract(record_json,'$.schemaVersion')=2 AND json_extract(record_json,'$.sessionId')=r.session_id
 		AND json_extract(record_json,'$.provider') IN ('codex','claude','antigravity')
@@ -123,7 +141,8 @@ func readOrdinaryNameObservations(ctx context.Context, path string, startedAt in
 		var row ordinaryNameObservation
 		var workspace, account string
 		var created int64
-		if err := rows.Scan(&row.id, &row.agent, &created, &workspace, &account, &row.title, &row.source, &row.link, &row.turns); err != nil {
+		if err := rows.Scan(&row.id, &row.agent, &created, &workspace, &account, &row.title, &row.source, &row.link,
+			&row.providerID, &row.providerTitle, &row.providerPresent, &row.turns); err != nil {
 			return nil, err
 		}
 		row.birth = ordinaryNameBirth(workspace, account, created)
@@ -143,6 +162,10 @@ func ordinaryNameBirth(workspace, account string, created int64) string {
 func (r ordinaryChatRecord) witnessedName() ordinaryNameObservation {
 	var title string
 	_ = json.Unmarshal(r.Name.ConversationName, &title)
-	return ordinaryNameObservation{id: r.SessionID, agent: r.Provider, birth: ordinaryNameBirth(r.Workspace, r.Account, r.CreatedAt),
+	row := ordinaryNameObservation{id: r.SessionID, agent: r.Provider, birth: ordinaryNameBirth(r.Workspace, r.Account, r.CreatedAt),
 		title: title, link: r.Link, turns: r.Turns, createdAt: r.CreatedAt}
+	if provider := r.Name.ProviderConversationTitle; provider != nil {
+		row.providerID, row.providerTitle, row.providerPresent = provider.ProviderSessionID, provider.Title, true
+	}
+	return row
 }

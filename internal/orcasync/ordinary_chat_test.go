@@ -25,7 +25,8 @@ func TestOrdinaryUntitledChatSource(t *testing.T) {
 		{source: `null`, fresh: true, want: titleUnknown},
 		{want: titleUnknown},
 	} {
-		got, _ := ordinaryChatName("codex", ordinaryNameFields{json.RawMessage(tc.name), json.RawMessage(tc.source), json.RawMessage(tc.alias)}, tc.fresh)
+		got, _ := ordinaryChatName("codex", ordinaryNameFields{ConversationName: json.RawMessage(tc.name),
+			ConversationNameSource: json.RawMessage(tc.source), CustomLabel: json.RawMessage(tc.alias)}, tc.fresh)
 		if got != tc.want {
 			t.Fatalf("unexpected origin for %+v: %s", tc, got)
 		}

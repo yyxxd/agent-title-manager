@@ -39,3 +39,43 @@ func TestOrdinaryAutoNameRequiresContinuousBlankBirthAndFirstSettlement(t *testi
 		})
 	}
 }
+
+func TestOrdinaryAGYProviderTitleRequiresFirstRoundProjection(t *testing.T) {
+	now := time.Now()
+	blank := ordinaryNameObservation{id: "chat", birth: "same-generation", agent: "antigravity", createdAt: now.UnixMilli()}
+	first := blank
+	first.turns, first.title, first.link = 1, "temporary title", "native-link"
+	first.providerID, first.providerTitle, first.providerPresent = "ec7dd692-d157-4ea0-a33a-624ee97fabd2", first.title, true
+	for _, name := range []string{"first-round", "missing", "late", "already-present", "manual", "changed", "gap"} {
+		t.Run(name, func(t *testing.T) {
+			start, observed := blank, first
+			at := now.Add(time.Second)
+			switch name {
+			case "missing", "late":
+				observed.providerID, observed.providerTitle, observed.providerPresent = "", "", false
+			case "already-present":
+				start.providerID, start.providerTitle, start.providerPresent = first.providerID, first.providerTitle, true
+			case "manual":
+				observed.source = "user"
+			case "gap":
+				at = now.Add(3 * time.Second)
+			}
+			watch := &ordinaryNameWatch{}
+			watch.observe("host", now, []ordinaryNameObservation{start})
+			watch.observe("host", at, []ordinaryNameObservation{observed})
+			if name == "late" {
+				observed = first
+			}
+			if name == "changed" {
+				observed.providerTitle = "different native title"
+			}
+			observed.turns = 2
+			at = at.Add(time.Second)
+			watch.observe("host", at, []ordinaryNameObservation{observed})
+			_, proven := watch.proof("host", at, observed)
+			if proven != (name == "first-round") {
+				t.Fatalf("unexpected provider provenance: %t", proven)
+			}
+		})
+	}
+}
