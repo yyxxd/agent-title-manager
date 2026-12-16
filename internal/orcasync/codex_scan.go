@@ -16,14 +16,13 @@ func scanFailure(err error) string {
 	}
 }
 
-// Resolve the current turn once per session, not once per historical turn.
-// Apply the window after resolving the latest timestamp. An older successful
-// turn must never substitute for a newer one inside the hook grace period.
+// 先按候选会话解析最新回合，再应用时间窗口，避免用旧回合替代仍在等待 Hook 的新回合。
+// 外层沿会话索引按游标顺序查日志，让 LIMIT 在访问足够的有效回合后就能停止。
 func codexSettlementSQL(since, before int64, after, only string, limit int) (string, []any) {
-	filter := "r.session_id COLLATE BINARY > ?"
+	filter := "r.session_id COLLATE BINARY > ?1"
 	args := []any{after}
 	if only != "" {
-		filter += " AND r.session_id=?"
+		filter += " AND r.session_id=?2"
 		args = append(args, only)
 	}
 	return `WITH current_sessions AS MATERIALIZED (
@@ -50,16 +49,18 @@ func codexSettlementSQL(since, before int64, after, only string, limit int) (str
  ), latest AS MATERIALIZED (
  SELECT session_id,thread,account,completed FROM current_sessions WHERE completed IS NOT NULL
  UNION ALL
- SELECT r.session_id,r.thread,r.account,MAX(j.turn_completed_at)
- FROM current_sessions r JOIN journal_items j ON j.session_id=r.session_id
- WHERE r.completed IS NULL AND j.kind='turn' AND j.lifecycle_state='completed'
- GROUP BY r.session_id,r.thread,r.account
+ SELECT r.session_id,r.thread,r.account,(SELECT MAX(j.turn_completed_at)
+ FROM journal_items j WHERE j.session_id=r.session_id AND j.kind='turn' AND j.lifecycle_state='completed')
+ FROM current_sessions r WHERE r.completed IS NULL
  )
- SELECT r.session_id,r.thread,j.provider_turn_id,r.account,CAST(j.turn_completed_at AS INTEGER)
- FROM journal_items j JOIN latest r ON r.session_id=j.session_id AND j.turn_completed_at=r.completed
- WHERE j.kind='turn' AND j.lifecycle_state='completed' AND j.turn_completed_at>? AND j.turn_completed_at<=?
- AND (j.codex_thread_id IS NULL OR j.codex_thread_id=r.thread)
+ SELECT r.session_id,l.thread,j.provider_turn_id,l.account,CAST(j.turn_completed_at AS INTEGER)
+ FROM agent_session_records r
+ CROSS JOIN latest l ON l.session_id=r.session_id
+ CROSS JOIN journal_items j ON r.session_id=j.session_id AND j.turn_completed_at=l.completed
+ WHERE ` + filter + `
+ AND j.kind='turn' AND j.lifecycle_state='completed' AND j.turn_completed_at>? AND j.turn_completed_at<=?
+ AND (j.codex_thread_id IS NULL OR j.codex_thread_id=l.thread)
  AND (j.codex_turn_id IS NULL OR j.codex_turn_id=j.provider_turn_id)
- GROUP BY r.session_id HAVING count(DISTINCT j.provider_turn_id)=1
+ GROUP BY r.session_id COLLATE BINARY HAVING count(DISTINCT j.provider_turn_id)=1
  ORDER BY r.session_id COLLATE BINARY LIMIT ?`, append(args, since, before, limit)
 }

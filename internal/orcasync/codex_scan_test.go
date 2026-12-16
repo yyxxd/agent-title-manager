@@ -154,6 +154,11 @@ func TestSettlementScanComparison(t *testing.T) {
 
 func TestSettlementPageWrapAmbiguityAndDeadline(t *testing.T) {
 	path := syntheticJournal(t, 96)
+	firstSession := "00000000-0000-0000-0000-000000000000"
+	rows, _, err := readCodexSettlements(t.Context(), path, 0, 63, "", firstSession, 1)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("settlement inside the Hook grace period allowed an older turn: rows=%d, err=%v", len(rows), err)
+	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
