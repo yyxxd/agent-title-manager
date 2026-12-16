@@ -78,7 +78,7 @@ func TestVerifiedChatFrameDoesNotHoldDatabaseOrOtherTargets(t *testing.T) {
 	if got := latest(t, e).SyncStatus; got != "readback_required" {
 		t.Fatalf("started send lost its uncertainty: %s", got)
 	}
-	if _, err := orcaChatGeneration(ctx, e.db, "codex", "replacement", "host-chat", DigestTitle("native account"), "new-turn", "new-op"); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := orcaChatGeneration(ctx, e.db, "codex", "replacement", "host-chat", DigestTitle("native account"), "new-turn", "new-op", source.id()); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("rebind made an unknown send on the same Chat retryable: %v", err)
 	}
 }
@@ -126,7 +126,7 @@ func stageOrcaChat(t *testing.T, e *Engine, agent string, writer OrcaChatWriter,
 	}
 	ctx := WithOrcaIngressBinding(t.Context(), OrcaIngressEvidence{
 		Agent: agent, SessionID: p.SessionID, Revision: p.Revision, Scope: scope, OrcaID: p.OrcaID, NativeHandle: p.SessionID,
-		Surface: "chat", TargetIdentity: "pinned-target", Instance: "verified-instance", Writer: writer, HostRevision: p.Revision,
+		Surface: "chat", TargetIdentity: "pinned-target", Instance: "verified-instance", Writer: writer, HostRevision: p.Revision, RegistryScope: source.Scope,
 	})
 	result, err := e.Handle(ctx, "event.submit", raw)
 	if err != nil || !result.(accepted).Accepted {

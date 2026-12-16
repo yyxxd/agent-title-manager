@@ -286,6 +286,6 @@ func (event pendingEvent) setBinding(binding orcasync.Binding) engine.OrcaIngres
 		Agent: event.key.agent, SessionID: event.key.session, Revision: event.key.revision, Scope: event.sourceScope(),
 		OrcaID: binding.ID, NativeHandle: binding.Handle, Surface: binding.Surface,
 		TargetIdentity: binding.TargetIdentity, Instance: binding.RuntimeIdentity, Bot: binding.Kind == "bot",
-		Writer: writer, HostRevision: binding.HostRevision,
+		Writer: writer, HostRevision: binding.HostRevision, RegistryScope: binding.RegistryScope,
 	}
 }

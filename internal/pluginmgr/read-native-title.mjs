@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
-const [agent, sessionId, pluginDir, hostDir, explicitRoot, expectedScope, transcriptRoot] = process.argv.slice(1);
+const [agent, sessionId, pluginDir, hostDir, explicitRoot, expectedScope, transcriptRoot, evidence] = process.argv.slice(1);
 const importAdapter = (filename) => import(pathToFileURL(join(pluginDir, filename)).href);
 
 function matchesScope(path) {
@@ -20,9 +20,13 @@ async function readCodex() {
   const env = explicitRoot ? { ...process.env, CODEX_HOME: explicitRoot } : process.env;
   return withAppServer(findCodex(runtime.codexPath), async (call) => {
     const { thread } = await call("thread/read", { threadId: sessionId, includeTurns: false });
-    if (thread?.id === sessionId) {
-      if (thread.name === null) return "";
-      if (typeof thread.name === "string") return thread.name;
+    if (thread?.id !== sessionId || (thread.name !== null && typeof thread.name !== "string")) return;
+    const title = thread.name ?? "";
+    if (!evidence) return title;
+    const { latestTurn } = await importAdapter("history.mjs");
+    const turn = await latestTurn(call, thread);
+    if (turn?.status === "completed" && /^[A-Za-z0-9_-]{1,120}$/.test(turn.id ?? "")) {
+      return { title, revision: turn.id };
     }
   }, env);
 }
@@ -106,9 +110,10 @@ async function readAntigravity() {
 
 try {
   if (["codex", "claude", "antigravity"].includes(agent) && /^[A-Za-z0-9_-]{1,120}$/.test(sessionId)) {
-    const title = await (agent === "claude" ? readClaude() : agent === "antigravity" ? readAntigravity() : readCodex());
+    const value = await (agent === "claude" ? readClaude() : agent === "antigravity" ? readAntigravity() : readCodex());
+    const title = evidence ? value?.title : value;
     if (typeof title === "string" && Buffer.byteLength(title) <= 4096) {
-      process.stdout.write(JSON.stringify({ title }));
+      process.stdout.write(JSON.stringify(evidence ? value : { title }));
     } else {
       process.exitCode = 1;
     }

@@ -84,6 +84,7 @@ func openPinnedOrcaPipe(ctx context.Context, pin localOrcaPin) (*authenticatedOr
 	}
 	p, err := authenticateOrcaPipe(ctx, conn, pin.source, metadata.AuthToken, current)
 	if err == nil && pin.artifactIdentity != "" {
+		p.startedAt = metadata.StartedAt
 		p.incarnation = engine.DigestTitle(fmt.Sprintf("%s\x00%s\x00%d\x00%d\x00%s",
 			strings.ToLower(filepath.Clean(pin.profile)), strings.ToLower(filepath.Clean(pin.process.Image)),
 			pin.process.PID, pin.process.Started, pin.artifactIdentity))

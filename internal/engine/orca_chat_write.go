@@ -10,11 +10,12 @@ const orcaChatPolicies = "('orca_chat_forward','orca_chat_only')"
 const pendingChatWrite = `EXISTS(SELECT 1 FROM title_operations op WHERE op.op_id='orca:'||events.id
 	AND op.policy_id IN ` + orcaChatPolicies + ` AND op.write_started=1 AND op.readback_confirmed=0)`
 
-func orcaChatGeneration(ctx context.Context, q queryer, agent, native, orca, scope, revision, opID string) (string, error) {
+func orcaChatGeneration(ctx context.Context, q queryer, agent, native, orca, scope, revision, opID, registrySource string) (string, error) {
 	var generation string
 	err := q.QueryRowContext(ctx, `SELECT r.session_key||':'||r.generation
 		FROM session_registry r JOIN session_registration_bindings b ON b.registry_id=r.id AND b.generation=r.generation
 		WHERE r.agent=? AND r.entry='orca' AND r.source_session=? AND b.native_id=? AND b.scope=?
+		AND (?='' OR r.source_id=?)
 		AND r.revision=? AND r.verified=1 AND r.historical=0 AND r.state='ready' AND b.ended_at IS NULL
 		AND NOT EXISTS(SELECT 1 FROM session_registration_bindings old
 			JOIN ingress_observations src ON src.agent=r.agent AND src.session_id=old.native_id AND src.scope=old.scope
@@ -27,7 +28,7 @@ func orcaChatGeneration(ctx context.Context, q queryer, agent, native, orca, sco
 		AND NOT EXISTS(SELECT 1 FROM events unresolved
 			WHERE unresolved.agent=r.agent AND unresolved.session_id=b.native_id AND unresolved.orca_id=r.source_session
 			AND 'orca:'||unresolved.id<>? AND unresolved.sync_status IN ('recheck_required','readback_required'))
-		GROUP BY r.source_session HAVING count(*)=1`, agent, orca, native, scope, revision, opID, opID).Scan(&generation)
+		GROUP BY r.source_session HAVING count(*)=1`, agent, orca, native, scope, registrySource, registrySource, revision, opID, opID).Scan(&generation)
 	return generation, err
 }
 
@@ -63,7 +64,7 @@ func (job syncJob) checkChatGeneration(ctx context.Context, q queryer) error {
 	if job.hostRevision == "" {
 		return ErrSyncStale
 	}
-	generation, err := orcaChatGeneration(ctx, q, job.agent, job.sessionID, job.orcaID, job.scope, job.hostRevision, job.operationID())
+	generation, err := orcaChatGeneration(ctx, q, job.agent, job.sessionID, job.orcaID, job.scope, job.hostRevision, job.operationID(), "")
 	if err == sql.ErrNoRows || err == nil && generation != job.chatGeneration {
 		return ErrSyncStale
 	}

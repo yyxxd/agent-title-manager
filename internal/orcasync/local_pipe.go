@@ -22,6 +22,7 @@ type authenticatedOrcaPipe struct {
 	reader      *bufio.Scanner
 	source      orcaSource
 	incarnation string
+	startedAt   int64
 	auth        string
 	current     func() bool
 }

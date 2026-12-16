@@ -140,7 +140,7 @@ func run() error {
 }
 
 func orcaIntegration(plugins *pluginmgr.Manager) *orcasync.Integration {
-	return &orcasync.Integration{
+	integration := &orcasync.Integration{
 		Enabled: func(ctx context.Context, agent string) (bool, error) {
 			on, err := plugins.IntegrationEnabled(ctx, pluginmgr.OrcaIntegration)
 			if err != nil || !on {
@@ -154,6 +154,8 @@ func orcaIntegration(plugins *pluginmgr.Manager) *orcasync.Integration {
 		ReadAntigravityAt: plugins.ReadAntigravityTitleAt,
 		ReadNativeInScope: plugins.ReadNativeTitleInScope,
 	}
+	integration.EnableOrdinaryChat(plugins.ReadSettledTitleAt)
+	return integration
 }
 
 func syncer(orca *orcasync.Integration) func(context.Context, string, string, string) error {

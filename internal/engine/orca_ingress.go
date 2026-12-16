@@ -6,7 +6,7 @@ import "context"
 // deliberately outside the submission and durable inbox JSON contracts.
 type OrcaIngressEvidence struct {
 	Agent, SessionID, Revision, Scope                       string
-	HostRevision                                            string
+	HostRevision, RegistryScope                             string
 	OrcaID, NativeHandle, Surface, TargetIdentity, Instance string
 	Bot                                                     bool
 	Writer                                                  OrcaChatWriter
@@ -63,6 +63,6 @@ func unverifiedOrcaWriter(ctx context.Context, p submission, scope string) bool 
 
 func verifiedOrcaChat(b OrcaIngressEvidence, p submission) bool {
 	return b.Writer.Covers(p.Agent) && !b.Bot && b.Surface == "chat" && b.Instance != "" &&
-		b.Scope != "" && b.HostRevision != "" && !p.NativeOnly && p.OrcaTitle != nil &&
+		b.Scope != "" && b.HostRevision != "" && b.RegistryScope != "" && !p.NativeOnly && p.OrcaTitle != nil &&
 		(p.OrcaOrigin == "auto" || *p.OrcaTitle == "" && p.OrcaOrigin != "manual")
 }

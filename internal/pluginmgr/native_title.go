@@ -137,28 +137,56 @@ func (m *Manager) readNativeTitleAt(ctx context.Context, agent, id, root, transc
 	return adapterTitle(ctx, node, agent, id, dir, "", root, "", transcriptRoot)
 }
 
+func (m *Manager) ReadSettledTitleAt(ctx context.Context, agent, id, root string) (title, revision string, err error) {
+	if agent != "codex" || !filepath.IsAbs(root) {
+		return "", "", ErrNativePending
+	}
+	dir, err := m.observerPackage(ctx, agent)
+	if err != nil || dir == "" {
+		return "", "", ErrNativePending
+	}
+	node, err := m.findExecutable("node.exe", true)
+	if err != nil {
+		return "", "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	cmd := nativeTitleCommand(ctx, node, agent, id, dir, "", root, "", "", "evidence")
+	return readNativeTitleResult(cmd)
+}
+
 func adapterTitle(ctx context.Context, node, agent, sessionID, adapterDir, hostDir string, scope ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
+	return nativeTitleResult(nativeTitleCommand(ctx, node, agent, sessionID, adapterDir, hostDir, scope...))
+}
+
+func nativeTitleCommand(ctx context.Context, node, agent, sessionID, adapterDir, hostDir string, scope ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, node, append([]string{"--input-type=module", "-e", nativeTitleScript, agent, sessionID, adapterDir, hostDir}, scope...)...)
 	hideProcess(cmd)
 	cmd.Env = withoutNodeInjection(cmd.Environ())
-	return nativeTitleResult(cmd)
+	return cmd
 }
 
 func nativeTitleResult(cmd *exec.Cmd) (string, error) {
+	title, _, err := readNativeTitleResult(cmd)
+	return title, err
+}
+
+func readNativeTitleResult(cmd *exec.Cmd) (string, string, error) {
 	wire, err := cmd.Output()
 	if err != nil {
-		return "", ErrNativePending
+		return "", "", ErrNativePending
 	}
 	var reply struct {
-		Title *string `json:"title"`
+		Title    *string `json:"title"`
+		Revision string  `json:"revision"`
 	}
 	if len(wire) > 8192 || !utf8.Valid(wire) || json.Unmarshal(wire, &reply) != nil || reply.Title == nil ||
 		len(*reply.Title) > 2048 || !utf8.ValidString(*reply.Title) || strings.IndexFunc(*reply.Title, unicode.IsControl) >= 0 {
-		return "", errors.New("原生适配器未返回已核验标题")
+		return "", "", errors.New("原生适配器未返回已核验标题")
 	}
-	return *reply.Title, nil
+	return *reply.Title, reply.Revision, nil
 }
 
 func withoutNodeInjection(env []string) []string {

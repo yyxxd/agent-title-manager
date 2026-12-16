@@ -175,7 +175,7 @@ func replayPinnedChat(t *testing.T, agent, peer string, hostRevisions ...string)
 	}
 	bound := engine.WithOrcaIngressBinding(ctx, engine.OrcaIngressEvidence{Agent: agent, SessionID: nativeID,
 		Revision: revision, Scope: scope, OrcaID: b.ID, NativeHandle: b.Handle, Surface: b.Surface,
-		TargetIdentity: b.TargetIdentity, Instance: b.RuntimeIdentity, Writer: b.ChatWriter, HostRevision: hostRevision})
+		TargetIdentity: b.TargetIdentity, Instance: b.RuntimeIdentity, Writer: b.ChatWriter, HostRevision: hostRevision, RegistryScope: profile})
 	var result struct{ Accepted bool }
 	err = json.Unmarshal(call(bound, "event.submit", map[string]any{"agent": agent, "sessionId": nativeID, "revision": revision,
 		"currentTitle": "", "titleOrigin": "auto", "orcaSessionId": b.ID, "orcaNativeHandle": b.Handle, "orcaTitle": b.Title, "orcaTitleOrigin": b.Origin,
