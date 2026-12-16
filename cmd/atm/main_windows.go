@@ -160,7 +160,10 @@ func orcaIntegration(plugins *pluginmgr.Manager) *orcasync.Integration {
 		ReadAntigravityAt: plugins.ReadAntigravityTitleAt,
 		ReadNativeInScope: plugins.ReadNativeTitleInScope,
 	}
-	integration.EnableOrdinaryChat(plugins.ReadSettledTitleAt)
+	integration.EnableOrdinaryChat(func(ctx context.Context, agent, id, root, transcriptRoot string) (orcasync.NativeTitleSettlement, error) {
+		got, err := plugins.ReadSettledTitleAt(ctx, agent, id, root, transcriptRoot)
+		return orcasync.NativeTitleSettlement(got), err
+	})
 	return integration
 }
 

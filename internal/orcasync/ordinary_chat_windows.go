@@ -7,12 +7,16 @@ import (
 	"time"
 
 	"github.com/yyxxd/agent-title-manager/internal/engine"
-	"github.com/yyxxd/agent-title-manager/internal/pluginmgr"
 )
 
 // EnableOrdinaryChat attaches the pinned Windows writer. Each provider has
 // to supply a trusted match between the host settlement and its native turn.
-type scopedSettlementReader func(context.Context, string, string, string, string) (pluginmgr.SettledNativeTitle, error)
+type NativeTitleSettlement struct {
+	Title, Revision, RoundContent string
+	CompletedAt                   int64
+}
+
+type scopedSettlementReader func(context.Context, string, string, string, string) (NativeTitleSettlement, error)
 
 func (i *Integration) EnableOrdinaryChat(readNative scopedSettlementReader) {
 	i.ordinaryNames = &ordinaryNameWatch{}
