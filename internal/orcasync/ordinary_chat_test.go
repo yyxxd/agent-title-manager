@@ -57,6 +57,24 @@ func TestOrdinaryCodexReadsSameSettledHostAndProviderTurn(t *testing.T) {
 	if err != nil || got.HostRevision != engine.DigestTitle(strconv.FormatInt(at, 10)) || got.NativeRevision != "provider-turn-9" {
 		t.Fatalf("settlement proof missing: %v", err)
 	}
+	// The pinned Windows host still persists this handle shape for new chats.
+	if _, err := db.Exec(`UPDATE agent_session_records SET record_json=json_set(record_json,'$.providerHandleChain[0].handle',
+		json_object('provider','codex','threadId',?)) WHERE session_id=?`, id, id); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := readOrdinaryChatRecord(t.Context(), path, "codex", id, id, nativeScopeDigest(account), at-3)
+	if err != nil || legacy.HostRevision != got.HostRevision || legacy.NativeRevision != got.NativeRevision || legacy.physicalID() != got.physicalID() {
+		t.Fatalf("persisted Codex handle lost the ordinary settlement proof: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE agent_session_records SET record_json=json_set(record_json,'$.providerHandleChain[0].handle.nativeId','other') WHERE session_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readOrdinaryChatRecord(t.Context(), path, "codex", id, id, nativeScopeDigest(account), at-3); err == nil {
+		t.Fatal("legacy record with a conflicting native ID was accepted")
+	}
+	if _, err := db.Exec(`UPDATE agent_session_records SET record_json=json_remove(record_json,'$.providerHandleChain[0].handle.nativeId') WHERE session_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`INSERT INTO journal_items VALUES(?,'turn','completed',?,'other-turn',?,'other-turn')`, id, at, id); err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +90,18 @@ func TestOrdinaryFolderRPCUsesOnlyTheFolderIdentifier(t *testing.T) {
 		if got := ordinaryFolderID(workspace); got != want {
 			t.Fatalf("workspace %q: got %q, want %q", workspace, got, want)
 		}
+	}
+}
+
+func TestOrdinaryClaudeAcceptsPersistedSessionIDOnlyForClaude(t *testing.T) {
+	h := registryHandle{Provider: "claude", SessionID: "native-id"}
+	if !ordinaryHandleMatches("claude", "native-id", h) || ordinaryHandleMatches("codex", "native-id", h) ||
+		ordinaryHandleMatches("claude", "changed-id", h) {
+		t.Fatal("persisted Claude handle did not retain exactly its provider and native ID")
+	}
+	h.ThreadID = "other"
+	if ordinaryHandleMatches("claude", "native-id", h) {
+		t.Fatal("ambiguous Claude handle was accepted")
 	}
 }
 

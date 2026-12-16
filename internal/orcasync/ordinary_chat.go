@@ -97,8 +97,7 @@ func decodeOrdinaryChatRecord(raw []byte, r *ordinaryChatRecord, path, agent, id
 	h := r.ProviderHandleChain[0].Handle
 	l := identity.ProviderHandleChain[0]
 	r.Account, r.Workspace, r.Link = r.AccountHome.Path, identity.Location.WorkspaceID, l.LinkID
-	transport := map[string]string{"codex": "codex-app-server", "claude": "claude-sdk", "antigravity": "acp"}[agent]
-	if transport == "" || h.Transport != transport || h.Agent != agent || h.NativeID != native || registryNativeID(agent, h) != native ||
+	if !ordinaryHandleMatches(agent, native, h) ||
 		l.Origin != "created" || ordinaryFolderID(r.Workspace) == "" || !sessionID.MatchString(r.Link) {
 		return ErrNativeStale
 	}
@@ -120,6 +119,24 @@ func decodeOrdinaryChatRecord(raw []byte, r *ordinaryChatRecord, path, agent, id
 		}
 	}
 	return nil
+}
+
+func ordinaryHandleMatches(agent, native string, h registryHandle) bool {
+	if h.Transport == "" {
+		if h.Provider != agent || h.Agent != "" || h.NativeID != "" {
+			return false
+		}
+		switch agent {
+		case "codex":
+			return h.SessionID == "" && h.ThreadID == native
+		case "claude":
+			return h.ThreadID == "" && h.SessionID == native
+		default:
+			return false
+		}
+	}
+	transport := map[string]string{"codex": "codex-app-server", "claude": "claude-sdk", "antigravity": "acp"}[agent]
+	return transport != "" && h.Transport == transport && h.Agent == agent && h.NativeID == native && registryNativeID(agent, h) == native
 }
 
 func (r *ordinaryChatRecord) bindAccount(path, agent, native, scope string) error {
