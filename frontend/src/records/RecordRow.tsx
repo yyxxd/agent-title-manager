@@ -110,7 +110,9 @@ export function RecordRow({
             {showSides && (
               <>
                 <span className="record-sep" aria-hidden="true">·</span>
-                <span className={`record-side-tag is-${nativeInfo.tone}`}>原生 {nativeInfo.label}</span>
+                {!(activeItem.nativeStatus === 'not_synced' && badge.label === '原生未同步') && (
+                  <span className={`record-side-tag is-${nativeInfo.tone}`}>原生 {nativeInfo.label}</span>
+                )}
                 <span className={`record-side-tag is-${orcaInfo.tone}`}>Orca {orcaInfo.label}</span>
               </>
             )}

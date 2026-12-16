@@ -155,12 +155,13 @@ describe('Records Orca-only native not_synced & multi-title differentiation', ()
     expect(agyRowText).toContain('Orca 标题');
     expect(agyRowText).toContain('这是一条用于验证多端标题分离展示的超长 Orca 会话标题内容');
     expect(agyRowText).toContain('原生标题：原生旧草稿标题');
-    expect(agyRowText).toContain('原生 未同步');
     expect(agyRowText).toContain('Orca 已同步');
     expect(agyRowText).toContain('原生未同步');
-    expect(agyRowText).toContain('仅已同步至 Orca，原生标题未同步');
+    expect(agyRowText).not.toContain('原生 未同步');
+    expect(agyRowText).not.toContain('仅已同步至 Orca，原生标题未同步');
     expect(agyRowText).not.toContain('重试');
     expect(agyRowText).not.toContain('补同步');
+    expect(rows[0].querySelectorAll('.pill-warning')).toHaveLength(1);
 
     // 手动锁优先保留「已锁定」，且缺失 eventId 的解锁按钮保持禁用。
     const lockedRowText = rows[1].textContent ?? '';
@@ -207,7 +208,7 @@ describe('Records Orca-only native not_synced & multi-title differentiation', ()
       orcaTitle: '梳理会话鉴权与回读边界',
     };
     expect(sessionPrimaryBadge(codexOrcaOnly)).toEqual({ label: '原生未同步', tone: 'warning' });
-    expect(sessionIssueSummary(codexOrcaOnly)).toEqual({ text: '仅已同步至 Orca，原生标题未同步', tone: 'warning' });
+    expect(sessionIssueSummary(codexOrcaOnly)).toBeNull();
     expect(sessionTitleDisplay(codexOrcaOnly)).toEqual({
       headline: '梳理会话鉴权与回读边界',
       hasTitle: true,

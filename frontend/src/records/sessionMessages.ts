@@ -233,7 +233,7 @@ export function sessionIssueSummary(
   }
   if (item.nativeStatus === 'invalidated') return { text: '原生端会话绑定已失效', tone: 'warning' };
   if (item.orcaStatus === 'blocked') return { text: '两端标题不一致，暂无法自动同步', tone: 'warning' };
-  if (isOrcaOnlySynced(item)) return { text: '仅已同步至 Orca，原生标题未同步', tone: 'warning' };
+  if (isOrcaOnlySynced(item)) return null;
   if (rec?.summary && item.recoveryStatus !== 'completed') return { text: rec.summary, tone: 'neutral' };
   if (item.state === 'awaiting_content') return { text: specificReason ?? '等待首轮对话正文写入', tone: 'neutral' };
   return null;
