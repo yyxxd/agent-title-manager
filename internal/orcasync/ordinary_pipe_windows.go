@@ -19,6 +19,7 @@ import (
 
 // The rename and title-source rules were verified for this server bundle.
 const verifiedOrcaNode = "86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6"
+const ordinaryDesktopEntry = "verified-desktop"
 
 var ErrUnsupportedOrcaEntrypoint = fmt.Errorf("%w: unsupported server entrypoint", ErrUnverifiedOrcaPeer)
 
@@ -38,13 +39,34 @@ func openOrdinaryOrcaPipe(ctx context.Context, profile string) (*authenticatedOr
 	if err != nil {
 		return nil, err
 	}
-	proof, identity, err := verifiedOrcaArtifacts(ctx, process.Image, entry, started)
+	proof, identity, err := ordinaryOrcaArtifactProof(ctx, process, entry, profile, started)
 	if err != nil {
 		return nil, err
 	}
-	return openPinnedOrcaPipe(ctx, localOrcaPin{profile: profile, process: process,
+	p, err := openPinnedOrcaPipe(ctx, localOrcaPin{profile: profile, process: process,
 		source:        orcaSource{RuntimeID: runtime.RuntimeID, SourceID: installation.InstallationID},
 		artifactProof: proof, artifactIdentity: identity})
+	if err != nil {
+		return nil, err
+	}
+	var scope struct{ FolderWorkspaces []struct{} }
+	if err := p.call(ctx, "folderWorkspace.list", struct{}{}, true, &scope); err != nil {
+		p.close()
+		return nil, err
+	}
+	if scope.FolderWorkspaces == nil {
+		p.close()
+		return nil, ErrUnverifiedOrcaPeer
+	}
+	return p, nil
+}
+
+func ordinaryOrcaArtifactProof(ctx context.Context, process platform.LocalProcess, entry, profile string, started time.Time) (func() bool, string, error) {
+	if entry == ordinaryDesktopEntry {
+		proof, err := verifiedDesktopOrca(ctx, process, profile, started)
+		return proof, desktopASAR, err
+	}
+	return verifiedOrcaArtifacts(ctx, process.Image, entry, started)
 }
 
 func readPinnedProfileJSON(profile, name string, dest any) error {
@@ -73,7 +95,14 @@ func pinnedOrcaProcess(pid uint32) (platform.LocalProcess, string, time.Time, er
 	if !proc.Matches() {
 		return platform.LocalProcess{}, "", time.Time{}, ErrUnverifiedOrcaPeer
 	}
-	entry := ordinaryOrcaEntrypoint(proc.Image, localProcessArguments(h))
+	args := localProcessArguments(h)
+	entry := ordinaryOrcaEntrypoint(proc.Image, args)
+	if entry == "" {
+		local, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
+		if err == nil && desktopOrcaEntrypoint(proc.Image, args, filepath.Join(local, "Programs", "Orca", "Orca.exe")) {
+			entry = ordinaryDesktopEntry
+		}
+	}
 	if entry == "" {
 		return platform.LocalProcess{}, "", time.Time{}, ErrUnsupportedOrcaEntrypoint
 	}
@@ -143,27 +172,34 @@ func verifiedOrcaArtifacts(ctx context.Context, image, entry string, started tim
 }
 
 func hashOrcaArtifact(path, digest string, started time.Time) (os.FileInfo, error) {
-	const limit = 128 << 20
-	before, err := os.Lstat(path)
-	if err != nil || !before.Mode().IsRegular() || before.ModTime().After(started) || before.Size() > limit || !platform.UnredirectedPath(path, before) {
+	info, got, err := readOrcaArtifact(context.Background(), path, started, 128<<20)
+	if err != nil || got != digest {
 		return nil, ErrUnverifiedOrcaPeer
+	}
+	return info, nil
+}
+
+func readOrcaArtifact(ctx context.Context, path string, started time.Time, limit int64) (os.FileInfo, string, error) {
+	before, err := os.Lstat(path)
+	if err != nil || ctx.Err() != nil || !before.Mode().IsRegular() || before.ModTime().After(started) || before.Size() > limit || !platform.UnredirectedPath(path, before) {
+		return nil, "", ErrUnverifiedOrcaPeer
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, ErrUnverifiedOrcaPeer
+		return nil, "", ErrUnverifiedOrcaPeer
 	}
 	defer f.Close()
 	opened, err := f.Stat()
 	if err != nil || !sameOrcaArtifact(before, opened) || !platform.HasSingleFileLink(f) {
-		return nil, ErrUnverifiedOrcaPeer
+		return nil, "", ErrUnverifiedOrcaPeer
 	}
 	hash := sha256.New()
 	n, err := io.Copy(hash, io.LimitReader(f, limit+1))
 	after, statErr := f.Stat()
-	if err != nil || statErr != nil || n != before.Size() || !sameOrcaArtifact(before, after) || hex.EncodeToString(hash.Sum(nil)) != digest {
-		return nil, ErrUnverifiedOrcaPeer
+	if err != nil || statErr != nil || ctx.Err() != nil || n != before.Size() || !sameOrcaArtifact(before, after) {
+		return nil, "", ErrUnverifiedOrcaPeer
 	}
-	return before, nil
+	return before, hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func sameOrcaArtifact(a, b os.FileInfo) bool {
