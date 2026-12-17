@@ -126,6 +126,30 @@ func TestJudgmentPromptKeepsQuestionAndPolarity(t *testing.T) {
 	}
 }
 
+func TestNamingPromptSeparatesAnswerInstructionsFromTask(t *testing.T) {
+	for _, tc := range []struct{ question, title, guidance string }{
+		{"请用一句话解释为什么会发生日食，不用工具。", "Solar Eclipse Explanation Without Tools", "只约束助手作答方式"},
+		{"不要联网，简述冰川的成因。", "冰川成因与离线回答", "不照搬 current_title"},
+		{"怎样不用工具拆下表带？", "Removing a Strap Without Tools", "无工具操作"},
+		{"请说明如何使用扭矩扳手。", "扭矩扳手", "工具用法"},
+		{"不联网能否查看车票？", "查看车票", "适用条件"},
+		{"为新展览写一句话简介。", "新展览", "交付物"},
+	} {
+		p := submission{Agent: "antigravity", CurrentTitle: tc.title, Turns: []turn{{"user", tc.question}}}
+		payload, err := makePrompt(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, limit := range []int{shortTitleLength, detailedTitleLength} {
+			policy, input, err := providerPrompt(payload, limit, nil)
+			if err != nil || !strings.Contains(policy, tc.guidance) ||
+				!strings.Contains(string(input), tc.question) || !strings.Contains(string(input), tc.title) {
+				t.Errorf("missing guidance or altered evidence for %q, limit %d: %v", tc.question, limit, err)
+			}
+		}
+	}
+}
+
 func TestTitlePresetValidationBoundaries(t *testing.T) {
 	const prefix = "⚙️ 代理｜"
 	for _, limit := range []int{shortTitleLength, detailedTitleLength} {
