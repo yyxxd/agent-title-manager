@@ -227,6 +227,28 @@ describe('Records Orca-only native not_synced & multi-title differentiation', ()
     }
   });
 
+  it('shows an invalid model response in the list and expanded detail when no write started', async () => {
+    sessions = [{
+      ...sessions[0], state: 'failed', namingStatus: 'failed', failure: { code: 'invalid_response' },
+      orcaTitle: undefined, nativeStatus: 'unobserved', orcaStatus: 'unobserved',
+    }];
+    const root = createRoot(host);
+    try {
+      act(() => root.render(<Records onOpened={vi.fn()} onChanged={vi.fn()} />));
+      await flush();
+      const main = host.querySelector('.record-main')!;
+      expect(main.textContent).toContain('命名失败');
+      expect(main.textContent).toContain('模型返回的内容无法识别');
+      act(() => main.querySelector<HTMLButtonElement>('button[aria-label="展开详情"]')!.click());
+      await flush();
+      const detail = host.querySelector('.record-detail')!;
+      expect(detail.textContent).toContain('处理说明模型返回的内容无法识别');
+      expect(host.textContent).not.toMatch(/已保护|暂不支持|检测到已有标题|手动锁定|已同步|重试同步/);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it('keeps state semantics driven by projection fields rather than agent name and preserves lock/stale/rebind priority', () => {
     expect(nativeStatusInfo('not_synced')).toEqual({ label: '未同步', tone: 'warning' });
 

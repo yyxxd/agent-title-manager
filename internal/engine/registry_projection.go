@@ -4,6 +4,13 @@ const representedRegistryKey = `'legacy-'||atm_digest(hex(agent)||':'||hex(namin
 const registryInboxScope = `CASE WHEN json_valid(ix.payload_json) THEN coalesce(
 	nullif(json_extract(ix.payload_json,'$.observation.scope'),''),json_extract(ix.payload_json,'$.sourceScope'),'') ELSE '' END`
 
+// chat_event 已核对当前账户、绑定代次和宿主轮次。只有未发帧的本轮命名失败可优先于重复补采。
+const failedChatNaming = `r.entry='orca' AND r.discovered_state='ready' AND r.manual_title='' AND pending.op_id IS NULL
+	AND e.id=chat_event.id AND e.status='failed' AND e.failure_code<>'' AND e.sync_status=''
+	AND e.revision=s.revision AND e.orca_id=s.orca_id AND e.base=s.title AND s.manual=0 AND s.protection_reason=''
+	AND chat_history.protection_epoch=s.protection_epoch AND chat_history.claim_state='invalidated'
+	AND chat_history.write_started=0 AND chat_history.write_receipt=0 AND chat_history.readback_confirmed=0`
+
 // Pi 的写入范围是单个文件。仅当两代文件均已在同一账户目录中核验时，才展示跨文件的历史。
 const bindingHistory = `JOIN session_registration_bindings active
  ON active.registry_id=b.registry_id AND active.generation=r.generation AND active.ended_at IS NULL
@@ -93,7 +100,8 @@ WITH scoped AS MATERIALIZED (
 ), projected AS (
 	SELECT r.*,
 		CASE WHEN recovery.phase='format_error' THEN 'format_error' WHEN incoming.status='terminal_failed' THEN 'failed'
-			WHEN incoming.status='skipped_protected' THEN 'protected' ELSE r.discovered_state END AS state,
+			WHEN incoming.status='skipped_protected' THEN 'protected'
+			WHEN ` + failedChatNaming + ` THEN 'failed' ELSE r.discovered_state END AS state,
 		CASE WHEN pending.op_id IS NOT NULL AND r.discovered_reason='manual_lock' THEN ''
 			WHEN recovery.phase='format_error' THEN 'format_changed' WHEN incoming.status='terminal_failed' THEN 'ingress_failed'
 			WHEN incoming.status='skipped_protected' THEN 'ingress_protected' ELSE r.discovered_reason END AS reason,
@@ -220,6 +228,16 @@ WITH scoped AS MATERIALIZED (
 		AND ix.created_at>=r.bound_after
 		AND NOT (write.op_id IS NOT NULL AND ((ix.status='skipped_protected' AND ix.error_code='conditional_write_unavailable') OR (ix.status='terminal_failed' AND ix.error_code='external_forward_failed'))
 			AND CASE WHEN json_valid(ix.payload_json) THEN coalesce(json_extract(ix.payload_json,'$.revision')=chat_event.revision,0) ELSE 0 END)
+		AND NOT coalesce((ix.status='skipped_protected' AND ix.error_code='conditional_write_unavailable'
+			AND ` + failedChatNaming + `
+			AND CASE WHEN json_valid(ix.payload_json) THEN json_extract(ix.payload_json,'$.revision')=e.revision
+				AND json_extract(ix.payload_json,'$.currentTitle')=e.base AND json_extract(ix.payload_json,'$.protectionEpoch')=s.protection_epoch
+				AND coalesce(json_extract(ix.payload_json,'$.sourceScope'),'') IN ('',r.scoped_account)
+				AND coalesce(json_extract(ix.payload_json,'$.orcaSessionId'),'') IN ('',e.orca_id)
+				AND coalesce(json_extract(ix.payload_json,'$.hostSessionHint'),'') IN ('',e.orca_id)
+				AND coalesce(json_extract(ix.payload_json,'$.orcaTitle'),e.orca_base)=e.orca_base
+				AND coalesce(json_extract(ix.payload_json,'$.titleOrigin'),'')<>'manual'
+				AND coalesce(json_extract(ix.payload_json,'$.orcaTitleOrigin'),'')<>'manual' END),0)
 		-- 重启补采已决定保留的同一轮，无需重新获取写权限。只忽略完整匹配的重复保护通知。
 		AND NOT coalesce((ix.status='skipped_protected' AND ix.error_code='conditional_write_unavailable'
 			AND r.entry='orca' AND r.discovered_state='ready' AND r.manual_title='' AND e.id=chat_event.id

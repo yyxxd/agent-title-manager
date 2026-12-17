@@ -95,6 +95,10 @@ export const isProtectedFollowUp = (item: SessionRecord): boolean =>
 
 export function sessionInboxNote(item: SessionRecord): string | undefined {
   if (isProtectedFollowUp(item)) return '上次 Orca 改名已确认。本轮未更新，无法核实自动改名条件。';
+  if (item.state === 'failed' && item.namingStatus === 'failed' && !item.inboxReason &&
+      !item.locked && !item.protection && item.orcaStatus === 'unobserved') {
+    return structuredFailureText(item.failure);
+  }
   if (item.inboxReason === 'conditional_write_unavailable' && item.orcaStatus === 'readback_required') {
     return 'Orca 改名结果尚未确认，不会重复发送。请核对会话标题。';
   }
