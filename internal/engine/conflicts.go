@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -77,7 +78,15 @@ func numberedChatTitle(title string, n, limit int) string {
 	suffix := " " + strconv.Itoa(n)
 	room := limit - utf8.RuneCountInString(title)
 	var alt string
+	last, _ := utf8.DecodeLastRuneInString(title)
 	switch {
+	case unicode.IsNumber(last):
+		// 尾号可能是版本、年份或章节。原文不动，改用类别后的字母标记会话。
+		if n > 26 {
+			return ""
+		}
+		gap = 'Ⓐ' + rune(n-1)
+		alt = strings.Replace(title, " ", string(gap), 1)
 	case room >= len(suffix):
 		alt = title + suffix
 	case room < 0 || n > 50:
