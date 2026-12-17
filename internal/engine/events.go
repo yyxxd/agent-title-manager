@@ -572,6 +572,11 @@ func acceptedTitleLength(preset int) int {
 }
 
 func titleFailure(title string, limit int) failureReason {
+	return titleLayoutFailure(title, limit, ' ')
+}
+
+// 模型必须在类别后用空格。只有本地重名编号可以在此处用带圈数字。
+func titleLayoutFailure(title string, limit int, gap rune) failureReason {
 	if length := utf8.RuneCountInString(title); length > limit {
 		return failureReason{Code: failureTooLong, Length: &length, Limit: &limit}
 	}
@@ -579,7 +584,7 @@ func titleFailure(title string, limit int) failureReason {
 		return failureReason{Code: failureTitleFormat}
 	}
 	for _, emoji := range categories {
-		body, ok := strings.CutPrefix(title, emoji+" ")
+		body, ok := strings.CutPrefix(title, emoji+string(gap))
 		if !ok {
 			continue
 		}

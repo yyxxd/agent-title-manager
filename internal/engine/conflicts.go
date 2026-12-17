@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 )
 
 func titleConflict(ctx context.Context, tx *sql.Tx, id, title string) (bool, error) {
@@ -25,7 +27,7 @@ func titleConflict(ctx context.Context, tx *sql.Tx, id, title string) (bool, err
 
 // 同项目并发命名在同一写事务内选择和保留名称。只给尚未发送、已核验的
 // 自动聊天加序号，不更改先前会话，也不截断模型给出的对象和目标。
-func distinguishChatTitle(ctx context.Context, tx *sql.Tx, id, title string, limit int) (string, error) {
+func distinguishChatTitle(ctx context.Context, tx *sql.Tx, id, title string, preset int) (string, error) {
 	var allowed bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events ev JOIN sessions s USING(agent,session_id)
     JOIN title_operations op ON op.op_id='orca:'||ev.id
@@ -39,9 +41,10 @@ func distinguishChatTitle(ctx context.Context, tx *sql.Tx, id, title string, lim
 	if err != nil || !allowed {
 		return "", err
 	}
+	limit := acceptedTitleLength(preset)
 	for n := 2; n <= 999; n++ {
-		alt := title + " " + strconv.Itoa(n)
-		if titleFailure(alt, limit).Code != "" {
+		alt := numberedChatTitle(title, n, limit)
+		if alt == "" {
 			return "", nil
 		}
 		used, err := titleConflict(ctx, tx, id, alt)
@@ -53,4 +56,40 @@ func distinguishChatTitle(ctx context.Context, tx *sql.Tx, id, title string, lim
 		}
 	}
 	return "", nil
+}
+
+// 模型原题已经通过 titleFailure。只在确实放不下普通序号时使用单码点的
+// 带圈数字，满长时仅替换类别后的空格。没有无损写法时保留冲突。
+func numberedChatTitle(title string, n, limit int) string {
+	gap := ' '
+	suffix := " " + strconv.Itoa(n)
+	room := limit - utf8.RuneCountInString(title)
+	var alt string
+	switch {
+	case room >= len(suffix):
+		alt = title + suffix
+	case room < 0 || n > 50:
+		return ""
+	case room > 0:
+		alt = title + string(circledOrdinal(n))
+	default:
+		gap = circledOrdinal(n)
+		alt = strings.Replace(title, " ", string(gap), 1)
+	}
+	if titleLayoutFailure(alt, limit, gap).Code != "" {
+		return ""
+	}
+	return alt
+}
+
+// Unicode 的带圈数字 1–50 分布在三个不连续的区间。
+func circledOrdinal(n int) rune {
+	switch {
+	case n <= 20:
+		return '①' + rune(n-1)
+	case n <= 35:
+		return '㉑' + rune(n-21)
+	default:
+		return '㊱' + rune(n-36)
+	}
 }
