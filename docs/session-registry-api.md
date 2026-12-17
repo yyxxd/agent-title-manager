@@ -12,6 +12,8 @@
 
 Orca 条件改名须有目标、版本、写入回执和独立回读。AGY 仅写 Orca，标记 `nativeStatus=not_synced`，主标题使用 `orcaTitle`，保留原生标题。已经确认成功的同一轮重复通知如果仅因写入保护而被跳过，不覆盖成功结果。失败和手动锁仍会展示。下一轮聊天保留同账户、同宿主、同代次的已提交回执及最近改名。当前轮没有同步证据时仍显示 `unobserved`。AGY 保留原生标题的改名记录使用 `side=orca`。
 
+当另一轮因无法核实写入条件被拦截时，可选字段 `priorOrcaWrite=true` 表示同一有效绑定的上次 Orca 改名有提交回执和回读。它只解释历史，当前轮仍为 `protected` 和 `unobserved`，不能用于授权、重试或推断模型决定保留标题。
+
 ## 桌面调用
 
 方法通过现有桌面 `Service.Call(method, JSON.stringify(params))` 调用。带 `At` 的数字时间字段是 Unix 毫秒，`0` 表示尚无时间证据。字符串字段若可空且标记为可选，则序列化时省略。API 返回的 ID 是不透明令牌。

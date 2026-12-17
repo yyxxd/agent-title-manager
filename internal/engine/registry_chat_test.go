@@ -93,7 +93,7 @@ func TestOnlyConfirmedCurrentChatCanSuppressAProtectedEcho(t *testing.T) {
 	if _, err := e.db.Exec(`UPDATE session_registry SET revision='next-turn'`); err != nil {
 		t.Fatal(err)
 	}
-	if r := list(); r.OrcaTitle != goodTitle || r.OrcaStatus == "synced" {
+	if r := list(); r.OrcaTitle != goodTitle || r.OrcaStatus == "synced" || r.PriorOrcaWrite {
 		t.Errorf("previous write lost or treated as current: %+v", r)
 	}
 	if _, err := e.db.Exec(`UPDATE event_inbox SET status='terminal_failed',error_code='external_forward_failed';UPDATE sessions SET protection_epoch=protection_epoch+1`); err != nil {
@@ -131,5 +131,62 @@ func TestRegistryAGYConfirmedChangeSurvivesLaterTurn(t *testing.T) {
 	detail := call[registryDetail](t, e, "records.sessions.detail", map[string]string{"sessionKey": got.Items[0].SessionKey})
 	if len(detail.Changes) != 1 || detail.Changes[0].From != "Orca baseline" || detail.Changes[0].Title != goodTitle || detail.Changes[0].Side != "orca" {
 		t.Fatal("missing confirmed host history", detail.Changes)
+	}
+}
+
+func TestProtectedChatAfterConfirmedWrite(t *testing.T) {
+	for _, agent := range []string{"codex", "antigravity"} {
+		for _, prompt := range []string{"构建路径还需要哪些权限？", "换个话题，请解释月食的成因。"} {
+			t.Run(agent+"/"+prompt, func(t *testing.T) {
+				e, calls := chatTestEngine(t)
+				p, b := chatFixture(t, e, agent, "one", "A")
+				submitProven(t, e, p, b)
+				if got := waitChatDecision(t, e, p); got.Status != "orca_candidate" {
+					t.Fatal(got)
+				}
+				if ok, err := e.processSync(); !ok || err != nil {
+					t.Fatal(ok, err)
+				}
+				list := func() registryRecord {
+					t.Helper()
+					rows := call[registryList](t, e, "records.sessions.list", registryListRequest{View: "conversations"})
+					if rows.Total != 1 {
+						t.Fatal(rows)
+					}
+					return rows.Items[0]
+				}
+				first := list()
+				if first.OrcaStatus != "synced" || first.PriorOrcaWrite || first.OrcaTitle != goodTitle {
+					t.Fatal(first)
+				}
+				// Orca 将第一次写入标作 user。即使标题相同，也没有第二次写入的授权。
+				source := SessionSource{agent, "orca", b.RegistryScope}
+				b.Writer, b.Revision, b.HostRevision = "", "follow-up", "host-follow-up"
+				sighting := SessionSighting{SessionID: b.OrcaID, NativeID: b.SessionID, NativeScope: b.Scope, Revision: b.HostRevision, State: "ready", Verified: true}
+				if err := e.ObserveSessions(t.Context(), source, []SessionSighting{sighting}, nil); err != nil {
+					t.Fatal(err)
+				}
+				state := call[titleEligibility](t, e, "event.eligibility", sessionRequest{agent, p.SessionID, b.Revision, b.Scope})
+				p.Observation.Version, p.ProtectionEpoch = *state.ObservationVersion, &state.Epoch
+				p.Revision, p.CurrentTitle, p.TitleOrigin = b.Revision, first.Title, "unknown"
+				p.OrcaTitle, p.OrcaOrigin, p.TurnCount = &first.OrcaTitle, "manual", 2
+				p.Turns = append(p.Turns, turn{"user", prompt}, turn{"assistant", "说明如下"})
+				got, err := e.submit(WithOrcaIngressBinding(t.Context(), b), p)
+				if err != nil || got.Status != InboxSkippedProtected {
+					t.Fatal(got, err)
+				}
+				detail := call[registryDetail](t, e, "records.sessions.detail", map[string]string{"sessionKey": first.SessionKey})
+				for _, r := range []registryRecord{list(), detail.Session} {
+					if !r.PriorOrcaWrite || r.State != "protected" || r.Reason != "ingress_protected" ||
+						r.OrcaStatus != "unobserved" || r.InboxReason != orcaWriterUnverified || r.Locked ||
+						r.EventID != first.EventID || r.OrcaTitle != first.OrcaTitle || len(r.Actions) != 0 {
+						t.Errorf("protected turn confused with previous write: %+v", r)
+					}
+				}
+				if worked, err := e.processSync(); worked || err != nil || calls.Load() != 1 || len(detail.Changes) != 1 {
+					t.Fatal(worked, err, calls.Load(), detail.Changes)
+				}
+			})
+		}
 	}
 }

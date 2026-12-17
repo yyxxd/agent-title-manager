@@ -119,6 +119,17 @@ WITH scoped AS MATERIALIZED (
 			WHEN chat_history.op_id IS NOT NULL THEN '' ELSE coalesce(retry.sync_status,e.sync_status,'') END AS orca_status,
 		CASE WHEN chat_event.id IS NOT NULL THEN chat_event.sync_error
 			WHEN chat_history.op_id IS NOT NULL THEN '' ELSE coalesce(retry.sync_error,e.sync_error,'') END AS sync_error,
+		-- 仅解释另一轮被拦截的收件。上次回执不能作为本轮成功或可写的证据。
+		CASE WHEN incoming.status='skipped_protected' AND incoming.error_code='conditional_write_unavailable'
+			AND r.entry='orca' AND NOT r.historical AND r.discovered_state='ready' AND r.manual_title=''
+			AND chat_event.id IS NULL AND pending.op_id IS NULL AND previous.op_id=chat_history.op_id
+			AND r.revision<>'' AND previous.host_revision<>'' AND previous.host_revision<>r.revision
+			AND s.manual=0 AND s.protection_reason='' AND s.protection_epoch=previous.protection_epoch
+			AND s.orca_id=r.source_session AND s.orca_managed=previous.after_title
+			AND incoming.created_at>=previous.updated_at AND CASE WHEN json_valid(incoming.payload_json) THEN
+				nullif(json_extract(incoming.payload_json,'$.revision'),'')<>previous.source_revision
+				AND coalesce(json_extract(incoming.payload_json,'$.orcaSessionId'),'') IN ('',r.source_session) END
+			THEN 1 ELSE 0 END AS prior_orca_write,
 		coalesce(retry.orca_origin,e.orca_origin,'') AS orca_origin,
 		CASE WHEN incoming.status IN ('terminal_failed','skipped_protected') THEN incoming.status ELSE coalesce(e.decision_reason,'') END AS naming_reason,
 		coalesce(e.failure_code,'') AS failure_code,e.failure_length,e.failure_limit,

@@ -41,6 +41,7 @@ export type SessionRecord = {
   reason: string;
   title: string;
   orcaTitle?: string;
+  priorOrcaWrite?: boolean;
   protection: string;
   locked: boolean;
   eventId?: string;

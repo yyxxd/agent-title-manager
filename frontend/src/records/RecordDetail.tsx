@@ -12,13 +12,15 @@ import {
   formatCompactTimeMs,
   fullTimeMsTooltip,
   isOrcaOnlySynced,
+  isProtectedFollowUp,
   namingStatusLabel,
   nativeStatusInfo,
-  orcaStatusInfo,
   protectionText,
   registryReasonText,
   resolveLegacyCodeText,
   sessionDetailTitleRows,
+  sessionInboxNote,
+  sessionOrcaInfo,
   sessionStateLabel,
 } from './sessionMessages';
 import type { SessionDetailResponse, SessionRecord } from './types';
@@ -108,13 +110,15 @@ export function RecordDetail({
   const bindings = detail?.bindings ?? [];
   const changes = detail?.changes ?? [];
   const attempts = detail?.attempts ?? session.attempts ?? [];
-  const reasonNote = session.reason !== 'legacy_unverified' ? registryReasonText(session.reason) : undefined;
-  const inboxNote = resolveLegacyCodeText(session.inboxReason);
+  const protectedFollowUp = isProtectedFollowUp(session);
+  const reasonNote = !protectedFollowUp && session.reason !== 'legacy_unverified' ? registryReasonText(session.reason) : undefined;
+  const inboxNote = sessionInboxNote(session);
   const protText = protectionText(session);
-  const namingLabel = namingStatusLabel(session.namingStatus);
-  const namingNote = resolveLegacyCodeText(session.namingReason);
+  const namingLabel = protectedFollowUp ? '本轮未自动命名'
+    : isOrcaOnlySynced(session) && session.namingStatus === 'kept' ? '已更新 Orca 标题' : namingStatusLabel(session.namingStatus);
+  const namingNote = protectedFollowUp ? undefined : resolveLegacyCodeText(session.namingReason);
   const nativeInfo = nativeStatusInfo(session.nativeStatus);
-  const orcaInfo = orcaStatusInfo(session.orcaStatus);
+  const orcaInfo = sessionOrcaInfo(session);
   const recLabel = recoveryStatusLabel(session.recoveryStatus, session.agent);
   const recBadge = recoveryStatusBadge(session);
   const titleRows = sessionDetailTitleRows(session);

@@ -88,6 +88,22 @@ export const reconcileStatusInfo = (status?: string): { label: string; tone: Pil
 export const isOrcaOnlySynced = (item: Pick<SessionRecord, 'orcaStatus' | 'nativeStatus'>): boolean =>
   item.orcaStatus === 'synced' && item.nativeStatus === 'not_synced';
 
+export const isProtectedFollowUp = (item: SessionRecord): boolean =>
+  item.priorOrcaWrite === true && item.state === 'protected' && item.reason === 'ingress_protected' &&
+  item.inboxReason === 'conditional_write_unavailable' && item.orcaStatus === 'unobserved' &&
+  !item.locked && !item.protection && !item.failure;
+
+export function sessionInboxNote(item: SessionRecord): string | undefined {
+  if (isProtectedFollowUp(item)) return '上次 Orca 改名已确认。本轮未更新，无法核实自动改名条件。';
+  if (item.inboxReason === 'conditional_write_unavailable' && item.orcaStatus === 'readback_required') {
+    return 'Orca 改名结果尚未确认，不会重复发送。请核对会话标题。';
+  }
+  return resolveLegacyCodeText(item.inboxReason);
+}
+
+export const sessionOrcaInfo = (item: SessionRecord) =>
+  isProtectedFollowUp(item) ? { label: '本轮未写入', tone: 'warning' } : orcaStatusInfo(item.orcaStatus);
+
 export type SessionTitleDisplay = {
   headline: string;
   hasTitle: boolean;
@@ -199,7 +215,7 @@ export function sessionIssueSummary(
   item: SessionRecord,
 ): { text: string; tone: 'danger' | 'warning' | 'neutral' } | null {
   const specificReason = item.reason !== 'legacy_unverified' ? registryReasonText(item.reason) : undefined;
-  const inboxText = resolveLegacyCodeText(item.inboxReason);
+  const inboxText = sessionInboxNote(item);
   const namingNote = resolveLegacyCodeText(item.namingReason);
   const rec = recoveryStatusBadge(item);
   if (item.state === 'format_error' || item.recoveryStatus === 'format_error') {
