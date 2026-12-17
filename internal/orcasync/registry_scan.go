@@ -36,8 +36,12 @@ type orcaRegistryRecord struct {
 		ExecutionHostID, WorkspaceKind string
 		WSLDistro                      *string
 	}
-	AccountHome         registryAccount
-	LaunchedAccount     struct{ AccountHome *registryAccount }
+	AccountHome     registryAccount
+	LaunchedAccount struct {
+		AccountHome *registryAccount
+		AccountID   string
+		Fence       int64
+	}
 	ProviderHandleChain []struct{ Handle registryHandle }
 	LastTurn            struct {
 		State, Outcome, ID, TurnID, Prompt, Reply string

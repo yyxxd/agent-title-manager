@@ -7,6 +7,7 @@ import "context"
 type OrcaIngressEvidence struct {
 	Agent, SessionID, Revision, Scope                       string
 	HostRevision, RegistryScope                             string
+	ChatProject                                             string
 	NativeBaseline                                          string
 	OrcaID, NativeHandle, Surface, TargetIdentity, Instance string
 	Bot, UnnamedBot                                         bool

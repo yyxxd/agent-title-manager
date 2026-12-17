@@ -26,6 +26,7 @@ type Binding struct {
 	NativeRevision, HostRevision    string
 	NativeBaseline                  string
 	RegistryScope                   string
+	chatProject                     string
 	unnamedBot                      bool
 	location                        place // Private physical evidence from resolve.
 }

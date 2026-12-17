@@ -47,7 +47,7 @@ func openOrdinaryChat(ctx context.Context, agent, id, native, scope string, name
 		}
 		return nil, ErrUnavailable
 	}
-	physical, err := p.verifyWorkspace(ctx, baseline)
+	physical, instance, err := p.verifyWorkspace(ctx, baseline)
 	if err != nil {
 		p.close()
 		return nil, err
@@ -62,17 +62,22 @@ func openOrdinaryChat(ctx context.Context, agent, id, native, scope string, name
 		target = engine.DigestTitle(physical + "\x00bot\x00" + owner)
 	}
 	mode := engine.OrcaChatForward
+	registryScope, project := nativeScopeDigest(profile), ""
 	if agent == "antigravity" {
 		mode = engine.OrcaChatOnly
+		if owner == "" {
+			project = baseline.acpProject(registryScope, instance)
+		}
 	}
 	return &verifiedOrcaChatWriter{pipe: p, mode: mode, acceptMatchingReply: true,
-		physical: target, registryScope: nativeScopeDigest(profile),
+		physical: target, registryScope: registryScope, chatProject: project,
 		readOrca: func(ctx context.Context) (orcaChatTitle, error) {
-			if live, err := p.verifyWorkspace(ctx, baseline); err != nil || live != physical {
+			if live, _, err := p.verifyWorkspace(ctx, baseline); err != nil || live != physical {
 				return orcaChatTitle{}, ErrNativeStale
 			}
 			row, err := readOrdinaryChatRecord(ctx, path, agent, id, native, scope, p.startedAt)
-			if err != nil || row.physicalID() != baseline.physicalID() || row.TitleRoot != baseline.TitleRoot || row.TranscriptRoot != baseline.TranscriptRoot {
+			if err != nil || row.physicalID() != baseline.physicalID() || row.TitleRoot != baseline.TitleRoot || row.TranscriptRoot != baseline.TranscriptRoot ||
+				project != "" && row.acpProject(registryScope, instance) != project {
 				return orcaChatTitle{}, ErrNativeStale
 			}
 			origin, title := ordinaryChatName(agent, row.Name, true)

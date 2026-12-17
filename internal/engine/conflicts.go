@@ -10,13 +10,25 @@ import (
 
 func titleConflict(ctx context.Context, tx *sql.Tx, id, title string) (bool, error) {
 	var conflict bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+	err := tx.QueryRowContext(ctx, `WITH acp AS NOT MATERIALIZED (
+		SELECT op.op_id,op.session_id,op.source_scope,r.source_session
+		FROM title_operations op JOIN session_registry r ON r.agent=op.agent AND r.entry='orca'
+		JOIN session_registration_bindings b ON b.registry_id=r.id AND b.generation=r.generation
+		WHERE op.policy_id='orca_chat_only' AND op.agent='antigravity' AND op.claim_state IN ('claimed','committed')
+			AND op.write_token=r.session_key||':'||r.generation AND b.ended_at IS NULL
+			AND b.native_id=op.session_id AND b.scope=op.source_scope AND r.verified AND r.historical=0
+	) SELECT EXISTS(
 		SELECT 1 FROM events target JOIN sessions owner USING(agent,session_id)
 		JOIN sessions peer ON peer.project_key=owner.project_key AND peer.project_key<>''
 		LEFT JOIN ingress_observations own ON own.agent=owner.agent AND own.session_id=owner.session_id
         LEFT JOIN ingress_observations other_scope ON other_scope.agent=peer.agent AND other_scope.session_id=peer.session_id
         WHERE target.id=? AND (peer.agent<>owner.agent OR peer.session_id<>owner.session_id)
-        AND coalesce(own.scope,'')=coalesce(other_scope.scope,'')
+        AND ((owner.project_key NOT GLOB 'acp:*' AND coalesce(own.scope,'')=coalesce(other_scope.scope,'')) OR (
+			owner.agent='antigravity' AND peer.agent=owner.agent AND owner.project_key GLOB 'acp:*'
+			AND EXISTS(SELECT 1 FROM acp WHERE op_id='orca:'||target.id AND source_session=owner.orca_id
+				AND session_id=owner.session_id AND source_scope=own.scope)
+			AND EXISTS(SELECT 1 FROM acp WHERE session_id=peer.session_id AND source_session=peer.orca_id
+				AND source_scope=other_scope.scope)))
         AND (peer.title=? OR (peer.orca_id<>'' AND peer.orca_managed=?) OR EXISTS(SELECT 1 FROM events other
 			WHERE other.agent=peer.agent AND other.session_id=peer.session_id
 			AND (other.revision=peer.revision OR (other.base='' AND peer.title='' AND peer.manual=0))

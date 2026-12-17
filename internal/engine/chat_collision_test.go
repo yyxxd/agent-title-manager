@@ -212,3 +212,37 @@ func TestChatCollisionNumberFormat(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifiedACPWorkspaceCollision(t *testing.T) {
+	e, _ := chatTestEngine(t)
+	project := DigestTitle("profile/account/folder")
+	other := DigestTitle("profile/other/folder")
+	for _, tc := range []struct{ label, proof, want string }{
+		{"first", project, goodTitle},
+		{"second", project, goodTitle + " 2"},
+		{"otherAccount", other, goodTitle},
+		{"noEvidence", "", goodTitle},
+		{"alsoUnknown", "", goodTitle},
+		{"malformed", "not a proof", goodTitle},
+		{"rebound", project, goodTitle},
+	} {
+		if tc.label == "rebound" {
+			if _, err := e.db.Exec("UPDATE session_registration_bindings SET ended_at=1 WHERE ended_at IS NULL"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p, b := chatFixture(t, e, "antigravity", tc.label, "slot-"+tc.label)
+		p.Project, b.ChatProject = "", tc.proof
+		submitProven(t, e, p, b)
+		if got := waitChatDecision(t, e, p); got.Title != tc.want || got.Status != "orca_candidate" {
+			t.Errorf("%s got %q %s, want %q", tc.label, got.Title, got.Status, tc.want)
+		}
+		if ok, err := e.processSync(); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		var scope string
+		if err := e.db.QueryRow("SELECT source_scope FROM title_operations WHERE session_id=?", p.SessionID).Scan(&scope); err != nil || scope != p.SourceScope {
+			t.Fatal("changed native write scope", scope, err)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package orcasync
 import (
 	"context"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/yyxxd/agent-title-manager/internal/engine"
@@ -29,16 +30,35 @@ func (w worktreeProof) matches(workspace string) bool {
 }
 
 // 路径可被删除后重新使用，写入目标还必须包含宿主返回的工作树实例。
-func (p *authenticatedOrcaPipe) verifyWorkspace(ctx context.Context, r ordinaryChatRecord) (string, error) {
+func (p *authenticatedOrcaPipe) verifyWorkspace(ctx context.Context, r ordinaryChatRecord) (string, string, error) {
 	if r.Location.WorkspaceKind == "folder" {
-		return r.physicalID(), p.verifyFolder(ctx, r.Workspace)
+		return r.physicalID(), "", p.verifyFolder(ctx, r.Workspace)
 	}
 	var reply struct{ Worktree worktreeProof }
 	if err := p.call(ctx, "worktree.show", map[string]string{"worktree": "id:" + r.Workspace}, true, &reply); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !reply.Worktree.matches(r.Workspace) {
-		return "", ErrUnverifiedOrcaPeer
+		return "", "", ErrUnverifiedOrcaPeer
 	}
-	return engine.DigestTitle(r.physicalID() + "\x00" + reply.Worktree.InstanceID), nil
+	return engine.DigestTitle(r.physicalID() + "\x00" + reply.Worktree.InstanceID), reply.Worktree.InstanceID, nil
+}
+
+// AGY 的原生范围包含独立会话槽。仅在管道核验工作区后，用同一宿主、
+// 启动账户及工作区的摘要查重，不把它作为读写会话的范围。
+func (r ordinaryChatRecord) acpProject(profile, instance string) string {
+	launch := r.LaunchedAccount
+	if r.Provider != "antigravity" || profile == "" || r.AccountHome.Variable != "GEMINI_HOME" ||
+		launch.AccountHome == nil || *launch.AccountHome != r.AccountHome || launch.Fence <= 0 ||
+		launch.AccountID == "" || len(launch.AccountID) > 256 || strings.ContainsRune(launch.AccountID, 0) ||
+		!validOrdinaryWorkspace(r.Location.WorkspaceKind, r.Workspace) ||
+		r.Location.WorkspaceKind == "git-worktree" && !nativeID.MatchString(instance) {
+		return ""
+	}
+	account := nativeScopeDigest(r.AccountHome.Path)
+	if account == "" {
+		return ""
+	}
+	return engine.DigestTitle(strings.Join([]string{profile, account, launch.AccountID, strconv.FormatInt(launch.Fence, 10),
+		r.Location.WorkspaceKind, r.Workspace, instance}, "\x00"))
 }

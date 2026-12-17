@@ -84,7 +84,7 @@ func acpIngressBinding(ctx context.Context, wire json.RawMessage, agent, session
 		writer = ""
 	}
 	return engine.WithOrcaIngressBinding(ctx, engine.OrcaIngressEvidence{
-		Agent: agent, SessionID: session, Revision: revision, HostRevision: b.HostRevision, Scope: scope, RegistryScope: b.RegistryScope,
+		Agent: agent, SessionID: session, Revision: revision, HostRevision: b.HostRevision, Scope: scope, RegistryScope: b.RegistryScope, ChatProject: b.chatProject,
 		OrcaID: b.ID, NativeHandle: b.Handle, Surface: b.Surface,
 		TargetIdentity: b.TargetIdentity, Instance: b.RuntimeIdentity, Bot: b.Kind == "bot", UnnamedBot: b.unnamedBot, Writer: writer, NativeBaseline: b.NativeBaseline,
 	})

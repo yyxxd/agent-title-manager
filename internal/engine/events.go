@@ -449,6 +449,10 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 		s.priorRevision, s.priorProject = s.revision, s.projectKey
 		s.revision = p.Revision
 		_, s.projectKey = inspectProject(p.Project)
+		if p.Agent == "antigravity" && p.orcaGeneration != "" && p.orcaWriter.Writer == OrcaChatOnly &&
+			!p.orcaWriter.Bot && registrationScope.MatchString(p.orcaWriter.ChatProject) {
+			s.projectKey = "acp:" + p.orcaWriter.ChatProject
+		}
 	}
 	if p.OrcaID != "" && p.OrcaID != s.orcaID {
 		s.orcaID = p.OrcaID

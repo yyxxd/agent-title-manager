@@ -33,6 +33,7 @@ type verifiedOrcaChatWriter struct {
 	acceptMatchingReply bool
 	physical            string
 	registryScope       string
+	chatProject         string
 }
 
 func (w *verifiedOrcaChatWriter) identity(agent, orca, native, handle, scope string) string {
@@ -111,6 +112,7 @@ func (i *Integration) bindVerifiedChat(ctx context.Context, b *Binding, agent, n
 			b.NativeBaseline = n.Title
 		}
 		b.RegistryScope = w.registryScope
+		b.chatProject = w.chatProject
 	}
 }
 
