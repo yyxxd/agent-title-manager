@@ -20,7 +20,7 @@ type Integration struct {
 	ReadNativeAt           NativeTitleReader
 	ReadAntigravityAt      func(context.Context, string, string, string) (string, error)
 	ReadNativeInScope      func(context.Context, string, string, string, string) (string, error)
-	MatchManaged           func(context.Context, string, string, string, string) (bool, error)
+	MatchManaged           func(context.Context, string, string, string, string, string) (bool, error)
 	RegisterChat           func(context.Context, engine.SessionSource, engine.SessionSighting, int64) error
 	ObserverProfile        string
 	RegistryAccountAllowed func(string) bool

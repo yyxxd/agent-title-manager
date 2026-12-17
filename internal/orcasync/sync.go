@@ -60,7 +60,7 @@ type syncChecks struct {
 	scope        string
 	account      func(context.Context, place) (string, error)
 	origin       func(context.Context, string, string, string) string
-	matchManaged func(context.Context, string, string, string, string) (bool, error)
+	matchManaged func(context.Context, string, string, string, string, string) (bool, error)
 	beforeWrite  preflight
 	botPipe      *authenticatedOrcaPipe
 }
@@ -149,7 +149,7 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 				if checks.matchManaged == nil {
 					return fmt.Errorf("%w: Orca chat title is protected", ErrSkipped)
 				}
-				managed, matchErr := checks.matchManaged(ctx, agent, session, "orca", *at.Title)
+				managed, matchErr := checks.matchManaged(ctx, agent, session, strings.TrimPrefix(at.ID, idPrefix), checks.scope, *at.Title)
 				if matchErr != nil || !managed {
 					return fmt.Errorf("%w: Orca chat title is protected", ErrSkipped)
 				}

@@ -39,10 +39,10 @@ func (i *Integration) handleACP(ctx context.Context, id, method string, fields m
 			}
 		}
 		if bound.Origin == titleManual {
-			if i.MatchManaged == nil {
+			if i.MatchManaged == nil || observation.Scope == "" || bound.ID != id {
 				return map[string]bool{"accepted": false}, nil
 			}
-			managed, matchErr := i.MatchManaged(ctx, agent, session, "orca", bound.Title)
+			managed, matchErr := i.MatchManaged(ctx, agent, session, id, observation.Scope, bound.Title)
 			if matchErr != nil || !managed {
 				return map[string]bool{"accepted": false}, nil
 			}

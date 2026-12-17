@@ -267,15 +267,15 @@ func putACPFixture(t *testing.T, db *sql.DB, data, account, orca, native, source
 func TestReadACPSettlementsUserSourceMatchManaged(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		match func(context.Context, string, string, string, string) (bool, error)
+		match func(context.Context, string, string, string, string, string) (bool, error)
 		want  int
 	}{
 		{"nil", nil, 0},
-		{"false", func(context.Context, string, string, string, string) (bool, error) { return false, nil }, 0},
-		{"error", func(context.Context, string, string, string, string) (bool, error) {
+		{"false", func(context.Context, string, string, string, string, string) (bool, error) { return false, nil }, 0},
+		{"error", func(context.Context, string, string, string, string, string) (bool, error) {
 			return false, errors.New("ledger unavailable")
 		}, 0},
-		{"managed", func(context.Context, string, string, string, string) (bool, error) { return true, nil }, 1},
+		{"managed", func(context.Context, string, string, string, string, string) (bool, error) { return true, nil }, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()

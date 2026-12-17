@@ -233,15 +233,6 @@ func (i *Integration) readACPSettlementPage(ctx context.Context, q settlementQue
 		if !validACPDomainID(item.Orca) || !nativeID.MatchString(native.String) {
 			continue
 		}
-		if source.String == "user" {
-			if i.MatchManaged == nil {
-				continue
-			}
-			managed, matchErr := i.MatchManaged(ctx, "antigravity", native.String, "orca", name.String)
-			if matchErr != nil || !managed {
-				continue
-			}
-		}
 		var record orcaRegistryRecord
 		if json.Unmarshal([]byte(raw), &record) != nil {
 			continue
@@ -249,6 +240,15 @@ func (i *Integration) readACPSettlementPage(ctx context.Context, q settlementQue
 		locator, err := locateACPRecord(path, native.String, true, record)
 		if err == nil && locator.TitleRoot != "" {
 			item.Native, item.Root, item.TitleRoot, item.Scope, item.TranscriptFile = native.String, locator.TranscriptRoot, locator.TitleRoot, locator.Scope, locator.TranscriptFile
+			if source.String == "user" {
+				if i.MatchManaged == nil {
+					continue
+				}
+				managed, matchErr := i.MatchManaged(ctx, "antigravity", native.String, item.Orca, locator.Scope, name.String)
+				if matchErr != nil || !managed {
+					continue
+				}
+			}
 			if item.verifyRound(ctx, db, record) {
 				result.Rows = append(result.Rows, item)
 			}

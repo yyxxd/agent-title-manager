@@ -81,9 +81,9 @@ func run() error {
 			return desktop.Backend{}, err
 		}
 		orca.RegisterChat = core.RegisterVerifiedChat
-		orca.MatchManaged = func(ctx context.Context, agent, session, surface, title string) (bool, error) {
-			_, matched, err := core.MatchManagedOperation(ctx, agent, session, title)
-			return matched, err
+		orca.MatchManaged = func(ctx context.Context, agent, session, host, scope, title string) (bool, error) {
+			p := engine.SessionSighting{SessionID: host, NativeID: session, NativeScope: scope}
+			return core.ConfirmedChatTitle(ctx, orcasync.RegistrySource(agent, "orca"), p, title), nil
 		}
 		return desktop.Backend{
 			Engine: core.Handle, Plugins: plugins.Handle, Enabled: plugins.Enabled,
