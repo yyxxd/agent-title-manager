@@ -158,16 +158,6 @@ func acpLocation(ctx context.Context, id, session string) (acpLocator, error) {
 	return locateACPRecord(path, session, false, record)
 }
 
-type settlement struct {
-	Orca           string `json:"orca"`
-	Native         string `json:"native"`
-	Root           string `json:"root"`
-	TitleRoot      string `json:"titleRoot,omitempty"`
-	Scope          string `json:"scope,omitempty"`
-	TranscriptFile string `json:"transcriptFile,omitempty"`
-	At             int64  `json:"at"`
-}
-
 type settlementQuery struct {
 	Since int64
 	After string
@@ -259,7 +249,9 @@ func (i *Integration) readACPSettlementPage(ctx context.Context, q settlementQue
 		locator, err := locateACPRecord(path, native.String, true, record)
 		if err == nil && locator.TitleRoot != "" {
 			item.Native, item.Root, item.TitleRoot, item.Scope, item.TranscriptFile = native.String, locator.TranscriptRoot, locator.TitleRoot, locator.Scope, locator.TranscriptFile
-			result.Rows = append(result.Rows, item)
+			if item.verifyRound(ctx, db, record) {
+				result.Rows = append(result.Rows, item)
+			}
 		}
 	}
 	return result, rows.Err()

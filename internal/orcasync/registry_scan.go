@@ -30,15 +30,18 @@ type registryHandle struct {
 type registryAccount struct{ Variable, Path string }
 
 type orcaRegistryRecord struct {
-	SchemaVersion                               int
-	SessionID, Provider, ConversationNameSource string
-	Location                                    struct{ ExecutionHostID, WorkspaceKind string }
-	AccountHome                                 registryAccount
-	LaunchedAccount                             struct{ AccountHome *registryAccount }
-	ProviderHandleChain                         []struct{ Handle registryHandle }
-	LastTurn                                    struct {
-		State, Outcome, ID, TurnID string
-		At                         int64
+	SchemaVersion                                                 int
+	SessionID, Provider, ConversationNameSource, ConversationName string
+	Location                                                      struct {
+		ExecutionHostID, WorkspaceKind string
+		WSLDistro                      *string
+	}
+	AccountHome         registryAccount
+	LaunchedAccount     struct{ AccountHome *registryAccount }
+	ProviderHandleChain []struct{ Handle registryHandle }
+	LastTurn            struct {
+		State, Outcome, ID, TurnID, Prompt, Reply string
+		At                                        int64
 	}
 }
 
@@ -156,7 +159,7 @@ func (i *Integration) orcaRegistrySighting(ctx context.Context, core *engine.Eng
 	}
 	p.Verified, p.NativeID, p.NativeScope = true, native, scope
 	p.State, p.Reason = "awaiting_content", "content_pending"
-	if r.ConversationNameSource == "user" {
+	if r.ConversationNameSource == "user" && !core.ConfirmedChatTitle(ctx, source, p, r.ConversationName) {
 		p.State, p.Reason = "protected", "manual_lock"
 	}
 	switch strings.ToLower(r.LastTurn.Outcome) {

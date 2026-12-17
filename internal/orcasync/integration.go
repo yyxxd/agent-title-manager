@@ -21,6 +21,7 @@ type Integration struct {
 	ReadAntigravityAt      func(context.Context, string, string, string) (string, error)
 	ReadNativeInScope      func(context.Context, string, string, string, string) (string, error)
 	MatchManaged           func(context.Context, string, string, string, string) (bool, error)
+	RegisterChat           func(context.Context, engine.SessionSource, engine.SessionSighting, int64) error
 	ObserverProfile        string
 	RegistryAccountAllowed func(string) bool
 	RegistryNoBots         func(context.Context) bool
@@ -29,6 +30,7 @@ type Integration struct {
 	run           runCLI
 	origin        func(context.Context, string, string, string) string
 	chat          openOrcaChatWriter
+	botPipe       func(context.Context) (*authenticatedOrcaPipe, error)
 	ordinaryNames *ordinaryNameWatch
 }
 
@@ -104,6 +106,9 @@ func (i *Integration) ResolveTitleOrigin(ctx context.Context, agent, session, ha
 	if agent == "antigravity" && handle == "" {
 		return Binding{}, false
 	}
+	if engine.RequiresOrcaWriterProof(agent) {
+		ctx = context.WithValue(ctx, botObservationKey{}, true)
+	}
 	return i.resolve(ctx, agent, session, handle, hint, kind, []time.Duration{0})
 }
 
@@ -164,7 +169,7 @@ func (i *Integration) resolve(ctx context.Context, agent, session, handle, hint,
 		identity = endpointDigest(at, agent, session, handle, "", "")
 	}
 	bound := Binding{ID: id, Title: *at.Title, Origin: origin, Handle: handle, Kind: category, Surface: at.Kind, TargetIdentity: identity, unnamedBot: at.unnamedBot}
-	if i.chat != nil && bound.Surface == "chat" && !at.Bot {
+	if i.chat != nil && bound.Surface == "chat" && (!at.Bot || at.unnamedBot) {
 		if agent == "antigravity" {
 			locator, err := acpLocation(ctx, id, session)
 			if err == nil {
@@ -198,6 +203,19 @@ func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, age
 		defer lock.Unlock()
 	}
 	validate, reader := i.Validate, i.ReadNative
+	// 已有原生回执的旧 Bot 补同步仍核对原锁和目标。启用受信写入后也要发送条件请求。
+	var botPipe *authenticatedOrcaPipe
+	if engine.IsUnnamedBotSync(ctx) && i.chat != nil {
+		if i.botPipe == nil || agent != "codex" || expected != "" || !durable || scope == "" {
+			return ErrSkipped
+		}
+		var err error
+		botPipe, err = i.botPipe(ctx)
+		if err != nil || botPipe == nil {
+			return ErrSkipped
+		}
+		defer botPipe.close()
+	}
 	var beforeWrite preflight
 	if i.run == nil && engine.RequiresOrcaWriterProof(agent) {
 		beforeWrite = requireVerifiedChatWriter
@@ -216,8 +234,8 @@ func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, age
 	}
 	return syncWithChecks(ctx, i.command(agent), id, expected, title, agent, session, handle, syncChecks{
 		validate: validate, read: reader, readAt: i.ReadNativeAt, origin: i.titleOrigin, matchManaged: i.MatchManaged,
-		beforeWrite: beforeWrite,
-		scope:       scope, readScoped: i.readScopedTerminal,
+		beforeWrite: beforeWrite, botPipe: botPipe,
+		scope: scope, readScoped: i.readScopedTerminal,
 		account: func(ctx context.Context, at place) (string, error) {
 			if scope == "" || at.Kind == "terminal" {
 				return "", nil
@@ -252,8 +270,9 @@ func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, age
 	})
 }
 
-func requireVerifiedChatWriter(_ context.Context, at place) error {
-	if at.Kind == "chat" && !at.Bot {
+func requireVerifiedChatWriter(ctx context.Context, at place) error {
+	// 旧版原生回执补同步有独立的写入凭据。普通自动命名不能走这条路径。
+	if at.Kind == "chat" && (!at.Bot || at.unnamedBot && !engine.IsUnnamedBotSync(ctx)) {
 		return ErrSkipped
 	}
 	return nil

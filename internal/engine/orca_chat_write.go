@@ -14,7 +14,7 @@ func orcaChatGeneration(ctx context.Context, q queryer, agent, native, orca, sco
 	var generation string
 	err := q.QueryRowContext(ctx, `SELECT r.session_key||':'||r.generation
 		FROM session_registry r JOIN session_registration_bindings b ON b.registry_id=r.id AND b.generation=r.generation
-		WHERE r.agent=? AND r.entry='orca' AND r.source_session=? AND b.native_id=? AND b.scope=?
+		WHERE r.agent=? AND r.entry IN ('orca','bot') AND r.source_session=? AND b.native_id=? AND b.scope=?
 		AND (?='' OR r.source_id=?)
 		AND r.revision=? AND r.verified=1 AND r.historical=0 AND r.state='ready' AND b.ended_at IS NULL
 		AND NOT EXISTS(SELECT 1 FROM session_registration_bindings old
@@ -88,6 +88,7 @@ func finishOrcaChat(ctx context.Context, tx *sql.Tx, job syncJob, now int64) err
 
 type OrcaChatSyncIntent struct {
 	Writer                                              OrcaChatWriter
+	Bot                                                 bool
 	Target, Scope, Revision, HostRevision, NativeBefore string
 }
 
@@ -96,7 +97,7 @@ func OrcaChatSync(ctx context.Context) (OrcaChatSyncIntent, bool) {
 	if i == nil || i.job.chatWriter == "" {
 		return OrcaChatSyncIntent{}, false
 	}
-	return OrcaChatSyncIntent{i.job.chatWriter, i.job.chatTarget, i.job.scope, i.job.revision, i.job.hostRevision, i.job.nativeBefore}, true
+	return OrcaChatSyncIntent{i.job.chatWriter, i.job.chatBot, i.job.chatTarget, i.job.scope, i.job.revision, i.job.hostRevision, i.job.nativeBefore}, true
 }
 
 // InspectOrcaChatEndpoint accepts readback from two distinct title sources.

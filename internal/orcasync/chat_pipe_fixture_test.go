@@ -45,8 +45,13 @@ func fixtureChatPipe(ctx context.Context, t *testing.T, source orcaSource, sends
 			case "status.get":
 			case "agentSession.rename":
 				sourceCondition, present := req.Params["expectedNameSource"]
+				var expected any = "Orca baseline"
+				if peer == "ordinary-bot-null" {
+					expected = nil
+				}
+				prior, hasExpected := req.Params["expectedName"]
 				if !present || sourceCondition != nil || req.AuthToken != "fixture-auth" || req.ExpectedRuntimeSource == nil || *req.ExpectedRuntimeSource != source ||
-					req.Params["sessionId"] != "host-chat" || req.Params["expectedName"] != "Orca baseline" || req.Params["name"] != fixtureChatTitle {
+					req.Params["sessionId"] != "host-chat" || !hasExpected || prior != expected || req.Params["name"] != fixtureChatTitle {
 					t.Error("rename was not addressed to the observed peer and baseline")
 					return
 				}

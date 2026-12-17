@@ -80,6 +80,7 @@ func run() error {
 			names.Close()
 			return desktop.Backend{}, err
 		}
+		orca.RegisterChat = core.RegisterVerifiedChat
 		orca.MatchManaged = func(ctx context.Context, agent, session, surface, title string) (bool, error) {
 			_, matched, err := core.MatchManagedOperation(ctx, agent, session, title)
 			return matched, err

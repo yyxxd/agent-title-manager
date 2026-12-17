@@ -246,7 +246,7 @@ func (backend Backend) claimNeedsOrcaProof(ctx context.Context, agent string, fi
 	defer cancel()
 	binding, verified := backend.ResolveTitleOrigin(resolve, agent, session, session, "")
 	return !verified || binding.TargetIdentity == "" || !backend.bindingMatchesScope(resolve, agent, session, binding, scope) ||
-		(binding.Kind != "bot" && binding.Surface != "terminal")
+		binding.UnnamedBot() || (binding.Kind != "bot" && binding.Surface != "terminal")
 }
 func (event pendingEvent) handle() string { return fieldString(event.fields, "nativeHandle") }
 func (event pendingEvent) hint() string {
@@ -285,7 +285,7 @@ func (event pendingEvent) setBinding(binding orcasync.Binding) engine.OrcaIngres
 	return engine.OrcaIngressEvidence{
 		Agent: event.key.agent, SessionID: event.key.session, Revision: event.key.revision, Scope: event.sourceScope(),
 		OrcaID: binding.ID, NativeHandle: binding.Handle, Surface: binding.Surface,
-		TargetIdentity: binding.TargetIdentity, Instance: binding.RuntimeIdentity, Bot: binding.Kind == "bot",
+		TargetIdentity: binding.TargetIdentity, Instance: binding.RuntimeIdentity, Bot: binding.Kind == "bot", UnnamedBot: binding.UnnamedBot(),
 		Writer: writer, HostRevision: binding.HostRevision, RegistryScope: binding.RegistryScope, NativeBaseline: binding.NativeBaseline,
 	}
 }

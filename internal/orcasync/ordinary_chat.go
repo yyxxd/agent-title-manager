@@ -31,7 +31,7 @@ func ordinaryChatName(agent string, r ordinaryNameFields, fresh bool) (origin, t
 type ordinaryChatRecord struct {
 	orcaRegistryRecord
 	Name                                   ordinaryNameFields `json:"-"`
-	CreatedAt                              int64
+	CreatedAt, StartedAt                   int64
 	Turns                                  int
 	ProviderContextBoundary, LegacyAlias   json.RawMessage
 	Account, Workspace, Link, HostRevision string
@@ -65,6 +65,12 @@ func readOrdinaryChatRecord(ctx context.Context, path, agent, id, native, scope 
 	if err := decodeOrdinaryChatRecord(raw, &r, path, agent, id, native, scope, since); err != nil {
 		return r, err
 	}
+	if agent == "antigravity" {
+		r.StartedAt, err = acpJournalStart(ctx, tx, id, native, r.LastTurn.At)
+		if err != nil || r.StartedAt < r.CreatedAt {
+			return r, ErrNativeStale
+		}
+	}
 	if agent != "codex" {
 		return r, tx.Commit()
 	}
@@ -82,7 +88,7 @@ func readOrdinaryChatRecord(ctx context.Context, path, agent, id, native, scope 
 
 func decodeOrdinaryChatRecord(raw []byte, r *ordinaryChatRecord, path, agent, id, native, scope string, since int64) error {
 	if json.Unmarshal(raw, r) != nil || json.Unmarshal(raw, &r.Name) != nil || r.SchemaVersion != 2 || r.SessionID != id || r.Provider != agent ||
-		r.Location.ExecutionHostID != "local" || r.Location.WorkspaceKind != "folder" || r.CreatedAt <= since ||
+		r.Location.ExecutionHostID != "local" || r.Location.WSLDistro != nil || r.CreatedAt <= since ||
 		r.ProviderContextBoundary != nil || r.LegacyAlias != nil || len(r.ProviderHandleChain) != 1 ||
 		r.LastTurn.State != "settled" || r.LastTurn.Outcome != "success" || r.LastTurn.At < r.CreatedAt || r.LastTurn.At > time.Now().UnixMilli() {
 		return ErrUnverifiedOrcaPeer
@@ -90,7 +96,6 @@ func decodeOrdinaryChatRecord(raw []byte, r *ordinaryChatRecord, path, agent, id
 	var identity struct {
 		Location            struct{ WorkspaceID string }
 		ProviderHandleChain []struct{ Origin, LinkID string }
-		LastTurn            struct{ Prompt, Reply string }
 	}
 	if json.Unmarshal(raw, &identity) != nil || len(identity.ProviderHandleChain) != 1 {
 		return ErrUnverifiedOrcaPeer
@@ -99,18 +104,17 @@ func decodeOrdinaryChatRecord(raw []byte, r *ordinaryChatRecord, path, agent, id
 	l := identity.ProviderHandleChain[0]
 	r.Account, r.Workspace, r.Link = r.AccountHome.Path, identity.Location.WorkspaceID, l.LinkID
 	if !ordinaryHandleMatches(agent, native, h) ||
-		l.Origin != "created" || ordinaryFolderID(r.Workspace) == "" || !sessionID.MatchString(r.Link) {
+		l.Origin != "created" || !validOrdinaryWorkspace(r.Location.WorkspaceKind, r.Workspace) || !sessionID.MatchString(r.Link) {
 		return ErrNativeStale
 	}
 	if err := r.bindAccount(path, agent, native, scope); err != nil {
 		return err
 	}
 	if agent != "codex" {
-		prompt, reply := strings.TrimSpace(identity.LastTurn.Prompt), strings.TrimSpace(identity.LastTurn.Reply)
-		if prompt == "" || reply == "" {
+		r.RoundContent = roundDigest(r.LastTurn.Prompt, r.LastTurn.Reply)
+		if r.RoundContent == "" {
 			return ErrNativePending
 		}
-		r.RoundContent = engine.DigestTitle(prompt) + engine.DigestTitle(reply)
 	}
 	r.HostRevision = engine.DigestTitle(strconv.FormatInt(r.LastTurn.At, 10))
 	for _, rev := range []string{r.LastTurn.TurnID, r.LastTurn.ID} {

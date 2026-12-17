@@ -31,12 +31,12 @@ func botTitlePlace(ctx context.Context, run runCLI, at place) (place, error) {
 		if (inspectingBot(ctx) || engine.IsManualRetry(ctx)) && !complete {
 			return place{}, ErrUnavailable
 		}
-		if match.explicitNull && complete && inspectingBot(ctx) && at.Agent == "codex" && at.HostID == "local" && match.name != "" && sessionID.MatchString(match.owner) && unnamedFolder(ctx, id) {
+		if match.explicitNull && complete && inspectingBot(ctx) && engine.RequiresOrcaWriterProof(at.Agent) && at.HostID == "local" && match.name != "" && sessionID.MatchString(match.owner) && unnamedFolder(ctx, id, at.Agent) {
 			at.Title = new(string)
 			at.Bot, at.BotOwner, at.unnamedBot = true, match.owner, true
 			return at, nil
 		}
-		if match.name == "" || match.title == nil || !validObservedTitle(*match.title) {
+		if match.name == "" || match.title == nil || *match.title == "" && strictRoster(ctx) || !validObservedTitle(*match.title) {
 			return place{}, errors.Join(ErrUnavailable, errors.New("无法核对 Bot 话题标题"))
 		}
 		at.Title = match.title

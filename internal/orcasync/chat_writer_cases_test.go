@@ -7,7 +7,7 @@ const fixtureChatTitle = "🧩 构建｜修复路径"
 
 func TestOrdinaryChatQueueUsesOnePinnedSend(t *testing.T) {
 	for _, agent := range []string{"codex", "claude", "antigravity"} {
-		cases := []string{"same", "ordinary-match", "ordinary-user-picked-same-name", "ordinary-already-equal", "wrong-runtime", "restarted"}
+		cases := []string{"ordinary-bot-null", "ordinary-bot-rebound", "same", "ordinary-match", "ordinary-user-picked-same-name", "ordinary-already-equal", "wrong-runtime", "restarted"}
 		if agent == "antigravity" {
 			cases = append(cases, "ordinary-auto-drift", "ordinary-native-title-proven", "ordinary-native-title-unproven",
 				"ordinary-native-title-moved", "ordinary-native-title-late")

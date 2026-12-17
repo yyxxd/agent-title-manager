@@ -20,7 +20,7 @@ func (i *Integration) handleACP(ctx context.Context, id, method string, fields m
 	defer cancel()
 	switch method {
 	case "event.submit":
-		bound, ok := i.resolve(ctx, agent, session, session, id, "chat", []time.Duration{0})
+		bound, ok := i.resolve(context.WithValue(ctx, botObservationKey{}, id), agent, session, session, id, "chat", []time.Duration{0})
 		if !ok {
 			if ctx.Err() != nil {
 				log.Print("ACP 绑定解析失败: orca_binding_timeout")
@@ -48,7 +48,7 @@ func (i *Integration) handleACP(ctx context.Context, id, method string, fields m
 			}
 			bound.Origin = titleAuto
 		}
-		for key, value := range map[string]string{"orcaSessionId": bound.ID, "orcaNativeHandle": bound.Handle, "orcaTitle": bound.Title, "orcaTitleOrigin": bound.Origin} {
+		for key, value := range map[string]string{"orcaSessionId": bound.ID, "orcaNativeHandle": bound.Handle, "orcaTitle": bound.Title, "orcaTitleOrigin": bound.Origin, "sessionKind": bound.Kind} {
 			fields[key], _ = json.Marshal(value)
 		}
 		ctx = acpIngressBinding(ctx, fields["revision"], agent, session, observation.Scope, bound)
@@ -82,6 +82,6 @@ func acpIngressBinding(ctx context.Context, wire json.RawMessage, agent, session
 	return engine.WithOrcaIngressBinding(ctx, engine.OrcaIngressEvidence{
 		Agent: agent, SessionID: session, Revision: revision, HostRevision: b.HostRevision, Scope: scope, RegistryScope: b.RegistryScope,
 		OrcaID: b.ID, NativeHandle: b.Handle, Surface: b.Surface,
-		TargetIdentity: b.TargetIdentity, Instance: b.RuntimeIdentity, Bot: b.Kind == "bot", Writer: writer, NativeBaseline: b.NativeBaseline,
+		TargetIdentity: b.TargetIdentity, Instance: b.RuntimeIdentity, Bot: b.Kind == "bot", UnnamedBot: b.unnamedBot, Writer: writer, NativeBaseline: b.NativeBaseline,
 	})
 }

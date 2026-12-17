@@ -17,7 +17,7 @@ type orcaChatTitle struct {
 	ID, Scope, Revision, Title, Origin string
 	NativeRevision, RoundContent       string
 	ProviderBaseline                   string
-	CompletedAt                        int64
+	StartedAt, CompletedAt             int64
 	Locked                             bool
 }
 
@@ -67,22 +67,41 @@ func sameOrdinarySettledRound(host, native orcaChatTitle) bool {
 	if host.NativeRevision != "" {
 		return host.NativeRevision == native.Revision
 	}
+	if host.StartedAt > 0 {
+		return host.RoundContent != "" && host.RoundContent == native.RoundContent &&
+			host.StartedAt/1000 <= native.StartedAt/1000 && native.StartedAt <= native.CompletedAt && native.CompletedAt <= host.CompletedAt
+	}
 	delta := host.CompletedAt - native.CompletedAt
 	return host.RoundContent != "" && host.RoundContent == native.RoundContent && host.CompletedAt > 0 && native.CompletedAt > 0 &&
 		delta >= -5000 && delta <= 5000
 }
 
 func (i *Integration) bindVerifiedChat(ctx context.Context, b *Binding, agent, native, scope string) {
+	if b.unnamedBot {
+		ctx = context.WithValue(ctx, botWriterKey{}, b.TargetIdentity)
+	}
 	w, err := i.chat(ctx, agent, b.ID, native, b.Handle, scope)
 	if err != nil || w == nil || w.pipe == nil {
 		return
 	}
 	defer w.pipe.close()
+	observedAt := time.Now().UnixMilli()
 	o, n, err := w.snapshot(ctx, b.ID, native, scope)
 	nativeEligible := w.physical == "" || n.Title == "" ||
 		w.mode == engine.OrcaChatOnly && n.Title == o.ProviderBaseline
 	if err == nil && !o.Locked && !n.Locked && w.mode.Covers(agent) && o.Title == b.Title && o.Origin == titleAuto &&
 		(b.Origin == titleAuto || w.physical != "" && b.Origin == titleUnknown) && nativeEligible {
+		if i.RegisterChat != nil && w.physical != "" {
+			entry := "orca"
+			if b.unnamedBot {
+				entry = "bot"
+			}
+			source := engine.SessionSource{Agent: agent, Entry: entry, Scope: w.registryScope}
+			sighting := engine.SessionSighting{SessionID: b.ID, NativeID: native, NativeScope: scope, State: "ready", Revision: o.Revision, Verified: true, ObservedAt: observedAt}
+			if i.RegisterChat(ctx, source, sighting, o.CompletedAt) != nil {
+				return
+			}
+		}
 		b.Origin = titleAuto
 		b.RuntimeIdentity = w.pipe.source.RuntimeID
 		b.TargetIdentity = w.identity(agent, b.ID, native, b.Handle, scope)

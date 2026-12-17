@@ -30,6 +30,8 @@ type Binding struct {
 	location                        place // Private physical evidence from resolve.
 }
 
+func (b Binding) UnnamedBot() bool { return b.unnamedBot }
+
 func supportsAgent(agent string) bool {
 	switch agent {
 	case "codex", "claude", "pi", "antigravity":

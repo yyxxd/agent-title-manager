@@ -9,7 +9,7 @@ type OrcaIngressEvidence struct {
 	HostRevision, RegistryScope                             string
 	NativeBaseline                                          string
 	OrcaID, NativeHandle, Surface, TargetIdentity, Instance string
-	Bot                                                     bool
+	Bot, UnnamedBot                                         bool
 	Writer                                                  OrcaChatWriter
 }
 
@@ -59,11 +59,17 @@ func unverifiedOrcaWriter(ctx context.Context, p submission, scope string) bool 
 	}
 	// The desktop resolver proves the existing Bot/Terminal location. A Chat
 	// needs a separately verified writer and can never fall back to native.
+	if binding.UnnamedBot {
+		return !verifiedOrcaChat(binding, p)
+	}
 	return !binding.Bot && binding.Surface != "terminal" && !verifiedOrcaChat(binding, p)
 }
 
 func verifiedOrcaChat(b OrcaIngressEvidence, p submission) bool {
-	return b.Writer.Covers(p.Agent) && !b.Bot && b.Surface == "chat" && b.Instance != "" &&
+	if b.Bot != b.UnnamedBot || b.Bot != (p.SessionKind == "bot") || b.Bot && (p.OrcaTitle == nil || *p.OrcaTitle != "" || p.OrcaOrigin != "auto") {
+		return false
+	}
+	return b.Writer.Covers(p.Agent) && b.Surface == "chat" && b.Instance != "" &&
 		b.Scope != "" && b.HostRevision != "" && b.RegistryScope != "" && !p.NativeOnly && p.OrcaTitle != nil &&
 		(b.Writer != OrcaChatOnly || b.NativeBaseline == p.CurrentTitle) &&
 		(p.OrcaOrigin == "auto" || *p.OrcaTitle == "" && p.OrcaOrigin != "manual")

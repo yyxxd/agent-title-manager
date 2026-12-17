@@ -97,6 +97,7 @@ type syncJob struct {
 	attempts                                                              int
 	expires                                                               int64
 	chatWriter                                                            OrcaChatWriter
+	chatBot                                                               bool
 	chatGeneration, chatTarget, nativeBefore, hostRevision                string
 }
 

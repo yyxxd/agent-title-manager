@@ -30,6 +30,7 @@ type codexObservation struct {
 	done  map[codexSettlement]struct{}
 }
 
+var errCodexProtected = errors.New("该回合的 Orca 标题已有所有者")
 var errCodexAckPending = errors.New("等待 Codex 原生回执")
 
 type codexBindingRecovery struct {
@@ -188,6 +189,9 @@ func (i *Integration) recoverCodexBinding(ctx context.Context, recover codexBind
 	if applied.ID == "" {
 		if recover.submit != nil {
 			if err := recover.submit(ctx, row); err != nil {
+				if errors.Is(err, errCodexProtected) {
+					return true, nil
+				}
 				return false, err
 			}
 		}

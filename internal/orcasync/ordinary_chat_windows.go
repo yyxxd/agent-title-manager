@@ -12,13 +12,16 @@ import (
 // to supply a trusted match between the host settlement and its native turn.
 type NativeTitleSettlement struct {
 	Title, Revision, RoundContent string
-	CompletedAt                   int64
+	StartedAt, CompletedAt        int64
 }
 
 type scopedSettlementReader func(context.Context, string, string, string, string) (NativeTitleSettlement, error)
 
 func (i *Integration) EnableOrdinaryChat(readNative scopedSettlementReader) {
 	i.ordinaryNames = &ordinaryNameWatch{}
+	i.botPipe = func(ctx context.Context) (*authenticatedOrcaPipe, error) {
+		return openOrdinaryOrcaPipe(ctx, filepath.Dir(orcaDatabase()))
+	}
 	i.chat = func(ctx context.Context, agent, id, native, handle, scope string) (*verifiedOrcaChatWriter, error) {
 		if !engine.RequiresOrcaWriterProof(agent) || !i.Active(ctx, agent) || !validACPDomainID(id) || !nativeID.MatchString(native) || handle != native || scope == "" || readNative == nil {
 			return nil, ErrUnverifiedOrcaPeer
@@ -39,22 +42,46 @@ func openOrdinaryChat(ctx context.Context, agent, id, native, scope string, name
 		p.close()
 		return nil, ErrUnverifiedOrcaPeer
 	}
-	physical := baseline.physicalID()
+	physical, err := p.verifyWorkspace(ctx, baseline)
+	if err != nil {
+		p.close()
+		return nil, err
+	}
+	owner, err := pinBotOwner(ctx, agent, id, baseline)
+	if err != nil {
+		p.close()
+		return nil, err
+	}
+	target := physical
+	if owner != "" {
+		target = engine.DigestTitle(physical + "\x00bot\x00" + owner)
+	}
 	mode := engine.OrcaChatForward
 	if agent == "antigravity" {
 		mode = engine.OrcaChatOnly
 	}
 	return &verifiedOrcaChatWriter{pipe: p, mode: mode, acceptMatchingReply: true,
-		physical: physical, registryScope: nativeScopeDigest(profile),
+		physical: target, registryScope: nativeScopeDigest(profile),
 		readOrca: func(ctx context.Context) (orcaChatTitle, error) {
-			if err := p.verifyFolder(ctx, baseline.Workspace); err != nil {
-				return orcaChatTitle{}, err
+			if live, err := p.verifyWorkspace(ctx, baseline); err != nil || live != physical {
+				return orcaChatTitle{}, ErrNativeStale
 			}
 			row, err := readOrdinaryChatRecord(ctx, path, agent, id, native, scope, p.startedAt)
-			if err != nil || row.physicalID() != physical || row.TitleRoot != baseline.TitleRoot || row.TranscriptRoot != baseline.TranscriptRoot {
+			if err != nil || row.physicalID() != baseline.physicalID() || row.TitleRoot != baseline.TitleRoot || row.TranscriptRoot != baseline.TranscriptRoot {
 				return orcaChatTitle{}, ErrNativeStale
 			}
 			origin, title := ordinaryChatName(agent, row.Name, true)
+			if owner != "" {
+				live, err := readBotOwner(ctx, agent, id)
+				if err != nil || live.BotOwner != owner || live.Title == nil {
+					return orcaChatTitle{}, ErrNativeStale
+				}
+				if live.unnamedBot && origin == titleAuto && len(row.Name.ConversationName) == 0 {
+					title = ""
+				} else if origin != titleManual || title != *live.Title {
+					return orcaChatTitle{}, ErrNativeStale
+				}
+			}
 			var providerBaseline string
 			if origin == titleUnknown && len(row.Name.ConversationNameSource) == 0 && len(row.Name.CustomLabel) == 0 {
 				candidate := row.witnessedName()
@@ -67,7 +94,7 @@ func openOrdinaryChat(ctx context.Context, agent, id, native, scope string, name
 				}
 			}
 			return orcaChatTitle{ID: id, Scope: scope, Revision: row.HostRevision, NativeRevision: row.NativeRevision,
-				RoundContent: row.RoundContent, CompletedAt: row.LastTurn.At, Title: title, Origin: origin, ProviderBaseline: providerBaseline}, nil
+				RoundContent: row.RoundContent, StartedAt: row.StartedAt, CompletedAt: row.LastTurn.At, Title: title, Origin: origin, ProviderBaseline: providerBaseline}, nil
 		},
 		readNative: func(ctx context.Context) (orcaChatTitle, error) {
 			if validateAccountDirectory(baseline.TitleRoot) != nil || agent != "antigravity" && nativeScopeDigest(baseline.TitleRoot) != scope {
@@ -77,7 +104,7 @@ func openOrdinaryChat(ctx context.Context, agent, id, native, scope string, name
 			if err != nil || !sessionID.MatchString(got.Revision) || !validObservedTitle(got.Title) {
 				return orcaChatTitle{}, ErrNativePending
 			}
-			return orcaChatTitle{ID: native, Scope: scope, Revision: got.Revision, Title: got.Title, RoundContent: got.RoundContent, CompletedAt: got.CompletedAt}, nil
+			return orcaChatTitle{ID: native, Scope: scope, Revision: got.Revision, Title: got.Title, RoundContent: got.RoundContent, StartedAt: got.StartedAt, CompletedAt: got.CompletedAt}, nil
 		}}, nil
 }
 

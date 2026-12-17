@@ -124,7 +124,7 @@ func readOrdinaryNameObservations(ctx context.Context, path string, startedAt in
 		FROM agent_session_records r WHERE CASE WHEN json_valid(record_json) THEN (
 		json_extract(record_json,'$.schemaVersion')=2 AND json_extract(record_json,'$.sessionId')=r.session_id
 		AND json_extract(record_json,'$.provider') IN ('codex','claude','antigravity')
-		AND json_extract(record_json,'$.location.executionHostId')='local' AND json_extract(record_json,'$.location.workspaceKind')='folder'
+		AND json_extract(record_json,'$.location.executionHostId')='local' AND json_extract(record_json,'$.location.workspaceKind') IN ('folder','git-worktree')
 		AND json_extract(record_json,'$.createdAt')>? AND json_extract(record_json,'$.createdAt')<=?
 		AND json_array_length(record_json,'$.providerHandleChain') BETWEEN 0 AND 1
 		AND (json_array_length(record_json,'$.providerHandleChain')=0 OR json_extract(record_json,'$.providerHandleChain[0].origin')='created')

@@ -17,7 +17,7 @@ function pairedRound(title, round) {
   if (!round?.prompt || !round?.reply || !Number.isSafeInteger(round.completedAt) || round.completedAt <= 0 ||
       !/^[A-Za-z0-9_-]{1,120}$/.test(round.revision ?? "")) return;
   const hash = text => createHash("sha256").update(text.trim()).digest("hex");
-  return { title, revision: round.revision, roundContent: hash(round.prompt) + hash(round.reply), completedAt: round.completedAt };
+  return { title, revision: round.revision, roundContent: hash(round.prompt) + hash(round.reply), startedAt: round.startedAt, completedAt: round.completedAt };
 }
 
 async function readCodex() {
@@ -121,7 +121,7 @@ async function readAntigravity() {
     const [user, reply] = turn.turns.slice(i, i + 2);
     if (user?.text === turn.user.text && reply?.text === turn.answer.text) return;
   }
-  return pairedRound(title, { revision: turn.revision, prompt: turn.user.text, reply: turn.answer.text, completedAt: turn.answer.at });
+  return pairedRound(title, { revision: turn.revision, prompt: turn.user.text, reply: turn.answer.text, startedAt: turn.user.at, completedAt: turn.answer.at });
 }
 
 try {

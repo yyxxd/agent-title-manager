@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
@@ -19,7 +20,13 @@ function match(row, since) {
     identified.appDataDir = row.titleRoot;
   }
   const turn = completedTurn(identified);
-  if (!turn?.answer.at || turn.answer.at <= since || Math.abs(turn.answer.at - row.at) > 5000) return;
+  if (!turn?.answer.at || turn.answer.at <= since) return;
+  if (row.startedAt) {
+    const digest = text => createHash("sha256").update(text.trim()).digest("hex");
+    // AGY created_at is truncated to whole seconds. Compare at the recorded precision.
+    if (!turn.user.at || turn.user.at > turn.answer.at || turn.truncated || Math.floor(turn.user.at / 1000) < Math.floor(row.startedAt / 1000) || turn.answer.at > row.at ||
+        digest(turn.user.text) + digest(turn.answer.text) !== row.roundContent) return;
+  } else if (Math.abs(turn.answer.at - row.at) > 5000) return;
   const state = snapshot(identified);
   if (state?.revision === turn.revision) return { identified, state };
 }
@@ -37,7 +44,7 @@ const observer = observeSettlements({
   read: readPage,
   current: async (row, since) => (await rpc(null, "settlements.page", { since, only: row.orca, limit: 1 })).rows[0],
   match,
-  change: row => JSON.stringify([row.orca, row.native, row.at, row.root, row.titleRoot, row.scope, row.transcriptFile]),
+  change: row => JSON.stringify([row.orca, row.native, row.at, row.root, row.titleRoot, row.scope, row.transcriptFile, row.startedAt, row.roundContent]),
   process: (row, identified, state, options) =>
     processTurn({}, identified, state, (method, params, signal) => rpc(row, method, params, signal), { ...options, scope: row.scope }),
 });

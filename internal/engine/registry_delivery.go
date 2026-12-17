@@ -194,7 +194,10 @@ func (e *Engine) refreshRegistryRecovery(ctx context.Context, source SessionSour
 	var inbox, naming, orca, bound string
 	var nativeRead, orcaRead, nativeStarted bool
 	err = e.reader().QueryRowContext(ctx, `SELECT ix.status,coalesce(ev.status,''),coalesce(ev.sync_status,''),
-		coalesce(ev.orca_id,''),coalesce(n.readback_confirmed,0),coalesce(o.readback_confirmed,0),coalesce(n.write_started,0)
+		coalesce(ev.orca_id,''),coalesce(n.readback_confirmed,0) OR
+		coalesce(o.policy_id='orca_chat_forward' AND o.claim_state='committed' AND o.write_started=1
+			AND o.write_receipt IN (2,3) AND o.readback_confirmed=1 AND ev.sync_status='synced',0),
+		coalesce(o.readback_confirmed,0),coalesce(n.write_started,0)
 		FROM event_inbox ix LEFT JOIN events ev ON ev.agent=ix.agent AND ev.session_id=ix.session_id AND ev.native_only=0
 		AND ev.revision=CASE WHEN json_valid(ix.payload_json) THEN json_extract(ix.payload_json,'$.revision') END
 		LEFT JOIN title_operations n ON n.op_id='event:'||ev.id AND n.source_scope=?

@@ -86,7 +86,7 @@ func uniqueFields(d *json.Decoder, depth int) bool {
 
 // The orchestration ledger records delegation (acts_for), not Bot ownership.
 // Require a readable ledger, but only the complete Bot roster can identify the owner.
-func unnamedFolder(ctx context.Context, id string) bool {
+func unnamedFolder(ctx context.Context, id, agent string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
 	defer cancel()
 	path := orcaDatabase()
@@ -95,11 +95,11 @@ func unnamedFolder(ctx context.Context, id string) bool {
 		return false
 	}
 	defer db.Close()
-	if !folderSessionWithDB(ctx, db, id, "codex") {
+	if !folderSessionWithDB(ctx, db, id, agent) {
 		return false
 	}
 	record, ok := readNameRecord(ctx, db, id)
-	if !ok || record.name.Valid || record.source.Valid {
+	if !ok || record.nameType.Valid || record.sourceType.Valid {
 		return false
 	}
 	ledger, err := openOrcaDatabase(filepath.Join(filepath.Dir(path), "orchestration.db"))
