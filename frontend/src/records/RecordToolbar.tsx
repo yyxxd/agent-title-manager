@@ -6,10 +6,12 @@ import { FilterSelect, type FilterSelectOption } from './FilterSelect';
 import type { AgentFilter, EntryFilter, RecordFilter, StateFilter } from './types';
 
 const viewTabs: { value: RecordFilter; label: string }[] = [
-  { value: 'all', label: '全部' },
+  { value: 'conversations', label: '对话' },
   { value: 'changes', label: '最近改名' },
   { value: 'attention', label: '需关注' },
   { value: 'locked', label: '已锁定' },
+  { value: 'history', label: '历史补采' },
+  { value: 'observations', label: '临时观察' },
 ];
 
 export const entryFilterOptions: FilterSelectOption<EntryFilter>[] = [

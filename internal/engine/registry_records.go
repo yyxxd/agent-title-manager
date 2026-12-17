@@ -100,6 +100,10 @@ func scanRegistryRecord(scanner interface{ Scan(...any) error }) (registryRecord
 	return r, err
 }
 
+// 真实的操作、锁和失败优先于扫描时间。无正文的登记不会挤占对话列表。
+const registryConversation = `(locked OR attention OR event_id<>'' OR title<>'' OR orca_title<>''
+	OR (NOT historical AND verified AND state IN ('ready','protected') AND revision<>''))`
+
 func (e *Engine) registryRecords(ctx context.Context, p registryListRequest) (registryList, error) {
 	if !validString(p.Query, 256) || p.Source != "" && !registrationScope.MatchString(p.Source) ||
 		p.Before != nil && (!validString(p.Before.SessionKey, 1200) || p.Before.FirstSeenAt < 0) {
@@ -113,22 +117,32 @@ func (e *Engine) registryRecords(ctx context.Context, p registryListRequest) (re
 	}
 	return transact(ctx, e.reader(), func(tx *sql.Tx) (registryList, error) {
 		value := registryList{Items: []registryRecord{}}
-		where := ` WHERE (?='' OR agent=?) AND (?='' OR entry=?) AND (?='' OR source_id=?)
+		where := ` WHERE (?='' OR agent=?) AND ((?='' OR entry=?) AND (?='' OR source_id=?)
+			OR (alias_source IS NOT NULL AND ? IN ('','native') AND (?='' OR alias_source=?)))
 			AND (?='' OR state=?) AND (?='' OR instr(atm_lower(title),?)>0 OR instr(atm_lower(revision),?)>0
 			OR (public_id NOT GLOB '*[^A-Za-z0-9_-]*' AND instr(atm_lower(public_id),?)>0)
+			OR instr(atm_lower(orca_title),?)>0 OR instr(atm_lower(alias_revision),?)>0
+			OR (source_session NOT GLOB '*[^A-Za-z0-9_-]*' AND instr(atm_lower(source_session),?)>0) OR (alias_source IS NOT NULL AND instr(atm_lower(scoped_id),?)>0)
 			OR instr(atm_lower(agent),?)>0 OR (agent='claude' AND instr('claude code',?)>0)
 			OR EXISTS(SELECT 1 FROM events se LEFT JOIN attempts a ON a.event_id=se.id AND a.agent=se.agent
 				WHERE se.agent=projected.agent AND se.session_id=projected.naming_id
 				AND (projected.id=0 OR projected.event_id<>'')
 				AND (instr(atm_lower(se.base),?)>0 OR instr(atm_lower(a.model),?)>0 OR instr(atm_lower(a.actual_model),?)>0)))`
 		query := strings.ToLower(strings.TrimSpace(p.Query))
-		args := []any{p.Agent, p.Agent, p.Entry, p.Entry, p.Source, p.Source, p.State, p.State, query, query, query,
+		args := []any{p.Agent, p.Agent, p.Entry, p.Entry, p.Source, p.Source, p.Entry, p.Source, p.Source, p.State, p.State,
+			query, query, query, query, query, query, query,
 			query, query, query, query, query, query}
 		if err := tx.QueryRowContext(ctx, registryRecordRows+` SELECT count(*) FROM projected`+where+` AND attention`, args...).Scan(&value.AttentionCount); err != nil {
 			return value, err
 		}
 		switch p.View {
 		case "", "all":
+		case "conversations":
+			where += " AND " + registryConversation
+		case "history":
+			where += " AND historical AND NOT " + registryConversation
+		case "observations":
+			where += " AND NOT historical AND NOT " + registryConversation
 		case "attention":
 			where += " AND attention"
 		case "changes":
@@ -192,9 +206,9 @@ func (e *Engine) registrySessionDetail(ctx context.Context, key string) (registr
 	return transact(ctx, e.reader(), func(tx *sql.Tx) (registryDetail, error) {
 		value := registryDetail{Bindings: []registryBinding{}, Changes: []recordChange{}}
 		r, err := scanRegistryRecord(tx.QueryRowContext(ctx, registryRecordRows+` SELECT `+registryFields+
-			` FROM projected WHERE session_key=? OR id=(SELECT id FROM represented
+			` FROM projected WHERE session_key=? OR alias_key=? OR id=(SELECT id FROM represented
 				WHERE `+representedRegistryKey+`=? ORDER BY id LIMIT 1)
-				ORDER BY session_key=? DESC LIMIT 1`, key, key, key))
+				ORDER BY session_key=? DESC LIMIT 1`, key, key, key, key))
 		if err != nil {
 			return value, err
 		}

@@ -9,7 +9,7 @@ export function buildSessionRecordsParams(input: {
   sourceId: string; query: string; before?: SessionCursor; limit?: number;
 }): SessionRecordsQueryParams {
   const params: SessionRecordsQueryParams = { limit: input.limit ?? 50 };
-  if (input.view && input.view !== 'all') params.view = input.view;
+  params.view = input.view ?? 'conversations';
   if (input.agent) params.agent = input.agent;
   if (input.entry) params.entry = input.entry;
   if (input.sourceId.trim()) params.sourceId = input.sourceId.trim();
@@ -57,7 +57,7 @@ export function createRecordsController(deps: RecordsControllerDeps) {
   const focusThrottleMs = deps.focusThrottleMs ?? 300;
   const now = deps.now ?? (() => Date.now());
 
-  const initialView: RecordFilter = deps.initialFilter ?? 'all';
+  const initialView: RecordFilter = deps.initialFilter ?? 'conversations';
   const initialCached = deps.getCached?.(
     buildSessionRecordsParams({ view: initialView, entry: '', agent: '', state: '', sourceId: '', query: '' }),
   );
@@ -226,7 +226,7 @@ export function createRecordsController(deps: RecordsControllerDeps) {
     resetFilters: () => {
       clearDebounce();
       setState({
-        view: 'all', entry: '', agent: '', state: '', sourceId: '',
+        view: 'conversations', entry: '', agent: '', state: '', sourceId: '',
         query: '', debouncedQuery: '', cursors: [], hasUpdates: false,
       });
       loadCurrent();

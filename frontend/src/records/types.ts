@@ -1,6 +1,6 @@
 import type { Attempt } from '../rpc';
 
-export type RecordFilter = 'all' | 'changes' | 'attention' | 'locked';
+export type RecordFilter = 'conversations' | 'history' | 'observations' | 'changes' | 'attention' | 'locked';
 export type AgentFilter = '' | 'codex' | 'claude' | 'antigravity' | 'pi';
 export type EntryFilter = '' | 'native' | 'orca' | 'bot';
 export type SessionState =

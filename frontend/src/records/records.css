@@ -9,7 +9,9 @@
 }
 
 .records-segmented {
-  height: 32px;
+  max-width: 100%;
+  flex-wrap: wrap;
+  min-height: 32px;
   padding: 2px;
   border-radius: var(--radius-md);
 }

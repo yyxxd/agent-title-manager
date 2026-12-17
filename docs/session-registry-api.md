@@ -2,13 +2,21 @@
 
 记录列表使用 `records.sessions.list`。它展示已登记的会话，也把旧命名事件和收件箱投影到同一个列表。各动作使用 `actions` 对应项的 `eventId` 访问现有入口。会话详情中的 `changes` 复用已有的改名历史，历史扫描本身不会生成改名事件。
 
+## 列表范围
+
+桌面默认选择 `conversations`，展示有命名记录、锁、真实失败或已核对的实时有效回合。剩余记录按是否来自历史扫描分到 `history`（历史补采）和 `observations`（临时观察）。这三组互斥。最近改名、需关注和已锁定是独立筛选。接口不传 `view` 或传入 `all` 时仍返回全部。视图只影响读取，不会把旧会话加入命名队列。
+
+只有同 Agent、同原生 ID、同账户范围、当前绑定均已验证且唯一的原生记录和 Orca 或 Bot 记录才可合并。独立失败和冲突仍单列。合并后以宿主键为准，兼容原生详情键、来源筛选、会话 ID 和两个版本号的搜索。标题和操作仍须有同账户事件依据。
+
+Orca 条件改名须有目标、版本、写入回执和独立回读。AGY 仅写 Orca，标记 `nativeStatus=not_synced`，主标题使用 `orcaTitle`，保留原生标题。已经确认成功的同一轮重复通知如果仅因写入保护而被跳过，不覆盖成功结果。失败和手动锁仍会展示。
+
 ## 桌面调用
 
 方法通过现有桌面 `Service.Call(method, JSON.stringify(params))` 调用。带 `At` 的数字时间字段是 Unix 毫秒，`0` 表示尚无时间证据。字符串字段若可空且标记为可选，则序列化时省略。API 返回的 ID 是不透明令牌。
 
 | 方法 | 请求 | 返回 |
 |---|---|---|
-| `records.sessions.list` | `{limit?, agent?, entry?, sourceId?, state?, query?, view?, before?}` | `{items, total, attentionCount, next?}`。默认每页 50，允许 1–100。过滤条件取交集，支持大小写不敏感地搜索安全会话 ID、Agent、标题、版本、请求模型和实际模型。按 `(firstSeenAt, sessionKey)` 倒序，原样回传 `next` 为下一页的 `before`。更换筛选时清空游标。`total` 是筛选后的总数。`view` 支持 `all`、`changes`、`attention`、`locked`。`attentionCount` 保留 Agent、入口、来源、状态和搜索筛选，在应用 view 与游标之前计算。 |
+| `records.sessions.list` | `{limit?, agent?, entry?, sourceId?, state?, query?, view?, before?}` | `{items, total, attentionCount, next?}`。默认每页 50，允许 1–100。过滤条件取交集，支持大小写不敏感地搜索安全会话 ID、Agent、标题、版本、请求模型和实际模型。按 `(firstSeenAt, sessionKey)` 倒序，原样回传 `next` 为下一页的 `before`。更换筛选时清空游标。`total` 是筛选后的总数。`view` 支持 `conversations`、`changes`、`attention`、`locked`、`history`、`observations` 和 `all`。`attentionCount` 保留 Agent、入口、来源、状态和搜索筛选，在应用 view 与游标之前计算。 |
 | `records.sessions.detail` | `{sessionKey}` | `{session, bindings, changes, attempts}`，`session` 与列表行结构相同。`attempts` 同时保留在 `session` 上供兼容使用。绑定按代次倒序，最多 100 项，`endedAt: null` 表示活跃。找不到会话返回调用错误。曾投影为旧 ID 的会话在有可信关联后，详情会解析到当前登记键。 |
 | `records.sources.health` | `{}` | 源对象数组，包含 `sourceId, agent, entry, status, checkpointVersion, lastSuccessAt, lastFailureAt, consecutiveFailures, reason, nextRetryAt, alertKey, pending, oldestPendingAt`。尚未被观察或配置的源没有条目。 |
 | `records.reconcile` | `{sourceId}` | `{requestId, sourceId, status, requestedAt, updatedAt, reason}`。同一来源已有排队或运行中的请求时返回原请求。 |
@@ -16,7 +24,7 @@
 
 每行和详情的 `session` 都返回 `actions: [{kind,eventId}]`。UI 应使用各动作携带的 ID 调用旧桌面接口，`retry → sync.retry`、`rebind → sync.bind`、`adopt → sync.adopt`、`unlock → records.unlock`，请求体均为 `{id:eventId}`。行级 `eventId` 是代表事件，只用于展示依据。旧失败仍可有重试目标，即使随后有一次空的保留标题检查。旧录入的待确认标题以 `suggestedTitle` 显示。 `attempts` 是现有 Attempt 数组。 `sessionId` 仅提供可公开的会话 ID，`kind` 和 `identityName` 复用旧 Orca 名称缓存，有证据时才返回；未命中保留空值。 `orcaTitleOrigin` 是旧来源枚举。 `syncError` 只返回可展示的分类代码，不返回原始宿主错误。命名失败用 `failure: {code,length?,limit?}`，终态收件箱的安全诊断用 `inboxReason`。新的失败或保护收件箱状态只有同账户、当前代次和不早于已有命名事件时才覆盖发现状态；没有命名事件时仍可见。路径、原始错误和正文不会进入这些字段。
 
-`entry` 的值为 `native`、`orca`、`bot`。`state` 表示发现和正文状态，可能为 `discovered`、`awaiting_content`、`ready`、`protected`、`cancelled`、`failed`、`format_error` 或 `identity_unverified`。标题资格从 `locked`、`protection` 和 `namingStatus` 展示，当前写入结果分别看 `nativeStatus` 和 `orcaStatus`。空的 `namingStatus` 表示尚无旧命名事件。 `nativeStatus` 可能为 `unobserved`、`legacy_applied`、`claimed`、`readback_pending`、`confirmed`、`failed`、`invalidated`。`orcaStatus` 复用旧同步状态，缺少事件证据时为 `unobserved`。两侧状态各自展示。`verified` 表示当前登记快照由后端可信读取器确认，`generation` 为当前已验证的绑定代次或 0。旧记录的 `sourceId` 可能省略。
+`entry` 的值为 `native`、`orca`、`bot`。`state` 表示发现和正文状态，可能为 `discovered`、`awaiting_content`、`ready`、`protected`、`cancelled`、`failed`、`format_error` 或 `identity_unverified`。标题资格从 `locked`、`protection` 和 `namingStatus` 展示，当前写入结果分别看 `nativeStatus` 和 `orcaStatus`。空的 `namingStatus` 表示尚无旧命名事件。 `nativeStatus` 可能为 `not_synced`、`unobserved`、`legacy_applied`、`claimed`、`readback_pending`、`confirmed`、`failed`、`invalidated`。`orcaStatus` 复用旧同步状态，缺少事件证据时为 `unobserved`。两侧状态各自展示。`verified` 表示当前登记快照由后端可信读取器确认，`generation` 为当前已验证的绑定代次或 0。旧记录的 `sourceId` 可能省略。
 
 源健康状态为 `waiting`（尚无完整扫描）、`healthy`、`degraded`、`alert` 或 `disabled`。启用来源在第一次成功读之前即登记，重复失败也可告警。完成全轮覆盖后清除失败告警。桌面发出 `records:sources-changed` 时刷新源健康。常规 `records:changed` 用于刷新列表、详情、对账进度和源状态。源记录独立持久化，打开页面时主动查询一次。
 
