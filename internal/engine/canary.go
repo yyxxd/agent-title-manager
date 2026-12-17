@@ -205,9 +205,9 @@ func (c *canaryRun) binding(ctx context.Context, q queryer) (bool, error) {
 		JOIN session_registration_bindings b ON b.registry_id=r.id AND b.generation=r.generation
 		WHERE r.source_id=? AND r.source_session=? AND r.generation=? AND r.verified=1 AND r.historical=0
 		AND r.state='ready' AND r.revision=? AND r.first_seen>=? AND b.native_id=? AND b.scope=? AND b.ended_at IS NULL
-		AND NOT EXISTS(SELECT 1 FROM session_registration_bindings history JOIN sessions s
-			ON s.agent=r.agent AND s.session_id=history.native_id
-			WHERE history.registry_id=r.id AND (s.manual<>0 OR s.protection_reason<>'')))`,
+		AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.agent=r.agent AND s.session_id=b.native_id
+			AND (s.manual<>0 OR s.protection_reason<>''))
+		AND NOT EXISTS(SELECT 1 `+bindingProtection+` AND old.registry_id=r.id))`,
 		source.id(), session, t.Generation, revision, t.CreatedAfter, t.NativeID, t.NativeScope).Scan(&valid)
 	return valid, err
 }

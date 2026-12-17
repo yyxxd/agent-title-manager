@@ -532,7 +532,7 @@ test("四个发布包都有独立 manifest 和运行入口", async () => {
     assert.equal(manifest.kind, "agent");
     assert.match(await readFile(new URL(manifest.entry, root), "utf8"), /from "\.\/client\.mjs"/);
     if (host !== "external") {
-      assert.equal(manifest.version, { antigravity: "0.4.6", codex: "0.2.8", claude: "0.2.4", pi: "0.2.4" }[id]);
+      assert.equal(manifest.version, { antigravity: "0.4.7", codex: "0.2.9", claude: "0.2.5", pi: "0.2.5" }[id]);
       for (const helper of ["orca.mjs", "orca-binding.mjs"]) {
         await assert.rejects(readFile(new URL(helper, root)), { code: "ENOENT" });
       }

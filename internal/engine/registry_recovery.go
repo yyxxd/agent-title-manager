@@ -90,8 +90,5 @@ const currentRegistryDestination = `NOT EXISTS(
 	WHERE rr.agent=s.agent AND rr.entry IN ('orca','bot') AND rr.source_session=replace(e.orca_id,'orca_session_id:','')
 	AND (bb.native_id<>s.session_id OR bb.scope<>coalesce(source.scope,'') OR
 		rr.state IN ('identity_unverified','format_error') OR EXISTS(
-			SELECT 1 FROM session_registration_bindings old JOIN ingress_observations obs
-			ON obs.agent=rr.agent AND obs.session_id=old.native_id AND obs.scope=old.scope
-			JOIN sessions protected ON protected.agent=obs.agent AND protected.session_id=obs.session_id
-			WHERE old.registry_id=rr.id AND old.ended_at IS NOT NULL AND protected.manual=1))
+			SELECT 1 ` + bindingProtection + ` AND old.registry_id=rr.id))
 )`

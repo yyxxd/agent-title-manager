@@ -8,7 +8,7 @@ import (
 
 func submitProtectionSnapshot(t *testing.T, e *Engine, p submission, scope string) accepted {
 	t.Helper()
-	eligibility := call[titleEligibility](t, e, "event.eligibility", sessionRequest{p.Agent, p.SessionID, p.Revision})
+	eligibility := call[titleEligibility](t, e, "event.eligibility", sessionRequest{p.Agent, p.SessionID, p.Revision, scope})
 	if eligibility.ObservationVersion == nil {
 		t.Fatal("freshness token unavailable")
 	}
@@ -47,7 +47,7 @@ func TestUnlockReassessesOneFreshSameRevisionAfterRestart(t *testing.T) {
 		attempts.Add(1)
 		return modelResult{status: "completed", decision: decision{Action: "keep"}}
 	}
-	state := call[titleEligibility](t, after, "event.eligibility", sessionRequest{p.Agent, p.SessionID, p.Revision})
+	state := call[titleEligibility](t, after, "event.eligibility", sessionRequest{p.Agent, p.SessionID, p.Revision, target.SourceScope})
 	if state.Seen || state.Locked || state.Epoch != target.Epoch+1 {
 		t.Fatalf("recheck marker did not survive restart: %+v", state)
 	}

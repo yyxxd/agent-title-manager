@@ -228,10 +228,7 @@ func (e *Engine) CheckSessionBinding(ctx context.Context, key string, generation
 		WHERE r.session_key=? AND r.generation=? AND b.scope=? AND b.native_id=? AND b.ended_at IS NULL
 		AND r.verified=1 AND r.historical=0 AND r.state='ready' AND r.revision=s.revision AND r.revision=?
 		AND s.manual=0 AND s.protection_reason='' AND s.protection_epoch=?
-		AND NOT EXISTS(SELECT 1 FROM session_registration_bindings old
-			JOIN ingress_observations own ON own.agent=r.agent AND own.session_id=old.native_id AND own.scope=old.scope
-			JOIN sessions hs ON hs.agent=own.agent AND hs.session_id=own.session_id
-			WHERE old.registry_id=r.id AND old.ended_at IS NOT NULL AND (hs.manual=1 OR hs.protection_reason<>'')))`,
+		AND NOT EXISTS(SELECT 1 `+bindingProtection+` AND old.registry_id=r.id))`,
 		key, generation, nativeScope, nativeID, revision, protectionEpoch).Scan(&allowed)
 	if err != nil {
 		return err

@@ -47,11 +47,15 @@ func observationState(ctx context.Context, q queryer, agent, session string) (ev
 
 func (e *Engine) eventEligibility(ctx context.Context, p sessionRequest) (titleEligibility, error) {
 	return transact(ctx, e.db, func(tx *sql.Tx) (titleEligibility, error) {
+		state, err := observationState(ctx, tx, p.Agent, p.SessionID)
+		if err != nil || !validString(p.SourceScope, 128) || state.Scope != "" && state.Scope != p.SourceScope {
+			// 同 ID 不代表同一账户，不提供其他账户的锁、代次、版本或已处理状态。
+			return titleEligibility{ScopeUnverified: true}, err
+		}
 		eligibility, err := e.titleEligibility(ctx, tx, p)
 		if err != nil {
 			return eligibility, err
 		}
-		state, err := observationState(ctx, tx, p.Agent, p.SessionID)
 		eligibility.ObservationVersion = &state.Version
 		return eligibility, err
 	})

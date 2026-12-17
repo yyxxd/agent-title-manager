@@ -17,10 +17,7 @@ func orcaChatGeneration(ctx context.Context, q queryer, agent, native, orca, sco
 		WHERE r.agent=? AND r.entry IN ('orca','bot') AND r.source_session=? AND b.native_id=? AND b.scope=?
 		AND (?='' OR r.source_id=?)
 		AND r.revision=? AND r.verified=1 AND r.historical=0 AND r.state='ready' AND b.ended_at IS NULL
-		AND NOT EXISTS(SELECT 1 FROM session_registration_bindings old
-			JOIN ingress_observations src ON src.agent=r.agent AND src.session_id=old.native_id AND src.scope=old.scope
-			JOIN sessions locked ON locked.agent=src.agent AND locked.session_id=src.session_id
-			WHERE old.registry_id=r.id AND old.ended_at IS NOT NULL AND (locked.manual=1 OR locked.protection_reason<>''))
+		AND NOT EXISTS(SELECT 1 `+bindingProtection+` AND old.registry_id=r.id)
 		AND NOT EXISTS(SELECT 1 FROM title_operations previous
 			WHERE previous.agent=r.agent AND previous.op_id<>? AND previous.write_started=1 AND previous.readback_confirmed=0
 			AND ((previous.session_id=b.native_id AND previous.source_scope IN ('',b.scope))

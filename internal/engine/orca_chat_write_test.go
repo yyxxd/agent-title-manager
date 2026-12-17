@@ -117,7 +117,7 @@ func stageOrcaChat(t *testing.T, e *Engine, agent string, writer OrcaChatWriter,
 		}
 		return modelResult{status: "completed", decision: decision{Action: "rename", Title: goodTitle}}
 	}
-	state := call[titleEligibility](t, e, "event.eligibility", sessionRequest{p.Agent, p.SessionID, p.Revision})
+	state := call[titleEligibility](t, e, "event.eligibility", sessionRequest{p.Agent, p.SessionID, p.Revision, scope})
 	p.Observation = &eventObservation{Version: *state.ObservationVersion, Scope: scope}
 	p.ProtectionEpoch = &state.Epoch
 	raw, err := json.Marshal(p)

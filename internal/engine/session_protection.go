@@ -8,12 +8,14 @@ import (
 )
 
 type sessionRequest struct {
-	Agent     string `json:"agent"`
-	SessionID string `json:"sessionId"`
-	Revision  string `json:"revision"`
+	Agent       string `json:"agent"`
+	SessionID   string `json:"sessionId"`
+	Revision    string `json:"revision"`
+	SourceScope string `json:"sourceScope,omitempty"`
 }
 
 type titleEligibility struct {
+	ScopeUnverified    bool    `json:"scopeUnverified,omitempty"`
 	Locked             bool    `json:"locked"`
 	Epoch              int64   `json:"epoch"`
 	Seen               bool    `json:"seen"`

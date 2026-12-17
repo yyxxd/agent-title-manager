@@ -13,7 +13,7 @@ func checkChatBarrier(t *testing.T, ctx context.Context, peer, agent, profile, s
 	core *engine.Engine, b Binding, call func(context.Context, string, any) []byte, paused, finished <-chan struct{}, resumeSend func(), sends *atomic.Int32) {
 	t.Helper()
 	orcaID, nativeID := b.ID, b.Handle
-	lookup := map[string]string{"agent": agent, "sessionId": nativeID, "revision": revision}
+	lookup := map[string]string{"agent": agent, "sessionId": nativeID, "revision": revision, "sourceScope": scope}
 
 	select {
 	case <-paused:

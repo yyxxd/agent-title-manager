@@ -14,6 +14,7 @@ test("a stale receipt takes a new eligibility snapshot before rechecking the nat
   let version = 0;
   const result = await submitEvent(async (method, params) => {
     if (method === "event.eligibility") {
+      assert.equal(params.sourceScope, "fixture-account");
       trace.push("eligibility");
       return { epoch: 7, observationVersion: String(++version) };
     }

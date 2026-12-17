@@ -22,6 +22,7 @@ func registryRecoveredEvent(ctx context.Context, q queryer, eventID string) (boo
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events ev
 		JOIN session_recovery_attempts a ON a.native_id=ev.session_id AND a.inbox_key<>''
 		JOIN event_inbox ix ON ix.idempotency_key=a.inbox_key AND ix.agent=ev.agent
+		JOIN ingress_observations obs ON obs.agent=ev.agent AND obs.session_id=ev.session_id AND obs.scope=a.native_scope
 		WHERE ev.id=? AND ev.native_only=0 AND ev.revision=CASE WHEN json_valid(ix.payload_json)
 		THEN json_extract(ix.payload_json,'$.revision') END)`, eventID).Scan(&tracked)
 	return tracked, err
@@ -198,11 +199,12 @@ func (e *Engine) refreshRegistryRecovery(ctx context.Context, source SessionSour
 		coalesce(o.policy_id='orca_chat_forward' AND o.claim_state='committed' AND o.write_started=1
 			AND o.write_receipt IN (2,3) AND o.readback_confirmed=1 AND ev.sync_status='synced',0),
 		coalesce(o.readback_confirmed,0),coalesce(n.write_started,0)
-		FROM event_inbox ix LEFT JOIN events ev ON ev.agent=ix.agent AND ev.session_id=ix.session_id AND ev.native_only=0
+		FROM event_inbox ix LEFT JOIN ingress_observations obs ON obs.agent=ix.agent AND obs.session_id=ix.session_id AND obs.scope=?
+		LEFT JOIN events ev ON ev.agent=obs.agent AND ev.session_id=obs.session_id AND ev.native_only=0
 		AND ev.revision=CASE WHEN json_valid(ix.payload_json) THEN json_extract(ix.payload_json,'$.revision') END
 		LEFT JOIN title_operations n ON n.op_id='event:'||ev.id AND n.source_scope=?
 		LEFT JOIN title_operations o ON o.op_id='orca:'||ev.id AND o.source_scope=?
-		WHERE ix.idempotency_key=?`, item.NativeScope, item.NativeScope, key).Scan(&inbox, &naming, &orca, &bound, &nativeRead, &orcaRead, &nativeStarted)
+		WHERE ix.idempotency_key=?`, item.NativeScope, item.NativeScope, item.NativeScope, key).Scan(&inbox, &naming, &orca, &bound, &nativeRead, &orcaRead, &nativeStarted)
 	if err != nil {
 		return "", false, err
 	}

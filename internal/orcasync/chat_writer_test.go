@@ -189,7 +189,7 @@ func replayPinnedChat(t *testing.T, agent, peer string, hostRevisions ...string)
 		Epoch              int64
 		ObservationVersion string
 	}
-	lookup := map[string]string{"agent": agent, "sessionId": nativeID, "revision": revision}
+	lookup := map[string]string{"agent": agent, "sessionId": nativeID, "revision": revision, "sourceScope": scope}
 	if err := json.Unmarshal(call(ctx, "event.eligibility", lookup), &eligibility); err != nil {
 		t.Fatal(err)
 	}

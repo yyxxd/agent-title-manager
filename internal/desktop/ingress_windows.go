@@ -100,7 +100,7 @@ func (s *Service) pluginEvent(ctx context.Context, method string, params json.Ra
 		return s.backend.Engine(ctx, method, canonical)
 	}
 	if method == "event.eligibility" {
-		canonical, err := canonicalParams(fields, "agent", "sessionId", "revision")
+		canonical, err := canonicalParams(fields, "agent", "sessionId", "revision", "sourceScope")
 		if err != nil {
 			return nil, err
 		}

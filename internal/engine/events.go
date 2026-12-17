@@ -185,14 +185,6 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 			}
 			return finish(accepted{Status: "binding_changed"}, InboxTerminalFailed, "binding_changed")
 		}
-		state, err := e.titleEligibility(ctx, tx, sessionRequest{Agent: p.Agent, SessionID: p.SessionID, Revision: p.Revision})
-		if err != nil {
-			return accepted{}, err
-		}
-		if (state.Locked && (!p.NativeOnly || p.TitleOrigin != "manual" || p.CurrentTitle == state.title)) ||
-			(p.ProtectionEpoch != nil && *p.ProtectionEpoch != state.Epoch) {
-			return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, "")
-		}
 		current, err := observationState(ctx, tx, p.Agent, p.SessionID)
 		if err != nil {
 			return accepted{}, err
@@ -204,8 +196,16 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 				scope = p.Observation.Scope
 			}
 		}
-		if current.Scope != "" && scope != current.Scope {
+		if current.Scope != "" && scope != current.Scope || p.SourceScope != "" && p.Observation != nil && scope != p.SourceScope {
 			return finish(accepted{Status: "observation_scope_unverified"}, InboxTerminalFailed, "observation_scope_unverified")
+		}
+		state, err := e.titleEligibility(ctx, tx, sessionRequest{Agent: p.Agent, SessionID: p.SessionID, Revision: p.Revision})
+		if err != nil {
+			return accepted{}, err
+		}
+		if (state.Locked && (!p.NativeOnly || p.TitleOrigin != "manual" || p.CurrentTitle == state.title)) ||
+			(p.ProtectionEpoch != nil && *p.ProtectionEpoch != state.Epoch) {
+			return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, "")
 		}
 		if e.canary == nil && unverifiedOrcaWriter(ctx, p, scope) && (!p.NativeOnly || p.TitleOrigin != "manual") {
 			return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, orcaWriterUnverified)

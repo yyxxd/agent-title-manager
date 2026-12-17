@@ -14,9 +14,9 @@ let done = false;
 if (sourceScope(home) === expectedScope) {
   process.env.CODEX_HOME = home;
   process.env.ORCA_AGENT_SESSION_ID = orcaId;
-  const eligibility = await rpc("event.eligibility", { agent: "codex", sessionId, revision });
+  const eligibility = await rpc("event.eligibility", { agent: "codex", sessionId, revision, sourceScope: expectedScope });
   done = eligibility?.locked === true;
-  if (!done && Number.isSafeInteger(eligibility?.epoch)) {
+  if (!eligibility?.scopeUnverified && !done && Number.isSafeInteger(eligibility?.epoch)) {
     const binary = findCodex(runtime.codexPath);
     done = (await handleCodex("stop", { session_id: sessionId, turn_id: revision }, rpc,
       work => withAppServer(binary, work), { timeout: 1800, protectionEpoch: eligibility.epoch })) === true;

@@ -54,7 +54,7 @@ func (e *Engine) claimScoped(ctx context.Context, p claimRequest, scope string) 
 	result, err := transact(ctx, e.db, func(tx *sql.Tx) (claimResponse, error) {
 		source, err := observationState(ctx, tx, p.Agent, p.SessionID)
 		if err != nil || source.Scope != "" && source.Scope != scope {
-			return claimResponse{Status: "locked"}, err
+			return claimResponse{Status: "stale"}, err
 		}
 		s, err := loadSession(ctx, tx, p.Agent, p.SessionID)
 		if errors.Is(err, sql.ErrNoRows) {

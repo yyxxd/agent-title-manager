@@ -75,7 +75,7 @@ func replayOffer(t *testing.T, ctx context.Context, pipe string, core *engine.En
 	if err != nil || token == "" {
 		t.Fatalf("recovery token: %v", err)
 	}
-	params := map[string]any{"agent": p.agent, "sessionId": item.NativeID, "revision": item.Revision}
+	params := map[string]any{"agent": p.agent, "sessionId": item.NativeID, "revision": item.Revision, "sourceScope": item.NativeScope}
 	eligible := replayIPC[struct {
 		Epoch              int64
 		ObservationVersion string

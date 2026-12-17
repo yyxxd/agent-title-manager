@@ -172,7 +172,7 @@ func TestLegacyCurrentRevisionPromotesOnlyFreshScopedInput(t *testing.T) {
 	p := event("legacy", "")
 	call[accepted](t, e, "event.submit", p)
 	stamp := func() titleEligibility {
-		return call[titleEligibility](t, e, "event.eligibility", map[string]string{"agent": p.Agent, "sessionId": p.SessionID})
+		return call[titleEligibility](t, e, "event.eligibility", map[string]string{"agent": p.Agent, "sessionId": p.SessionID, "sourceScope": "account-a"})
 	}
 	prior := stamp()
 	var picked *candidate
