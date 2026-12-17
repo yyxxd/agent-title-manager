@@ -82,12 +82,13 @@ WITH scoped AS MATERIALIZED (
 	SELECT r.*,
 		CASE WHEN recovery.phase='format_error' THEN 'format_error' WHEN incoming.status='terminal_failed' THEN 'failed'
 			WHEN incoming.status='skipped_protected' THEN 'protected' ELSE r.discovered_state END AS state,
-		CASE WHEN recovery.phase='format_error' THEN 'format_changed' WHEN incoming.status='terminal_failed' THEN 'ingress_failed'
+		CASE WHEN pending.op_id IS NOT NULL AND r.discovered_reason='manual_lock' THEN ''
+			WHEN recovery.phase='format_error' THEN 'format_changed' WHEN incoming.status='terminal_failed' THEN 'ingress_failed'
 			WHEN incoming.status='skipped_protected' THEN 'ingress_protected' ELSE r.discovered_reason END AS reason,
 		coalesce(recovery.phase,'') AS recovery_status,
 		CASE WHEN s.protection_reason IS NULL THEN '' ELSE s.protection_reason END AS protection,
 		coalesce(s.title,'') AS title,CASE WHEN incoming.status IN ('terminal_failed','skipped_protected') THEN incoming.error_code ELSE '' END AS inbox_reason,
-		(coalesce(s.manual,0) OR (r.verified AND (r.discovered_reason='manual_lock' OR r.manual_title<>'')) OR EXISTS(SELECT 1 FROM represented h JOIN sessions hs
+		(coalesce(s.manual,0) OR (pending.op_id IS NULL AND r.verified AND (r.discovered_reason='manual_lock' OR r.manual_title<>'')) OR EXISTS(SELECT 1 FROM represented h JOIN sessions hs
 			ON hs.agent=h.agent AND hs.session_id=h.naming_id WHERE h.id=r.id AND hs.manual=1)) AS locked,
 		coalesce(e.id,'') AS event_id,CASE WHEN e.status='orca_candidate' THEN 'candidate' ELSE coalesce(e.status,'') END AS naming_status,
 		coalesce(nullif(s.session_kind,''),CASE WHEN r.entry IN ('orca','bot') THEN r.entry ELSE '' END) AS kind,
@@ -95,7 +96,8 @@ WITH scoped AS MATERIALIZED (
 			THEN (SELECT source_session FROM session_registry WHERE id=r.id) END,'') AS orca_id,
 		coalesce(nullif(r.naming_id,''),r.source_session,'') AS public_id,
 		CASE WHEN e.status='needs_review' THEN e.title ELSE '' END AS suggested_title,
-		CASE WHEN chat_event.sync_status='synced' AND write.op_id IS NULL THEN 'readback_required'
+		CASE WHEN pending.op_id IS NOT NULL THEN 'readback_required'
+			WHEN chat_event.sync_status='synced' AND write.op_id IS NULL THEN 'readback_required'
 			WHEN chat_event.id IS NOT NULL THEN chat_event.sync_status
 			WHEN chat_history.op_id IS NOT NULL THEN '' ELSE coalesce(retry.sync_status,e.sync_status,'') END AS orca_status,
 		CASE WHEN chat_event.id IS NOT NULL THEN chat_event.sync_error
@@ -104,7 +106,7 @@ WITH scoped AS MATERIALIZED (
 		CASE WHEN incoming.status IN ('terminal_failed','skipped_protected') THEN incoming.status ELSE coalesce(e.decision_reason,'') END AS naming_reason,
 		coalesce(e.failure_code,'') AS failure_code,e.failure_length,e.failure_limit,
 		(previous.op_id IS NOT NULL OR write.op_id IS NOT NULL OR EXISTS(SELECT 1 FROM events e WHERE e.agent=r.agent AND e.session_id=s.session_id AND ` + renameEvidence + `)) AS has_change,
-		(coalesce(e.status IN ('failed','interrupted','needs_review'),0) OR retry.id IS NOT NULL OR
+		(pending.op_id IS NOT NULL OR coalesce(e.status IN ('failed','interrupted','needs_review'),0) OR retry.id IS NOT NULL OR
 			r.discovered_state IN ('failed','format_error') OR (r.discovered_state='identity_unverified' AND r.generation>0) OR coalesce(recovery.phase='format_error',0) OR
 			coalesce(incoming.status='terminal_failed',0) OR
 			coalesce(e.sync_status IN ('blocked','readback_required','recheck_required') OR ` + recordAdoptable + `,0)) AS attention,
@@ -130,6 +132,16 @@ WITH scoped AS MATERIALIZED (
 		AND ce.orca_id=(SELECT source_session FROM session_registry WHERE id=r.id)
 		AND co.write_token=r.session_key||':'||r.generation AND co.source_scope=r.scoped_account
 		ORDER BY ce.created DESC,ce.rowid DESC LIMIT 1)
+	-- Orca 也把 ATM 的条件改名标为 user。相同绑定上已发出但未确认的同名操作只能展示待核实，不能据此认领标题或解除保护。
+	LEFT JOIN title_operations pending ON pending.rowid=(SELECT w.rowid FROM title_operations w
+		JOIN events ev ON w.op_id='orca:'||ev.id AND ev.agent=w.agent AND ev.session_id=w.session_id
+		WHERE r.entry IN ('orca','bot') AND r.verified AND r.scoped_account<>'' AND r.manual_title<>''
+		AND w.agent=r.agent AND w.session_id=r.scoped_id AND w.source_scope=r.scoped_account
+		AND w.write_token=r.session_key||':'||r.generation AND w.after_title=r.manual_title
+		AND ev.orca_id=r.source_session AND ev.revision=w.source_revision AND ev.sync_status IN ('writing','pending','readback_required')
+		AND w.policy_id IN ` + orcaChatPolicies + ` AND w.write_started=1 AND w.readback_confirmed=0
+		AND s.manual=0 AND s.protection_reason='' AND s.orca_id=r.source_session AND s.protection_epoch=w.protection_epoch
+		ORDER BY w.updated_at DESC,w.rowid DESC LIMIT 1)
 	LEFT JOIN title_operations write ON write.op_id='orca:'||chat_event.id
 		AND write.claim_state='committed' AND write.write_started=1 AND write.write_receipt IN (2,3) AND write.readback_confirmed=1
 		AND chat_event.sync_status='synced'

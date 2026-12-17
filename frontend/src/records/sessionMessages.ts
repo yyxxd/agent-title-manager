@@ -149,6 +149,7 @@ export function sessionPrimaryBadge(item: SessionRecord): { label: string; tone:
   if (item.state === 'format_error' || item.recoveryStatus === 'format_error') return { label: '格式异常', tone: 'danger' };
   if (item.state === 'identity_unverified') return { label: '绑定异常', tone: 'danger' };
   if (item.locked) return { label: '已锁定', tone: 'warning' };
+  if (item.orcaStatus === 'readback_required') return { label: '待核实', tone: 'warning' };
   if (item.state === 'cancelled') return { label: '已取消', tone: 'neutral' };
   if (item.orcaStatus === 'protected' && item.actions?.some((a) => a.kind === 'adopt')) {
     return { label: '待确认', tone: 'warning' };
@@ -207,6 +208,9 @@ export function sessionIssueSummary(
   if (item.state === 'identity_unverified') return { text: specificReason ?? '会话身份未通过核验，已暂停处理', tone: 'danger' };
   const prot = protectionText(item);
   if (prot) return { text: prot, tone: 'warning' };
+  if (item.orcaStatus === 'readback_required') {
+    return { text: 'Orca 改名结果尚未确认，不会重复发送。请核对会话标题。', tone: 'warning' };
+  }
   if (item.state === 'cancelled') return { text: specificReason ?? '会话已取消处理', tone: 'neutral' };
   if (item.orcaStatus === 'protected') {
     return { text: item.orcaTitleOrigin === 'manual' ? 'Orca 标题已手动修改，已暂停覆盖' : '已保留 Orca 中的现有标题', tone: 'warning' };

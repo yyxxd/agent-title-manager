@@ -222,3 +222,10 @@ describe('sessionMessages contract mapping', () => {
     expect(fullTimeMsTooltip(1797290104000)).toMatch(/202/);
   });
 });
+
+it('keeps an unconfirmed send separate from a manual lock', () => {
+  const pending = makeSession({ entry: 'orca', orcaStatus: 'readback_required', state: 'protected', namingStatus: 'candidate' });
+  expect(sessionPrimaryBadge(pending).label).toBe('待核实');
+  expect(sessionIssueSummary(pending)?.text).toContain('不会重复发送');
+  expect(sessionPrimaryBadge({ ...pending, locked: true }).label).toBe('已锁定');
+});
