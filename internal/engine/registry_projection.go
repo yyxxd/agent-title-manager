@@ -30,7 +30,19 @@ WITH scoped AS MATERIALIZED (
 		AND NOT EXISTS(SELECT 1 FROM scoped alt WHERE alt.agent=n.agent AND alt.scoped_id=n.scoped_id
 			AND alt.scoped_account=n.scoped_account AND alt.id NOT IN (n.id,h.id))
 		AND NOT EXISTS(SELECT 1 FROM session_recovery_attempts a WHERE a.source_id=n.source_id AND a.session_id=n.source_session
-			AND a.phase IN ('format_error','delivery_failed','naming_failed','orca_failed','binding_changed'))
+			AND a.phase IN ('format_error','delivery_failed','naming_failed','orca_failed','binding_changed')
+			-- 两个入口可能认领同一条投递。只在当前绑定、两端版本和失败收件均吻合时，
+			-- 由宿主行同时展示失败和手锁，独立故障仍然分列。
+			AND NOT EXISTS(SELECT 1 FROM session_recovery_attempts host
+				JOIN event_inbox ix ON ix.idempotency_key=host.inbox_key
+				WHERE a.phase='delivery_failed' AND host.phase=a.phase AND a.inbox_key<>'' AND host.inbox_key=a.inbox_key
+				AND host.source_id=h.source_id AND host.session_id=h.source_session
+				AND a.revision=n.revision AND host.revision=h.revision
+				AND a.generation=n.generation AND host.generation=h.generation AND h.generation=n.generation
+				AND a.native_id=n.scoped_id AND host.native_id=h.scoped_id
+				AND a.native_scope=n.scoped_account AND host.native_scope=h.scoped_account
+				AND ix.status='terminal_failed' AND ix.agent=n.agent AND ix.session_id=n.scoped_id
+				AND ` + registryInboxScope + `=n.scoped_account))
 		AND NOT EXISTS(SELECT 1 FROM sessions s JOIN ingress_observations o USING(agent,session_id)
 			WHERE s.agent=n.agent AND s.session_id=n.scoped_id AND o.scope=n.scoped_account
 			AND s.orca_id<>'' AND replace(s.orca_id,'orca_session_id:','')<>h.source_session)
