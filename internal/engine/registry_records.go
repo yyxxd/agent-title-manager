@@ -224,9 +224,10 @@ func (e *Engine) registrySessionDetail(ctx context.Context, key string) (registr
 			changes = append(changes, record{Agent: r.Agent, SessionID: r.namingID})
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT b.generation,b.native_id,b.started_at,b.ended_at,coalesce(o.session_id,'')
-			FROM session_registration_bindings b
-			LEFT JOIN ingress_observations o ON o.agent=? AND o.scope=b.scope AND o.session_id=b.native_id
-			WHERE b.registry_id=? AND b.scope=? ORDER BY b.generation DESC LIMIT 100`, r.Agent, r.id, r.account)
+			FROM session_registration_bindings b JOIN session_registry r ON r.id=b.registry_id
+   `+bindingHistory+`
+			LEFT JOIN ingress_observations o ON o.agent=r.agent AND o.scope=b.scope AND o.session_id=b.native_id
+			WHERE b.registry_id=? AND active.scope=? ORDER BY b.generation DESC LIMIT 100`, r.id, r.account)
 		if err != nil {
 			return value, err
 		}

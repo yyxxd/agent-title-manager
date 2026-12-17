@@ -128,3 +128,37 @@ func TestRegistryUnlockOnlySupersedesOwnerInbox(t *testing.T) {
 		}
 	}
 }
+
+func TestRegistryPiHistoryRequiresVerifiedAccount(t *testing.T) {
+	account := DigestTitle("pi account")
+	for _, next := range []string{account, DigestTitle("other"), ""} {
+		e := engineAt(t, t.TempDir(), nil)
+		source := SessionSource{"pi", "orca", DigestTitle("host")}
+		item := SessionSighting{SessionID: "host", NativeID: "old", NativeScope: DigestTitle("file 1"), Verified: true, Authoritative: true, PiAccount: account, State: "ready"}
+		if err := e.ObserveSessions(t.Context(), source, []SessionSighting{item}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.db.Exec(`INSERT INTO sessions(agent,session_id,revision,title,manual,protection_reason,orca_id) VALUES('pi','old','r','private',1,'manual_locked','host');
+ INSERT INTO ingress_observations VALUES('pi','old','v',?);
+ INSERT INTO events(id,agent,session_id,revision,base,title,status,orca_id,orca_origin,created,updated) VALUES('edit','pi','old','r','before','private','manual_change','host','manual',1,2)`, item.NativeScope); err != nil {
+			t.Fatal(err)
+		}
+		item.PreviousGeneration, item.PreviousNativeScope = 1, item.NativeScope
+		item.NativeID, item.NativeScope, item.PiAccount = "new", DigestTitle("file 2"), next
+		if err := e.ObserveSessions(t.Context(), source, []SessionSighting{item}, nil); err != nil {
+			t.Fatal(err)
+		}
+		r := call[registryList](t, e, "records.sessions.list", registryListRequest{Source: source.id()}).Items[0]
+		d := call[registryDetail](t, e, "records.sessions.detail", map[string]string{"sessionKey": r.SessionKey})
+		want := 0
+		if next == account {
+			want = 1
+		}
+		if len(d.Bindings) != 1+want || len(d.Changes) != want || r.Locked != (want == 1) || len(r.Actions) > 0 || r.Title != "" {
+			t.Fatalf("Pi history scope mismatch: %+v", d)
+		}
+		if err := e.CheckSessionBinding(t.Context(), r.SessionKey, 1, 0, item.PreviousNativeScope, "old", "r"); err != ErrRegistrationStale {
+			t.Fatal("old file accepted", err)
+		}
+	}
+}

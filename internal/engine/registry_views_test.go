@@ -97,7 +97,7 @@ func TestRegistryConversationPageWithBackfill(t *testing.T) {
  SELECT printf('key-%04d',n),'codex','native',?,printf('thread-%04d',n),1,2,2,n<=1269,1,
  CASE WHEN n>1320 THEN '' ELSE printf('revision-%04d',n) END,
  CASE WHEN n>1320 THEN 'awaiting_content' ELSE 'ready' END,'',1 FROM samples;
- INSERT INTO session_registration_bindings SELECT id,1,?2,source_session,1,NULL FROM session_registry`, source.id(), source.Scope)
+ INSERT INTO session_registration_bindings(registry_id,generation,scope,native_id,started_at,ended_at) SELECT id,1,?2,source_session,1,NULL FROM session_registry`, source.id(), source.Scope)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -123,7 +123,10 @@ BEGIN
 END;
 PRAGMA user_version=12;`
 
-const schemaVersion = 29
+const schemaVersion = 30
+
+const schemaV30 = `ALTER TABLE session_registration_bindings ADD COLUMN pi_account TEXT NOT NULL DEFAULT '';
+PRAGMA user_version=30;`
 
 const schemaV29 = `ALTER TABLE session_registry ADD COLUMN manual_title TEXT NOT NULL DEFAULT '';
 PRAGMA user_version=29;`
@@ -271,8 +274,8 @@ func initializeSchema(db *sql.DB, recoverWork bool) error {
 			return err
 		}
 		fallthrough
-	case 21, 22, 23, 24, 25, 26, 27, 28:
-		migrations := []string{schemaV22, schemaV23, schemaV24, schemaV25, schemaV26, registryRecoveryMigration(recoverWork), schemaV28, schemaV29}
+	case 21, 22, 23, 24, 25, 26, 27, 28, 29:
+		migrations := []string{schemaV22, schemaV23, schemaV24, schemaV25, schemaV26, registryRecoveryMigration(recoverWork), schemaV28, schemaV29, schemaV30}
 		for _, migration := range migrations[max(0, version-21):] {
 			if _, err = tx.Exec(migration); err != nil {
 				return err

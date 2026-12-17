@@ -47,6 +47,7 @@ type SessionSighting struct {
 	PreviousGeneration  int64
 	PreviousNativeScope string
 	ManualTitle         string
+	PiAccount           string
 }
 
 // SourceCoverage acknowledges one page. Its version is checked in the same
@@ -108,6 +109,9 @@ func (e *Engine) ObserveSessions(ctx context.Context, source SessionSource, batc
 		return errors.New("会话来源或对账页无效")
 	}
 	for _, item := range batch {
+		if item.PiAccount != "" && (source.Agent != "pi" || source.Entry == "native" || !item.Authoritative || !item.Verified || item.NativeScope == "" || !registrationScope.MatchString(item.PiAccount)) {
+			return errors.New("Pi 账户未经核验")
+		}
 		if !validSighting(item) || source.Entry == "native" && item.NativeID != "" &&
 			(item.NativeID != item.SessionID || source.Agent != "pi" && item.NativeScope != source.Scope) {
 			return errors.New("会话登记数据无效")
@@ -182,12 +186,19 @@ func storeSighting(ctx context.Context, tx *sql.Tx, source SessionSource, p Sess
 
 func storeRegistrationBinding(ctx context.Context, tx *sql.Tx, id, generation int64, p SessionSighting, now int64) error {
 	if generation > 0 {
-		var scope, native string
-		if err := tx.QueryRowContext(ctx, `SELECT scope,native_id FROM session_registration_bindings
-			WHERE registry_id=? AND generation=? AND ended_at IS NULL`, id, generation).Scan(&scope, &native); err != nil {
+		var scope, native, account string
+		if err := tx.QueryRowContext(ctx, `SELECT scope,native_id,pi_account FROM session_registration_bindings
+			WHERE registry_id=? AND generation=? AND ended_at IS NULL`, id, generation).Scan(&scope, &native, &account); err != nil {
 			return err
 		}
 		if scope == p.NativeScope && native == p.NativeID {
+			if p.PiAccount != "" && account != p.PiAccount {
+				if account != "" {
+					return ErrRegistrationStale
+				}
+				_, err := tx.ExecContext(ctx, `UPDATE session_registration_bindings SET pi_account=? WHERE registry_id=? AND generation=? AND ended_at IS NULL AND pi_account=''`, p.PiAccount, id, generation)
+				return err
+			}
 			return nil
 		}
 		if p.Historical || generation != p.PreviousGeneration || scope != p.NativeScope && scope != p.PreviousNativeScope {
@@ -199,7 +210,7 @@ func storeRegistrationBinding(ctx context.Context, tx *sql.Tx, id, generation in
 	} else if p.PreviousGeneration != 0 {
 		return ErrRegistrationStale
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO session_registration_bindings VALUES(?,?,?,?,?,NULL)`, id, generation+1, p.NativeScope, p.NativeID, now); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO session_registration_bindings(registry_id,generation,scope,native_id,started_at,pi_account) VALUES(?,?,?,?,?,?)`, id, generation+1, p.NativeScope, p.NativeID, now, p.PiAccount); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE session_registry SET generation=? WHERE id=?`, generation+1, id)

@@ -158,6 +158,10 @@ func (i *Integration) orcaRegistrySighting(ctx context.Context, core *engine.Eng
 		return p
 	}
 	p.Verified, p.NativeID, p.NativeScope = true, native, scope
+	if source.Agent == "pi" && chain[len(chain)-1].Handle.Transport == "jsonl-rpc" {
+		// registryNativeBinding 已核验账户目录和其下的会话文件。写入范围仍保留文件摘要。
+		p.PiAccount = nativeScopeDigest(r.AccountHome.Path)
+	}
 	p.State, p.Reason = "awaiting_content", "content_pending"
 	if r.ConversationNameSource == "user" && !core.ConfirmedChatTitle(ctx, source, p, r.ConversationName) {
 		p.State, p.Reason = "protected", "manual_lock"

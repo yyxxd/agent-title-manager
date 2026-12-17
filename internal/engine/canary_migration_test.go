@@ -105,6 +105,7 @@ func TestCanaryMigrationPreservesV26RegistryQueue(t *testing.T) {
 		INSERT INTO session_recovery_attempts VALUES('source','fixture','round',100,1,3);
 		ALTER TABLE title_operations DROP COLUMN host_revision;
 		ALTER TABLE session_registry DROP COLUMN manual_title;
+		ALTER TABLE session_registration_bindings DROP COLUMN pi_account;
 		PRAGMA user_version=26;`); err != nil {
 		t.Fatal(err)
 	}

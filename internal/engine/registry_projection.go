@@ -4,6 +4,11 @@ const representedRegistryKey = `'legacy-'||atm_digest(hex(agent)||':'||hex(namin
 const registryInboxScope = `CASE WHEN json_valid(ix.payload_json) THEN coalesce(
 	nullif(json_extract(ix.payload_json,'$.observation.scope'),''),json_extract(ix.payload_json,'$.sourceScope'),'') ELSE '' END`
 
+// Pi 的写入范围是单个文件。仅当两代文件均已在同一账户目录中核验时，才展示跨文件的历史。
+const bindingHistory = `JOIN session_registration_bindings active
+ ON active.registry_id=b.registry_id AND active.generation=r.generation AND active.ended_at IS NULL
+ AND (b.scope=active.scope OR (r.agent='pi' AND active.pi_account<>'' AND active.pi_account=b.pi_account))`
+
 // scoped 和 pairs 固定为单次计算，避免 SQLite 在相关子查询中为每一行重新构造配对。
 // 只折叠当前有效的一对一绑定。跨账户、多个宿主、失效绑定和独立故障保留各自的记录。
 const registryRecordRows = `
@@ -49,7 +54,8 @@ WITH scoped AS MATERIALIZED (
 		ON ix.agent=l.agent AND ix.session_id=l.scoped_id AND ix.created_at>=l.bound_after AND ` + registryInboxScope + `=l.scoped_account
 	WHERE NOT EXISTS(SELECT 1 FROM sessions s WHERE s.agent=l.agent AND s.session_id=l.scoped_id)
 	UNION SELECT r.id,r.agent,o.session_id FROM session_registration_bindings b
-	JOIN scoped r ON r.id=b.registry_id AND r.scoped_account=b.scope
+	JOIN scoped r ON r.id=b.registry_id
+  ` + bindingHistory + `
 	JOIN ingress_observations o ON o.agent=r.agent AND o.session_id=b.native_id AND o.scope=b.scope
 	WHERE b.ended_at IS NOT NULL
 ), records AS (
