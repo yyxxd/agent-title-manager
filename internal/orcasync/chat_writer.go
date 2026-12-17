@@ -141,8 +141,10 @@ func (i *Integration) syncVerifiedChat(ctx context.Context, id, expected, title,
 		if n.Revision != intent.Revision || o.Revision != intent.HostRevision {
 			return o, n, engine.ErrSyncStale
 		}
-		if w.mode == engine.OrcaChatOnly && (n.Title != intent.NativeBefore ||
-			n.Title != "" && o.Origin == titleAuto && o.ProviderBaseline != n.Title) {
+		if w.mode == engine.OrcaChatOnly && n.Title != intent.NativeBefore {
+			return o, n, engine.ErrChatNativeChanged
+		}
+		if w.mode == engine.OrcaChatOnly && n.Title != "" && o.Origin == titleAuto && o.ProviderBaseline != n.Title {
 			return o, n, engine.ErrSyncStale
 		}
 		return o, n, nil
@@ -203,7 +205,8 @@ func confirmOrcaChatReply(ctx context.Context, target string, mode engine.OrcaCh
 	snapshot func() (orcaChatTitle, orcaChatTitle, error)) error {
 	// Forwarding may finish after the Orca reply. All further operations on this
 	// connection are reads and still have to match the original target.
-	delays := []time.Duration{0}
+	// 保留已配对的本次回复，只补读快照，不再发改名帧。
+	delays := []time.Duration{0, 200 * time.Millisecond, 400 * time.Millisecond}
 	if mode == engine.OrcaChatForward {
 		delays = []time.Duration{0, 200 * time.Millisecond, 400 * time.Millisecond, 800 * time.Millisecond}
 	}
@@ -221,7 +224,7 @@ func confirmOrcaChatReply(ctx context.Context, target string, mode engine.OrcaCh
 		if err == nil {
 			err = engine.ConfirmOrcaChatReply(ctx, target, o.Title, o.Origin, n.Title, o.Locked || n.Locked)
 		}
-		if !errors.Is(err, engine.ErrSyncReadPending) && !errors.Is(err, ErrNativePending) {
+		if !errors.Is(err, engine.ErrSyncReadPending) && !errors.Is(err, ErrNativePending) && !errors.Is(err, ErrUnavailable) {
 			return err
 		}
 	}

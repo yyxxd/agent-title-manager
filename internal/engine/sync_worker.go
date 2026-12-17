@@ -180,6 +180,11 @@ func (e *Engine) finishSync(ctx context.Context, job syncJob, syncErr error) (bo
 		}
 		status, claim, next := "synced", Committed, int64(0)
 		switch {
+		case errors.Is(syncErr, ErrChatNativeChanged):
+			status, claim = "stale", Invalidated
+			if started {
+				status, claim = "readback_required", Claimed
+			}
 		case errors.Is(syncErr, ErrSyncAlreadyPresent):
 			status, claim = "unchanged", Invalidated
 		case job.chatWriter != "" && started && (errors.Is(syncErr, ErrSyncStale) || errors.Is(syncErr, ErrSyncSkipped)):
@@ -204,6 +209,11 @@ func (e *Engine) finishSync(ctx context.Context, job syncJob, syncErr error) (bo
 		message := ""
 		if syncErr != nil && status != "unchanged" {
 			message = syncErr.Error()
+			if job.chatWriter != "" && errors.Is(syncErr, ErrSyncStale) {
+				message = "聊天绑定或结算版本已变化"
+			} else if job.chatWriter != "" && status == "readback_required" && !errors.Is(syncErr, ErrChatNativeChanged) {
+				message = "未能核实 Orca 写入结果"
+			}
 		}
 		res, err := tx.ExecContext(ctx, "UPDATE events SET sync_status=?,sync_error=?,updated=? WHERE id=? AND sync_status='writing'",
 			status, message, now, job.id)

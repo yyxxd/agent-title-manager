@@ -173,6 +173,15 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 			key, p.Agent, p.SessionID).Scan(&inboxStatus, &inboxError); err != nil {
 			return accepted{}, err
 		}
+		if e.canary == nil && (inboxStatus == InboxTerminalFailed || inboxStatus == InboxSkippedProtected) {
+			resumed, err := recheckChatAdmission(ctx, tx, key, p)
+			if err != nil {
+				return accepted{}, err
+			}
+			if resumed {
+				inboxStatus = InboxProcessing
+			}
+		}
 		if inboxStatus == InboxTerminalFailed || inboxStatus == InboxRetryableFailed {
 			return accepted{Status: inboxError}, nil
 		}

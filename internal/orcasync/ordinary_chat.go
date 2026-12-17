@@ -51,7 +51,7 @@ func readOrdinaryChatRecord(ctx context.Context, path, agent, id, native, scope 
 		return r, err
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -69,7 +69,10 @@ func readOrdinaryChatRecord(ctx context.Context, path, agent, id, native, scope 
 	if agent == "antigravity" {
 		round, start, err := verifiedACPRound(ctx, tx, id, native, r.LastTurn.At, r.orcaRegistryRecord)
 		r.StartedAt = start
-		if err != nil || r.StartedAt < r.CreatedAt {
+		if err != nil {
+			return r, err
+		}
+		if r.StartedAt < r.CreatedAt {
 			return r, ErrNativeStale
 		}
 		r.RoundContent = roundDigest(round.prompt, round.reply)

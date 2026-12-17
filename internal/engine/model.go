@@ -224,8 +224,16 @@ func (e *Engine) finishModel(job *modelJob, r modelResult) error {
 				return false, err
 			}
 			if conflict {
-				title, status, finalized = base, "kept", &now
-				decisionReason = decisionCollision
+				alt, err := distinguishChatTitle(ctx, tx, job.id, title, job.settings.MaxTitleLength)
+				if err != nil {
+					return false, err
+				}
+				if alt != "" {
+					title = alt
+				} else {
+					title, status, finalized = base, "kept", &now
+					decisionReason = decisionCollision
+				}
 			}
 		}
 		syncStatus := ""

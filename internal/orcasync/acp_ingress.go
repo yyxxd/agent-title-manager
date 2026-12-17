@@ -52,11 +52,7 @@ func (i *Integration) handleACP(ctx context.Context, id, method string, fields m
 			fields[key], _ = json.Marshal(value)
 		}
 		ctx = acpIngressBinding(ctx, fields["revision"], agent, session, observation.Scope, bound)
-	case "event.eligibility":
-		if _, err := acpRoot(ctx, id, session); err != nil {
-			return nil, err
-		}
-	case "title.claim", "title.ack":
+	case "event.eligibility", "title.claim", "title.ack":
 		locator, err := acpLocation(ctx, id, session)
 		var scope string
 		if err != nil || locator.TitleRoot == "" || json.Unmarshal(fields["sourceScope"], &scope) != nil || scope == "" || scope != locator.Scope {
@@ -70,7 +66,15 @@ func (i *Integration) handleACP(ctx context.Context, id, method string, fields m
 	if err != nil {
 		return nil, err
 	}
-	return handle(ctx, method, params)
+	result, err := handle(ctx, method, params)
+	if method == "event.submit" && err == nil && i.chat != nil {
+		// 暂时缺少写入凭据时结束本次探测，保留观察器下轮重验机会。
+		// 真正的手改在上面的来源核查即已拒绝。
+		if b, ok := engine.OrcaIngressBinding(ctx); ok && !b.Bot && b.Writer == "" {
+			return map[string]bool{"accepted": false}, nil
+		}
+	}
+	return result, err
 }
 
 func acpIngressBinding(ctx context.Context, wire json.RawMessage, agent, session, scope string, b Binding) context.Context {

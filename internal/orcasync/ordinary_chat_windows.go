@@ -40,7 +40,12 @@ func openOrdinaryChat(ctx context.Context, agent, id, native, scope string, name
 	baseline, err := readOrdinaryChatRecord(ctx, path, agent, id, native, scope, p.startedAt)
 	if err != nil {
 		p.close()
-		return nil, ErrUnverifiedOrcaPeer
+		// 已固定的进程与管道仍须核对工作区。读取失败时让上层有界重验，
+		// 不把一次超时解释为永久身份不符。
+		if err == ErrUnverifiedOrcaPeer || err == ErrNativeStale {
+			return nil, ErrUnverifiedOrcaPeer
+		}
+		return nil, ErrUnavailable
 	}
 	physical, err := p.verifyWorkspace(ctx, baseline)
 	if err != nil {

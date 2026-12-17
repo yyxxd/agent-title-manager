@@ -12,6 +12,9 @@ var ErrSyncSkipped = errors.New("Orca 同步已安全跳过")
 // ErrSyncStale indicates the current native title differs from the synchronization target.
 var ErrSyncStale = errors.New("原生标题已变化")
 
+// 仅当读到了同一 AGY 账户、同一结算回合的不同标题时报告原生变化。
+var ErrChatNativeChanged = errors.New("原生标题与写入前不同")
+
 var ErrSyncReadPending = errors.New("sync readback pending")
 var ErrSyncAlreadyPresent = errors.New("target title already present")
 

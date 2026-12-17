@@ -190,9 +190,10 @@ func (i *Integration) orcaRegistrySighting(ctx context.Context, core *engine.Eng
 					p.State, p.Reason = "awaiting_content", "path_unverified"
 				}
 			}
-			if r.LastTurn.At > 0 {
-				p.Revision = engine.DigestTitle(strconv.FormatInt(r.LastTurn.At, 10))
-			}
+		}
+		// 结算版本与标题来源无关。发帧后、回执前扫描到 user 仍要保留同一回合的身份。
+		if r.LastTurn.State == "settled" && r.LastTurn.At > 0 {
+			p.Revision = engine.DigestTitle(strconv.FormatInt(r.LastTurn.At, 10))
 		}
 	}
 	for _, revision := range []string{r.LastTurn.TurnID, r.LastTurn.ID} {

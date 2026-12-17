@@ -38,6 +38,22 @@ async function readPage(since, after, limit) {
   for (const row of page.rows) row.key = JSON.stringify([row.root, row.orca, row.native]);
   return page;
 }
+// 暂时未获核验时让出任务槽。同一结算退避，新回合不继承等待时间。
+const pendingChecks = new Map();
+async function processSettlement(row, identified, state, options) {
+  const last = pendingChecks.get(row.key);
+  const prior = last?.revision === state.revision ? last : undefined;
+  if (prior && prior.due > Date.now()) return false;
+  const handled = await processTurn({}, identified, state,
+    (method, params, signal) => rpc(row, method, params, signal), { ...options, scope: row.scope });
+  pendingChecks.delete(row.key);
+  if (!handled && !options.signal.aborted) {
+    const wait = Math.min(60000, (prior?.wait ?? 1500) * 2);
+    pendingChecks.set(row.key, { revision: state.revision, due: Date.now() + wait, wait });
+    if (pendingChecks.size > 256) pendingChecks.delete(pendingChecks.keys().next().value);
+  }
+  return handled;
+}
 const observer = observeSettlements({
   started: Number(start),
   after,
@@ -45,8 +61,7 @@ const observer = observeSettlements({
   current: async (row, since) => (await rpc(null, "settlements.page", { since, only: row.orca, limit: 1 })).rows[0],
   match,
   change: row => JSON.stringify([row.orca, row.native, row.at, row.root, row.titleRoot, row.scope, row.transcriptFile, row.startedAt, row.roundContent]),
-  process: (row, identified, state, options) =>
-    processTurn({}, identified, state, (method, params, signal) => rpc(row, method, params, signal), { ...options, scope: row.scope }),
+  process: processSettlement,
 });
 const controller = new AbortController();
 input.once("close", () => { observer.stop(); controller.abort(); });

@@ -147,6 +147,10 @@ func (event pendingEvent) forward(ctx context.Context, backend Backend, late *la
 	if event.probe && backend.orcaEnabled(ctx, agent) && backend.ResolveTitleOrigin != nil {
 		timeout := 4 * time.Second
 		resolve := backend.ResolveTitleOrigin
+		// 已核验的聊天恢复还需重读宿主、原生端和工作区。与 ACP 现场核验使用相同预算。
+		if fieldString(event.fields, "recoveryToken") != "" && event.hint() != "" && agent == "codex" {
+			timeout = 15 * time.Second
+		}
 		if event.key.nativeOnly && backend.RetryBinding != nil {
 			timeout, resolve = 8*time.Second, backend.RetryBinding
 		}

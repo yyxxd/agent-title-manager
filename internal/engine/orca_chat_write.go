@@ -16,7 +16,14 @@ func orcaChatGeneration(ctx context.Context, q queryer, agent, native, orca, sco
 		FROM session_registry r JOIN session_registration_bindings b ON b.registry_id=r.id AND b.generation=r.generation
 		WHERE r.agent=? AND r.entry IN ('orca','bot') AND r.source_session=? AND b.native_id=? AND b.scope=?
 		AND (?='' OR r.source_id=?)
-		AND r.revision=? AND r.verified=1 AND r.historical=0 AND r.state='ready' AND b.ended_at IS NULL
+		AND r.revision=? AND r.verified=1 AND r.historical=0 AND b.ended_at IS NULL
+        -- 宿主在回复前已将改名标作 user。这条分支仅供同一已发操作核验回执，
+        -- 不给首次发送、其他操作或仅有同名回读的会话授予写权限。
+        AND (r.state='ready' OR (r.state='protected' AND r.reason='manual_lock' AND r.manual_title<>'' AND EXISTS(
+            SELECT 1 FROM title_operations sent WHERE sent.op_id=? AND sent.write_started=1
+            AND sent.claim_state='claimed' AND sent.agent=r.agent AND sent.session_id=b.native_id AND sent.source_scope=b.scope
+            AND sent.write_token=r.session_key||':'||r.generation AND sent.host_revision=r.revision
+            AND sent.policy_id IN `+orcaChatPolicies+` AND sent.after_title=r.manual_title)))
 		AND NOT EXISTS(SELECT 1 `+bindingProtection+` AND old.registry_id=r.id)
 		AND NOT EXISTS(SELECT 1 FROM title_operations previous
 			WHERE previous.agent=r.agent AND previous.op_id<>? AND previous.write_started=1 AND previous.readback_confirmed=0
@@ -25,7 +32,7 @@ func orcaChatGeneration(ctx context.Context, q queryer, agent, native, orca, sco
 		AND NOT EXISTS(SELECT 1 FROM events unresolved
 			WHERE unresolved.agent=r.agent AND unresolved.session_id=b.native_id AND unresolved.orca_id=r.source_session
 			AND 'orca:'||unresolved.id<>? AND unresolved.sync_status IN ('recheck_required','readback_required'))
-		GROUP BY r.source_session HAVING count(*)=1`, agent, orca, native, scope, registrySource, registrySource, revision, opID, opID).Scan(&generation)
+		GROUP BY r.source_session HAVING count(*)=1`, agent, orca, native, scope, registrySource, registrySource, revision, opID, opID, opID).Scan(&generation)
 	return generation, err
 }
 

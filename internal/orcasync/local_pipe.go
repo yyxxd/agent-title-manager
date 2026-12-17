@@ -71,13 +71,6 @@ func (p *authenticatedOrcaPipe) callWithFrame(ctx context.Context, method string
 	if ctx.Err() != nil || !p.current() {
 		return "", ErrUnverifiedOrcaPeer
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	if sooner, ok := ctx.Deadline(); ok && sooner.Before(deadline) {
-		deadline = sooner
-	}
-	if p.conn.SetDeadline(deadline) != nil {
-		return "", ErrUnavailable
-	}
 	stop := context.AfterFunc(ctx, func() { p.conn.Close() })
 	defer stop()
 	req := struct {
@@ -93,6 +86,15 @@ func (p *authenticatedOrcaPipe) callWithFrame(ctx context.Context, method string
 	writeFrame := func() error {
 		if ctx.Err() != nil || !p.current() {
 			return ErrUnverifiedOrcaPeer
+		}
+		// 条件发送前的双端重读可能用满最初的 I/O 窗口。发送时重计管道
+		// 读写期限，但不能超出本次请求的总预算。
+		deadline := time.Now().Add(5 * time.Second)
+		if sooner, ok := ctx.Deadline(); ok && sooner.Before(deadline) {
+			deadline = sooner
+		}
+		if p.conn.SetDeadline(deadline) != nil {
+			return ErrUnavailable
 		}
 		if json.NewEncoder(p.conn).Encode(req) != nil {
 			return ErrUnavailable

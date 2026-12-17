@@ -56,6 +56,16 @@ func (i *Integration) restoreCodexOrcaTurn(ctx context.Context, core *engine.Eng
 			return err
 		}
 	}
+	if verifiedChat && entry == "orca" && binding.Origin == titleAuto {
+		handled, err := core.RecheckCodexChat(ctx, engine.OrcaIngressEvidence{
+			Agent: "codex", SessionID: row.nativeID, NativeHandle: binding.Handle, Revision: row.revision, Scope: scope, OrcaID: binding.ID,
+			Writer: binding.ChatWriter, RegistryScope: binding.RegistryScope, HostRevision: revision,
+			Surface: binding.Surface, Instance: binding.RuntimeIdentity, TargetIdentity: binding.TargetIdentity,
+		}, binding.Title, binding.Kind)
+		if err != nil || handled {
+			return err
+		}
+	}
 	available, err := core.StartRegistryRecovery(ctx, source, item)
 	if err != nil || !available {
 		return err

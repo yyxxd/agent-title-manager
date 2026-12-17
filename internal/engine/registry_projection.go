@@ -85,7 +85,12 @@ WITH scoped AS MATERIALIZED (
 		CASE WHEN pending.op_id IS NOT NULL AND r.discovered_reason='manual_lock' THEN ''
 			WHEN recovery.phase='format_error' THEN 'format_changed' WHEN incoming.status='terminal_failed' THEN 'ingress_failed'
 			WHEN incoming.status='skipped_protected' THEN 'ingress_protected' ELSE r.discovered_reason END AS reason,
-		coalesce(recovery.phase,'') AS recovery_status,
+		CASE WHEN write.op_id IS NOT NULL AND recovery.phase='delivery_failed' AND EXISTS(
+            SELECT 1 FROM event_inbox echo WHERE echo.idempotency_key=recovery.inbox_key
+            AND echo.agent=r.agent AND echo.session_id=r.scoped_id AND echo.error_code='external_forward_failed'
+            AND CASE WHEN json_valid(echo.payload_json) THEN json_extract(echo.payload_json,'$.revision')=chat_event.revision
+                AND json_extract(echo.payload_json,'$.observation.scope')=r.scoped_account END)
+            THEN 'completed' ELSE coalesce(recovery.phase,'') END AS recovery_status,
 		CASE WHEN s.protection_reason IS NULL THEN '' ELSE s.protection_reason END AS protection,
 		coalesce(s.title,'') AS title,CASE WHEN incoming.status IN ('terminal_failed','skipped_protected') THEN incoming.error_code ELSE '' END AS inbox_reason,
 		(coalesce(s.manual,0) OR (pending.op_id IS NULL AND r.verified AND (r.discovered_reason='manual_lock' OR r.manual_title<>'')) OR EXISTS(SELECT 1 FROM represented h JOIN sessions hs
@@ -158,7 +163,7 @@ WITH scoped AS MATERIALIZED (
 	LEFT JOIN event_inbox incoming ON incoming.id=(SELECT ix.id FROM event_inbox ix
 		WHERE ix.agent=r.agent AND ix.session_id=r.scoped_id AND ` + registryInboxScope + `=r.scoped_account
 		AND ix.created_at>=r.bound_after
-		AND NOT (write.op_id IS NOT NULL AND ix.status='skipped_protected' AND ix.error_code='conditional_write_unavailable'
+		AND NOT (write.op_id IS NOT NULL AND ((ix.status='skipped_protected' AND ix.error_code='conditional_write_unavailable') OR (ix.status='terminal_failed' AND ix.error_code='external_forward_failed'))
 			AND CASE WHEN json_valid(ix.payload_json) THEN coalesce(json_extract(ix.payload_json,'$.revision')=chat_event.revision,0) ELSE 0 END)
 		AND ix.created_at>=coalesce((SELECT max(ne.created) FROM events ne
 			WHERE ne.agent=r.agent AND ne.session_id=s.session_id),0)
