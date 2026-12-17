@@ -90,7 +90,7 @@ func readOrdinaryChatRecord(ctx context.Context, path, agent, id, native, scope 
 		return r, ErrNativeStale
 	}
 	r.NativeRevision = settled.revision
-	if r.Turns == 1 && len(r.Name.ConversationName) > 0 && len(r.Name.ConversationNameSource) == 0 {
+	if r.Turns > 0 && len(r.Name.ConversationName) > 0 && len(r.Name.ConversationNameSource) == 0 {
 		round, err := readJournalRound(ctx, tx, id, r.LastTurn.At)
 		if err != nil {
 			return r, err

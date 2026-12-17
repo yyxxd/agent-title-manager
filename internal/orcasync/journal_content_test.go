@@ -11,7 +11,7 @@ import (
 func putJournalRound(t *testing.T, db *sql.DB, id, turn, prompt, answer string, start, at int64) {
 	t.Helper()
 	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS journal_items(
- session_id TEXT,kind TEXT,lifecycle_state TEXT,provider_turn_id TEXT,turn_completed_at INTEGER,payload_json TEXT,
+ session_id TEXT,kind TEXT,lifecycle_state TEXT,provider_turn_id TEXT,turn_completed_at REAL,payload_json TEXT,
  epoch TEXT DEFAULT 'current',item_id TEXT,opener_item_id TEXT,turn_item_id TEXT,turn_id TEXT,
  hidden INTEGER DEFAULT 0,root INTEGER DEFAULT 1,message_role TEXT,prompt INTEGER,ordinal INTEGER,assistant_prose INTEGER)`)
 	if err != nil {
@@ -64,31 +64,10 @@ func TestJournalLongAnswerDoesNotUsePreviewAsProof(t *testing.T) {
 
 func TestJournalInitialNameRequiresExactAdmissionAndOrigin(t *testing.T) {
 	for _, agent := range []string{"codex", "antigravity"} {
-		db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "journal.db"))
+		db, host := nameFixture(t, agent, "provider", "provider", false)
+		j, err := readJournalRound(t.Context(), db, host.SessionID, host.LastTurn.At)
 		if err != nil {
 			t.Fatal(err)
-		}
-		putJournalRound(t, db, "host", "provider-turn", "question", "answer", 100, 200)
-		_, err = db.Exec(`CREATE TABLE agent_session_command_receipts(session_id,method,status,result_json,accepted_at);
- CREATE TABLE journal_submission_attempts(session_id,epoch,item_id,message_id,current,dispatch_state,attempt_sequence,admission_body_json,codex_thread_id,codex_turn_id);
- INSERT INTO journal_submission_attempts VALUES('host','current','orca:abc','abc',1,'accepted',1,'{"role":"user","blocks":[{"type":"text","text":"question"}]}','native','provider-turn');
- INSERT INTO agent_session_command_receipts VALUES('host','agentSession.create','accepted','{"kind":"journal-row","epoch":"current","sequence":1}',10);`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		j, err := readJournalRound(t.Context(), db, "host", 200)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var host ordinaryChatRecord
-		host.SessionID, host.Turns, host.Provider, host.CreatedAt = "host", 1, agent, 10
-		host.LastTurn.At, host.LastTurn.Prompt, host.LastTurn.Reply = 200, "question", "answer"
-		host.NativeRevision = "provider-turn"
-		host.Name.ConversationName = json.RawMessage(`"question"`)
-		if agent == "antigravity" {
-			if err := json.Unmarshal([]byte(`{"conversationName":"provider","providerConversationTitle":{"providerSessionId":"native","title":"provider"}}`), &host.Name); err != nil {
-				t.Fatal(err)
-			}
 		}
 		proof := func(r ordinaryChatRecord, native string) bool {
 			t.Helper()
