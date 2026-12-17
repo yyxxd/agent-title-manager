@@ -46,7 +46,7 @@ func (i *Integration) handleACP(ctx context.Context, id, method string, fields m
 			if matchErr != nil || !managed {
 				return map[string]bool{"accepted": false}, nil
 			}
-			bound.Origin = titleAuto
+			// 保留宿主的真实 user 来源，交给事务核对最近一次改名回执。
 		}
 		for key, value := range map[string]string{"orcaSessionId": bound.ID, "orcaNativeHandle": bound.Handle, "orcaTitle": bound.Title, "orcaTitleOrigin": bound.Origin, "sessionKind": bound.Kind} {
 			fields[key], _ = json.Marshal(value)

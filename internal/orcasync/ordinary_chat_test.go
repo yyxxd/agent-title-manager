@@ -94,6 +94,51 @@ func TestOrdinaryFolderRPCUsesOnlyTheFolderIdentifier(t *testing.T) {
 	}
 }
 
+func TestOrdinaryResumedHandleChain(t *testing.T) {
+	dir := t.TempDir()
+	scope, at := nativeScopeDigest(dir), time.Now().Add(-time.Minute).UnixMilli()
+	link := func(id, origin, thread string, fence int) map[string]any {
+		return map[string]any{"origin": origin, "linkId": id, "mintedAtFence": fence, "observedAt": at + int64(fence),
+			"handle": map[string]string{"provider": "codex", "threadId": thread}}
+	}
+	read := func(source string, since int64, chain ...map[string]any) (ordinaryChatRecord, error) {
+		raw, err := json.Marshal(map[string]any{
+			"schemaVersion": 2, "provider": "codex", "sessionId": "host", "createdAt": at,
+			"location":    map[string]any{"workspaceId": "folder:room", "workspaceKind": "folder", "executionHostId": "local"},
+			"accountHome": registryAccount{"CODEX_HOME", dir}, "providerHandleChain": chain,
+			"lastTurn":               map[string]any{"at": at + 10, "state": "settled", "outcome": "success"},
+			"conversationNameSource": source, "conversationName": "原名",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r ordinaryChatRecord
+		err = decodeOrdinaryChatRecord(raw, &r, filepath.Join(dir, "unused.db"), "codex", "host", "native", scope, since)
+		return r, err
+	}
+	first, second, third := link("first", "created", "native", 2), link("second", "resumed", "native", 4), link("third", "resumed", "native", 6)
+	initial, err := read("user", at-1, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := read("user", at+5, first, second, third)
+	if err != nil || initial.physicalID() != resumed.physicalID() || resumed.ActiveLink != "third" {
+		t.Fatal("resumed chat did not retain the original identity and pin the new link", err)
+	}
+	for _, middle := range []map[string]any{link("second", "resumed", "other", 4), link("second", "created", "native", 4),
+		link("first", "resumed", "native", 4), link("second", "resumed", "native", 1), link("second", "resumed", "native", 6)} {
+		if _, err := read("user", at+5, first, middle, third); err == nil {
+			t.Fatal("ambiguous chain", middle)
+		}
+	}
+	if _, err := read("user", at+10, first, second); err == nil {
+		t.Fatal("prior turn accepted after restart")
+	}
+	if _, err := read("auto", at+5, first, second); err == nil {
+		t.Fatal("an automatic title was treated as managed")
+	}
+}
+
 func TestOrdinaryClaudeAcceptsPersistedSessionIDOnlyForClaude(t *testing.T) {
 	h := registryHandle{Provider: "claude", SessionID: "native-id"}
 	if !ordinaryHandleMatches("claude", "native-id", h) || ordinaryHandleMatches("codex", "native-id", h) ||

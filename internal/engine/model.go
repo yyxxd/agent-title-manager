@@ -207,7 +207,11 @@ func (e *Engine) finishModel(job *modelJob, r modelResult) error {
 	_, err := transact(ctx, e.db, func(tx *sql.Tx) (bool, error) {
 		var base string
 		var current bool
-		err := tx.QueryRowContext(ctx, `SELECT e.base,`+currentModel+`
+		// 普通 AGY 续聊的命名基准是侧栏标题，e.base 仍用于核对未改动的原生端。
+		err := tx.QueryRowContext(ctx, `SELECT CASE WHEN e.agent='antigravity' AND e.orca_origin='manual'
+			AND e.orca_base IS NOT NULL AND EXISTS(SELECT 1 FROM title_operations w
+				WHERE w.op_id='orca:'||e.id AND w.policy_id='orca_chat_only')
+			THEN e.orca_base ELSE e.base END,`+currentModel+`
 			FROM events e JOIN sessions s ON e.agent=s.agent AND e.session_id=s.session_id WHERE e.id=?`, job.id).
 			Scan(&base, &current)
 		if err != nil {

@@ -22,7 +22,7 @@ func (i *Integration) restoreCodexOrcaTurn(ctx context.Context, core *engine.Eng
 	if !ok || binding.ID != row.orcaID {
 		return ErrNativePending
 	}
-	if binding.Origin == titleManual {
+	if binding.Origin == titleManual && (binding.Kind == "bot" || binding.ChatWriter != engine.OrcaChatForward) {
 		return errCodexProtected
 	}
 	scope := nativeScopeDigest(row.account)

@@ -22,6 +22,7 @@ type Integration struct {
 	ReadNativeInScope      func(context.Context, string, string, string, string) (string, error)
 	MatchManaged           func(context.Context, string, string, string, string, string) (bool, error)
 	RegisterChat           func(context.Context, engine.SessionSource, engine.SessionSighting, int64) error
+	ProtectChat            func(context.Context, engine.SessionSource, engine.SessionSighting) error
 	ObserverProfile        string
 	RegistryAccountAllowed func(string) bool
 	RegistryNoBots         func(context.Context) bool

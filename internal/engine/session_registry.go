@@ -181,7 +181,10 @@ func storeSighting(ctx context.Context, tx *sql.Tx, source SessionSource, p Sess
 	if err != nil || p.NativeID == "" {
 		return err
 	}
-	return storeRegistrationBinding(ctx, tx, id, generation, p, now)
+	if err := storeRegistrationBinding(ctx, tx, id, generation, p, now); err != nil {
+		return err
+	}
+	return lockChangedChat(ctx, tx, source, p)
 }
 
 func storeRegistrationBinding(ctx context.Context, tx *sql.Tx, id, generation int64, p SessionSighting, now int64) error {

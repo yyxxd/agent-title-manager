@@ -188,6 +188,15 @@ WITH scoped AS MATERIALIZED (
 		AND ix.created_at>=r.bound_after
 		AND NOT (write.op_id IS NOT NULL AND ((ix.status='skipped_protected' AND ix.error_code='conditional_write_unavailable') OR (ix.status='terminal_failed' AND ix.error_code='external_forward_failed'))
 			AND CASE WHEN json_valid(ix.payload_json) THEN coalesce(json_extract(ix.payload_json,'$.revision')=chat_event.revision,0) ELSE 0 END)
+		-- 重启补采已决定保留的同一轮，无需重新获取写权限。只忽略完整匹配的重复保护通知。
+		AND NOT coalesce((ix.status='skipped_protected' AND ix.error_code='conditional_write_unavailable'
+			AND r.entry='orca' AND r.discovered_state='ready' AND r.manual_title='' AND e.id=chat_event.id
+			AND e.status='kept' AND e.decision_reason IN ('model_keep','model_keep_goal','model_keep_progress','model_keep_unspecified','same_title')
+			AND chat_history.write_started=0 AND chat_history.claim_state='invalidated' AND e.title=previous.after_title
+			AND s.manual=0 AND s.protection_reason='' AND s.protection_epoch=previous.protection_epoch AND s.orca_managed=previous.after_title
+			AND CASE WHEN json_valid(ix.payload_json) THEN json_extract(ix.payload_json,'$.revision')=e.revision
+				AND json_extract(ix.payload_json,'$.orcaSessionId')=e.orca_id AND json_extract(ix.payload_json,'$.orcaTitle')=e.title
+				AND json_extract(ix.payload_json,'$.currentTitle')=e.base AND json_extract(ix.payload_json,'$.protectionEpoch')=s.protection_epoch END),0)
 		AND ix.created_at>=coalesce((SELECT max(ne.created) FROM events ne
 			WHERE ne.agent=r.agent AND ne.session_id=s.session_id),0)
 		ORDER BY ix.created_at DESC,ix.id DESC LIMIT 1)

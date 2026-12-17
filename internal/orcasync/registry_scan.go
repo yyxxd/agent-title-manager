@@ -42,8 +42,12 @@ type orcaRegistryRecord struct {
 		AccountID   string
 		Fence       int64
 	}
-	ProviderHandleChain []struct{ Handle registryHandle }
-	LastTurn            struct {
+	ProviderHandleChain []struct {
+		Handle                    registryHandle
+		Origin, LinkID            string
+		MintedAtFence, ObservedAt int64
+	}
+	LastTurn struct {
 		State, Outcome, ID, TurnID, Prompt, Reply string
 		At                                        int64
 	}
@@ -56,6 +60,7 @@ func (i *Integration) ReadRegistryPage(ctx context.Context, core *engine.Engine,
 		return nil, "", fs.ErrPermission
 	}
 	readPath := path
+	observedAt := time.Now().UnixMilli()
 	if i.RegistrySnapshot != nil {
 		var err error
 		readPath, err = i.RegistrySnapshot()
@@ -123,6 +128,7 @@ func (i *Integration) ReadRegistryPage(ctx context.Context, core *engine.Engine,
 			continue
 		}
 		sighting := i.orcaRegistrySighting(ctx, core, path, source, id, record, page.StartedAt)
+		sighting.ObservedAt = observedAt
 		result = append(result, sighting)
 	}
 	if count < limit {

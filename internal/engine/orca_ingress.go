@@ -73,5 +73,7 @@ func verifiedOrcaChat(b OrcaIngressEvidence, p submission) bool {
 	return b.Writer.Covers(p.Agent) && b.Surface == "chat" && b.Instance != "" &&
 		b.Scope != "" && b.HostRevision != "" && b.RegistryScope != "" && !p.NativeOnly && p.OrcaTitle != nil &&
 		(b.Writer != OrcaChatOnly || b.NativeBaseline == p.CurrentTitle) &&
-		(p.OrcaOrigin == "auto" || *p.OrcaTitle == "" && p.OrcaOrigin != "manual")
+		(p.OrcaOrigin == "auto" || *p.OrcaTitle == "" && p.OrcaOrigin != "manual" ||
+			p.OrcaOrigin == "manual" && !b.Bot && b.NativeHandle == p.SessionID && p.TitleOrigin != "manual" &&
+				p.Observation != nil && p.ProtectionEpoch != nil && b.NativeBaseline == p.CurrentTitle)
 }

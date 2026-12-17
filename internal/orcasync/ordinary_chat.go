@@ -30,14 +30,14 @@ func ordinaryChatName(agent string, r ordinaryNameFields, fresh bool) (origin, t
 
 type ordinaryChatRecord struct {
 	orcaRegistryRecord
-	Name                                             ordinaryNameFields `json:"-"`
-	CreatedAt, StartedAt                             int64
-	Turns                                            int
-	ProviderContextBoundary, LegacyAlias, ForkedFrom json.RawMessage
-	initialNameProven                                bool
-	Account, Workspace, Link, HostRevision           string
-	NativeRevision, RoundContent                     string
-	TitleRoot, TranscriptRoot                        string
+	Name                                               ordinaryNameFields `json:"-"`
+	CreatedAt, StartedAt                               int64
+	Turns                                              int
+	ProviderContextBoundary, LegacyAlias, ForkedFrom   json.RawMessage
+	initialNameProven                                  bool
+	Account, Workspace, Link, ActiveLink, HostRevision string
+	NativeRevision, RoundContent                       string
+	TitleRoot, TranscriptRoot                          string
 }
 
 func (r ordinaryChatRecord) physicalID() string {
@@ -108,26 +108,32 @@ func readOrdinaryChatRecord(ctx context.Context, path, agent, id, native, scope 
 
 func decodeOrdinaryChatRecord(raw []byte, r *ordinaryChatRecord, path, agent, id, native, scope string, since int64) error {
 	if json.Unmarshal(raw, r) != nil || json.Unmarshal(raw, &r.Name) != nil || r.SchemaVersion != 2 || r.SessionID != id || r.Provider != agent ||
-		r.Location.ExecutionHostID != "local" || r.Location.WSLDistro != nil || r.CreatedAt <= since ||
-		r.ProviderContextBoundary != nil || r.LegacyAlias != nil || len(r.ProviderHandleChain) != 1 ||
+		r.Location.ExecutionHostID != "local" || r.Location.WSLDistro != nil || r.CreatedAt <= 0 ||
+		r.ProviderContextBoundary != nil || r.LegacyAlias != nil || len(r.ProviderHandleChain) == 0 ||
 		r.LastTurn.State != "settled" || r.LastTurn.Outcome != "success" || r.LastTurn.At < r.CreatedAt || r.LastTurn.At > time.Now().UnixMilli() {
 		return ErrUnverifiedOrcaPeer
 	}
-	var identity struct {
-		Location            struct{ WorkspaceID string }
-		ProviderHandleChain []struct{ Origin, LinkID string }
+	// 重启前的普通聊天仅核验重启后新结算的回合。user 标题还须通过同绑定上次写入证明。
+	if r.CreatedAt <= since || len(r.ProviderHandleChain) > 1 {
+		origin, _ := ordinaryChatName(agent, r.Name, false)
+		if r.LastTurn.At <= since || origin != titleManual || agent != "codex" && agent != "antigravity" || r.ForkedFrom != nil {
+			return ErrUnverifiedOrcaPeer
+		}
 	}
-	if json.Unmarshal(raw, &identity) != nil || len(identity.ProviderHandleChain) != 1 {
+	var identity struct {
+		Location struct{ WorkspaceID string }
+	}
+	if json.Unmarshal(raw, &identity) != nil || !r.sameNativeChain(agent, native) {
 		return ErrUnverifiedOrcaPeer
 	}
-	h := r.ProviderHandleChain[0].Handle
-	l := identity.ProviderHandleChain[0]
-	r.Account, r.Workspace, r.Link = r.AccountHome.Path, identity.Location.WorkspaceID, l.LinkID
+	r.Account, r.Workspace, r.Link = r.AccountHome.Path, identity.Location.WorkspaceID, r.ProviderHandleChain[0].LinkID
+	if len(r.ProviderHandleChain) > 1 {
+		r.ActiveLink = r.ProviderHandleChain[len(r.ProviderHandleChain)-1].LinkID
+	}
 	if launched := r.LaunchedAccount.AccountHome; launched != nil && (*launched != r.AccountHome) {
 		return ErrNativeStale
 	}
-	if !ordinaryHandleMatches(agent, native, h) ||
-		l.Origin != "created" || !validOrdinaryWorkspace(r.Location.WorkspaceKind, r.Workspace) || !sessionID.MatchString(r.Link) {
+	if !validOrdinaryWorkspace(r.Location.WorkspaceKind, r.Workspace) {
 		return ErrNativeStale
 	}
 	if err := r.bindAccount(path, agent, native, scope); err != nil {
@@ -147,6 +153,29 @@ func decodeOrdinaryChatRecord(raw []byte, r *ordinaryChatRecord, path, agent, id
 		}
 	}
 	return nil
+}
+
+// Orca 重开同一会话会追加 resumed。逐段核对原生身份，拒绝中途换绑后又换回。
+func (r ordinaryChatRecord) sameNativeChain(agent, native string) bool {
+	seen := make(map[string]bool)
+	for i, link := range r.ProviderHandleChain {
+		if !sessionID.MatchString(link.LinkID) || seen[link.LinkID] || !ordinaryHandleMatches(agent, native, link.Handle) {
+			return false
+		}
+		seen[link.LinkID] = true
+		if i == 0 {
+			if link.Origin != "created" {
+				return false
+			}
+			continue
+		}
+		prev := r.ProviderHandleChain[i-1]
+		if link.Origin != "resumed" || prev.MintedAtFence <= 0 || link.MintedAtFence <= prev.MintedAtFence ||
+			prev.ObservedAt < r.CreatedAt || link.ObservedAt < prev.ObservedAt || link.ObservedAt > r.LastTurn.At {
+			return false
+		}
+	}
+	return true
 }
 
 func ordinaryHandleMatches(agent, native string, h registryHandle) bool {

@@ -70,13 +70,14 @@ func openOrdinaryChat(ctx context.Context, agent, id, native, scope string, name
 		}
 	}
 	return &verifiedOrcaChatWriter{pipe: p, mode: mode, acceptMatchingReply: true,
-		physical: target, registryScope: registryScope, chatProject: project,
+		physical: target, registryScope: registryScope, chatProject: project, activeLink: baseline.ActiveLink,
 		readOrca: func(ctx context.Context) (orcaChatTitle, error) {
 			if live, _, err := p.verifyWorkspace(ctx, baseline); err != nil || live != physical {
 				return orcaChatTitle{}, ErrNativeStale
 			}
 			row, err := readOrdinaryChatRecord(ctx, path, agent, id, native, scope, p.startedAt)
-			if err != nil || row.physicalID() != baseline.physicalID() || row.TitleRoot != baseline.TitleRoot || row.TranscriptRoot != baseline.TranscriptRoot ||
+			if err != nil || row.physicalID() != baseline.physicalID() || row.ActiveLink != baseline.ActiveLink ||
+				row.TitleRoot != baseline.TitleRoot || row.TranscriptRoot != baseline.TranscriptRoot ||
 				project != "" && row.acpProject(registryScope, instance) != project {
 				return orcaChatTitle{}, ErrNativeStale
 			}

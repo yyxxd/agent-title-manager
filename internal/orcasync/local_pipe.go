@@ -83,18 +83,17 @@ func (p *authenticatedOrcaPipe) callWithFrame(ctx context.Context, method string
 	if guarded {
 		req.ExpectedRuntimeSource = &p.source
 	}
+	// 双端重读完成后重计管道期限。此时还未取得发送锁，也未登记已经发帧。
+	deadline := time.Now().Add(5 * time.Second)
+	if sooner, ok := ctx.Deadline(); ok && sooner.Before(deadline) {
+		deadline = sooner
+	}
+	if p.conn.SetDeadline(deadline) != nil {
+		return "", ErrUnavailable
+	}
 	writeFrame := func() error {
 		if ctx.Err() != nil || !p.current() {
 			return ErrUnverifiedOrcaPeer
-		}
-		// 条件发送前的双端重读可能用满最初的 I/O 窗口。发送时重计管道
-		// 读写期限，但不能超出本次请求的总预算。
-		deadline := time.Now().Add(5 * time.Second)
-		if sooner, ok := ctx.Deadline(); ok && sooner.Before(deadline) {
-			deadline = sooner
-		}
-		if p.conn.SetDeadline(deadline) != nil {
-			return ErrUnavailable
 		}
 		if json.NewEncoder(p.conn).Encode(req) != nil {
 			return ErrUnavailable

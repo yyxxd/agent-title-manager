@@ -72,6 +72,15 @@ func (job syncJob) checkChatGeneration(ctx context.Context, q queryer) error {
 	if err == sql.ErrNoRows || err == nil && generation != job.chatGeneration {
 		return ErrSyncStale
 	}
+	if err == nil && job.origin == "manual" {
+		owned, err := managedChatBaseline(ctx, q, job.agent, job.sessionID, job.orcaID, job.scope, generation, job.chatTarget, job.expected, job.nativeBefore, job.chatWriter)
+		if err != nil {
+			return err
+		}
+		if !owned || job.chatBot {
+			return ErrSyncStale
+		}
+	}
 	return err
 }
 
@@ -94,6 +103,7 @@ type OrcaChatSyncIntent struct {
 	Writer                                              OrcaChatWriter
 	Bot                                                 bool
 	Target, Scope, Revision, HostRevision, NativeBefore string
+	Managed                                             bool
 }
 
 func OrcaChatSync(ctx context.Context) (OrcaChatSyncIntent, bool) {
@@ -101,7 +111,7 @@ func OrcaChatSync(ctx context.Context) (OrcaChatSyncIntent, bool) {
 	if i == nil || i.job.chatWriter == "" {
 		return OrcaChatSyncIntent{}, false
 	}
-	return OrcaChatSyncIntent{i.job.chatWriter, i.job.chatBot, i.job.chatTarget, i.job.scope, i.job.revision, i.job.hostRevision, i.job.nativeBefore}, true
+	return OrcaChatSyncIntent{i.job.chatWriter, i.job.chatBot, i.job.chatTarget, i.job.scope, i.job.revision, i.job.hostRevision, i.job.nativeBefore, i.job.origin == "manual"}, true
 }
 
 // InspectOrcaChatEndpoint accepts readback from two distinct title sources.
@@ -147,10 +157,19 @@ func inspectOrcaChatEndpoint(ctx context.Context, target, orca, origin, native s
 		return false, ErrSyncStale
 	}
 	ready := false
+	changed := false
 	err := i.withEndpoint(ctx, target, func(tx *sql.Tx, e endpointEvidence) error {
 		if !e.started {
 			if matchedReply {
 				return ErrSyncStale
+			}
+			if i.job.origin == "manual" && origin == "manual" && orca != i.job.expected {
+				// 在发送前看到了新标题，即使恰等于候选，也没有 ATM 写入回执。
+				changed = true
+				_, err := tx.ExecContext(ctx, `UPDATE sessions SET manual=1,protection_reason='manual_locked',protection_epoch=protection_epoch+1
+					WHERE agent=? AND session_id=? AND orca_id=? AND manual=0 AND protection_epoch=?`,
+					i.job.agent, i.job.sessionID, i.job.orcaID, i.job.protectionEpoch)
+				return err
 			}
 			if orca == i.job.title {
 				if i.job.chatWriter == OrcaChatOnly && native == i.job.nativeBefore || native == i.job.title {
@@ -159,7 +178,7 @@ func inspectOrcaChatEndpoint(ctx context.Context, target, orca, origin, native s
 				return ErrSyncSkipped
 			}
 			automaticDrift := i.job.chatWriter == OrcaChatOnly && i.job.origin == "auto" && origin == "auto"
-			if origin != "manual" && origin == i.job.origin && (orca == i.job.expected || automaticDrift) && native == i.job.nativeBefore &&
+			if origin == i.job.origin && e.origin == origin && (orca == i.job.expected || automaticDrift) && native == i.job.nativeBefore &&
 				(i.job.chatWriter == OrcaChatOnly || native != i.job.title) {
 				if begin {
 					if _, err := tx.ExecContext(ctx, "UPDATE title_operations SET write_started=1 WHERE op_id=?", i.job.operationID()); err != nil {
@@ -187,6 +206,9 @@ func inspectOrcaChatEndpoint(ctx context.Context, target, orca, origin, native s
 		_, err := tx.ExecContext(ctx, "UPDATE title_operations SET readback_confirmed=1 WHERE op_id=?", i.job.operationID())
 		return err
 	})
+	if changed && err == nil {
+		return false, ErrSyncSkipped
+	}
 	return ready && err == nil, err
 }
 

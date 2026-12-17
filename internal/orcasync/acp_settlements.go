@@ -31,6 +31,7 @@ func (i *Integration) readACPSettlementPage(ctx context.Context, q settlementQue
 	// 查询的超时只限制 SQLite 翻页。核对每个文件、原生账户和回合时不再持有游标。
 	pageCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
+	observedAt := time.Now().UnixMilli()
 	rows, err := db.QueryContext(pageCtx, `
 		SELECT session_id, json_extract(record_json, '$.providerHandleChain[#-1].handle.nativeId'),
 		       json_extract(record_json, '$.lastTurn.at'),
@@ -99,6 +100,12 @@ func (i *Integration) readACPSettlementPage(ctx context.Context, q settlementQue
 				}
 				managed, matchErr := i.MatchManaged(ctx, "antigravity", native.String, item.Orca, locator.Scope, name.String)
 				if matchErr != nil || !managed {
+					if matchErr == nil && i.ProtectChat != nil && validTitle(name.String) {
+						source := RegistrySource("antigravity", "orca")
+						if err := i.protectObservedChat(ctx, source.Agent, native.String, item.Orca, locator.Scope, source.Scope, name.String, observedAt); err != nil {
+							return result, err
+						}
+					}
 					continue
 				}
 			}

@@ -273,7 +273,7 @@ func syncTitleAtPeer(ctx context.Context, run runCLI, botPipe *authenticatedOrca
 	}
 	var writeErr error
 	if botPipe != nil {
-		_, writeErr = botPipe.renameChat(ctx, rawID, "", title, nil)
+		_, writeErr = botPipe.renameChat(ctx, rawID, "", title, false, nil)
 	} else {
 		writeErr = call(ctx, run, nil, writeArgs...)
 	}

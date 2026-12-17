@@ -148,7 +148,12 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 		}
 		key = entry.IdempotencyKey
 	}
-	payload, err := makePrompt(p)
+	// AGY 的原生标题保持不动。后续命名比较的是侧栏中上次已确认的 Orca 标题。
+	input := p
+	if b, ok := OrcaIngressBinding(ctx); ok && b.Writer == OrcaChatOnly && p.OrcaOrigin == "manual" && p.OrcaTitle != nil {
+		input.CurrentTitle = *p.OrcaTitle
+	}
+	payload, err := makePrompt(input)
 	if err != nil {
 		return accepted{}, err
 	}
@@ -229,6 +234,15 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 			if err != nil {
 				return accepted{}, err
 			}
+			if p.OrcaOrigin == "manual" {
+				owned, err := managedChatBaseline(ctx, tx, p.Agent, p.SessionID, p.OrcaID, scope, generation, b.TargetIdentity, *p.OrcaTitle, p.CurrentTitle, b.Writer)
+				if err != nil {
+					return accepted{}, err
+				}
+				if !owned {
+					return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, orcaWriterUnverified)
+				}
+			}
 			p.orcaWriter, p.orcaGeneration = b, generation
 			if b.Writer == OrcaChatOnly && b.NativeBaseline != "" && p.TitleOrigin == "unknown" {
 				p.TitleOrigin = "auto"
@@ -238,6 +252,11 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 		before, err := loadSession(ctx, tx, p.Agent, p.SessionID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return accepted{}, err
+		}
+		if p.orcaGeneration != "" && !p.orcaWriter.Bot && before.orcaManaged != "" && !p.managedChat() &&
+			(p.Agent == "codex" || p.Agent == "antigravity") {
+			// 经确认的普通聊天不能借来源回退重新取得首轮权限。
+			return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, orcaWriterUnverified)
 		}
 		p.orcaManual, err = verifiedOrcaManual(ctx, tx, p, before)
 		if err != nil {
@@ -288,6 +307,11 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 					}
 					return finish(accepted{Accepted: true, Status: "duplicate"}, InboxApplied, "")
 				}
+			}
+			if same, err := samePendingChat(ctx, tx, p); err != nil {
+				return accepted{}, err
+			} else if same {
+				return finish(accepted{Accepted: true, Status: "duplicate"}, InboxApplied, "")
 			}
 			attached, err := e.attachDuplicateBinding(ctx, tx, p)
 			if err != nil {
