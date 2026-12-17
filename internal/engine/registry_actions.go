@@ -39,7 +39,7 @@ func (e *Engine) fillRegistryActions(ctx context.Context, tx *sql.Tx, items []re
 		(SELECT e.id FROM events e WHERE e.agent=s.agent AND e.session_id=s.session_id AND `+recordAdoptable+`
 			AND `+currentRegistryDestination+` ORDER BY e.created DESC,e.rowid DESC LIMIT 1),
 		(SELECT e.id FROM events e WHERE e.agent=s.agent AND e.session_id=s.session_id AND s.manual=1
-			ORDER BY e.created DESC,e.rowid DESC LIMIT 1)
+			AND `+unlockDestination+` ORDER BY e.created DESC,e.rowid DESC LIMIT 1)
 		FROM sessions s LEFT JOIN ingress_observations source USING(agent,session_id)
 		WHERE (s.agent,s.session_id) IN (VALUES `+values+`)`, args...)
 	if err != nil {

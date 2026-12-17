@@ -97,8 +97,17 @@ func TestRegistryConversationPageWithBackfill(t *testing.T) {
  SELECT printf('key-%04d',n),'codex','native',?,printf('thread-%04d',n),1,2,2,n<=1269,1,
  CASE WHEN n>1320 THEN '' ELSE printf('revision-%04d',n) END,
  CASE WHEN n>1320 THEN 'awaiting_content' ELSE 'ready' END,'',1 FROM samples;
- INSERT INTO session_registration_bindings SELECT id,1,?,source_session,1,NULL FROM session_registry`, source.id(), source.Scope)
+ INSERT INTO session_registration_bindings SELECT id,1,?2,source_session,1,NULL FROM session_registry`, source.id(), source.Scope)
 	if err != nil {
+		t.Fatal(err)
+	}
+	pure := call[registryList](t, e, "records.sessions.list", registryListRequest{View: "conversations"})
+	if pure.Total != 51 || len(pure.Items) != 50 || pure.Next == nil {
+		t.Fatal("pure native page")
+	}
+	sourceHost := SessionSource{"codex", "orca", DigestTitle("host")}
+	row := SessionSighting{SessionID: "host", NativeID: "thread-1270", NativeScope: source.Scope, Revision: "later", Verified: true, State: "ready"}
+	if err := e.ObserveSessions(t.Context(), sourceHost, []SessionSighting{row}, nil); err != nil {
 		t.Fatal(err)
 	}
 	p := registryListRequest{View: "conversations"}
@@ -108,8 +117,12 @@ func TestRegistryConversationPageWithBackfill(t *testing.T) {
 	}
 	p.Before = first.Next
 	last := call[registryList](t, e, "records.sessions.list", p)
-	if last.Total != 51 || len(last.Items) != 1 || last.Next != nil || last.Items[0].SessionKey != "key-1270" {
+	if last.Total != 51 || len(last.Items) != 1 || last.Next != nil || last.Items[0].FirstSeenAt != 1 || last.Items[0].SessionKey == first.Items[49].SessionKey {
 		t.Fatal("page 2: lost the tied cursor")
+	}
+	detail := call[registryDetail](t, e, "records.sessions.detail", map[string]string{"sessionKey": "key-1270"})
+	if detail.Session.Entry != "orca" {
+		t.Fatal("native alias lost")
 	}
 	for _, q := range []struct {
 		view, query string

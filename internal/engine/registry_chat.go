@@ -47,7 +47,7 @@ func (e *Engine) RegisterVerifiedChat(ctx context.Context, source SessionSource,
 
 // Orca 的条件改名回读也标记 user。只有当前绑定上已提交且已回读的同名操作才算 ATM 的标题。
 func (e *Engine) ConfirmedChatTitle(ctx context.Context, source SessionSource, p SessionSighting, title string) bool {
-	if title == "" || e == nil {
+	if title == "" || e == nil || !source.valid() || p.NativeScope == "" || p.NativeID == "" || p.SessionID == "" {
 		return false
 	}
 	var confirmed bool
@@ -56,7 +56,7 @@ func (e *Engine) ConfirmedChatTitle(ctx context.Context, source SessionSource, p
  ON b.registry_id=r.id AND b.generation=r.generation AND b.ended_at IS NULL
  JOIN title_operations w ON w.session_id=b.native_id AND w.source_scope=b.scope AND w.write_token=r.session_key||':'||r.generation
  JOIN events ev ON w.op_id='orca:'||ev.id JOIN sessions s ON s.agent=ev.agent AND s.session_id=ev.session_id
- WHERE r.source_id=? AND r.source_session=? AND ev.orca_id=r.source_session AND ev.agent=r.agent
+ WHERE r.source_id=? AND r.source_session=? AND r.verified=1 AND ev.orca_id=r.source_session AND ev.revision=w.source_revision AND ev.agent=r.agent
  AND w.agent=r.agent AND w.session_id=? AND ev.session_id=w.session_id AND w.source_scope=?
  AND w.policy_id IN `+orcaChatPolicies+` AND w.claim_state='committed' AND w.ownership_state='atm_owned'
  AND w.write_started=1 AND w.write_receipt IN (2,3) AND w.readback_confirmed=1 AND ev.sync_status='synced'

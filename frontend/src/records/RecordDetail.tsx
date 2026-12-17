@@ -3,11 +3,10 @@ import { useEffect, useRef, useState } from 'react';
 import { errorText, isAbortError, rpc } from '../rpc';
 import { toast } from '../toast';
 import { copyTextToClipboard } from '../ui';
-import { formatCompactTime, fullTimeTooltip } from './messages';
 import { RecordAttemptsTable } from './RecordAttemptsTable';
 import { RecordBindingsList } from './RecordBindingsList';
 import { recoveryStatusBadge, recoveryStatusLabel } from './recoveryMessages';
-import { changeSourceLabel } from './sessionLabels';
+import { RecordChanges } from './RecordChanges';
 import {
   entryLabel,
   formatCompactTimeMs,
@@ -73,6 +72,12 @@ export function RecordDetail({
     loader(sessionKey, controller.signal).then(
       (res) => {
         if (controller.signal.aborted) return;
+        if (res.session.sessionKey !== sessionKey || res.session.generation !== fallbackSession.generation) {
+          setDetail(null);
+          setError('会话绑定已变化，请刷新记录。');
+          setLoading(false);
+          return;
+        }
         setDetail(res);
         setLoading(false);
         onSessionLoadedRef.current?.(res.session);
@@ -86,7 +91,7 @@ export function RecordDetail({
     return () => {
       controller.abort();
     };
-  }, [sessionKey, refreshTick, retrySeq]);
+  }, [sessionKey, fallbackSession.generation, refreshTick, retrySeq]);
 
   async function copyId(value: string) {
     const ok = await copyTextToClipboard(value);
@@ -266,30 +271,7 @@ export function RecordDetail({
 
       <RecordBindingsList bindings={bindings} copiedId={copiedId} onCopy={(value) => void copyId(value)} />
 
-      {changes.length > 0 && (
-        <section className="record-detail-section">
-          <h3 className="record-detail-heading">标题变更记录</h3>
-          <div className="record-change-list">
-            {changes.map((change) => (
-              <div className="record-change-row" key={change.id}>
-                <span className="record-change-flow">
-                  <span className="record-change-from">{change.from || '未命名'}</span>
-                  <span className="record-change-arrow" aria-hidden="true">→</span>
-                  <span className="record-change-to">{change.title}</span>
-                </span>
-                <span className="record-change-meta">
-                  <span>{changeSourceLabel(change)}</span>
-                  {change.at && (
-                    <time dateTime={change.at} title={fullTimeTooltip(change.at)}>
-                      {formatCompactTime(change.at)}
-                    </time>
-                  )}
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+      <RecordChanges changes={changes} />
 
       <RecordAttemptsTable attempts={attempts} />
     </div>

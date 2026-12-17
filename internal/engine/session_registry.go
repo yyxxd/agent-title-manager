@@ -46,6 +46,7 @@ type SessionSighting struct {
 	ObservedAt          int64
 	PreviousGeneration  int64
 	PreviousNativeScope string
+	ManualTitle         string
 }
 
 // SourceCoverage acknowledges one page. Its version is checked in the same
@@ -85,6 +86,9 @@ func validSighting(p SessionSighting) bool {
 	switch p.State {
 	case "discovered", "awaiting_content", "ready", "protected", "cancelled", "failed", "format_error", "identity_unverified":
 	default:
+		return false
+	}
+	if p.ManualTitle != "" && (!p.Verified || !p.Authoritative || p.NativeScope == "" || (p.Reason != "manual_lock" && p.State != "failed" && p.State != "cancelled") || !validString(p.ManualTitle, 2048)) {
 		return false
 	}
 	if !validRegistryReason(p.Reason) || !p.Verified && (p.NativeID != "" || p.NativeScope != "" || p.PreviousGeneration != 0 || p.PreviousNativeScope != "") ||
@@ -150,14 +154,14 @@ func storeSighting(ctx context.Context, tx *sql.Tx, source SessionSource, p Sess
 	}
 	var id, generation int64
 	err := tx.QueryRowContext(ctx, `INSERT INTO session_registry(session_key,agent,entry,source_id,source_session,
-		first_seen,last_seen,observed_at,historical,verified,revision,state,reason)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id,source_session) DO UPDATE SET
+		first_seen,last_seen,observed_at,historical,verified,revision,state,reason,manual_title)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id,source_session) DO UPDATE SET
 		last_seen=max(last_seen,excluded.last_seen), observed_at=excluded.observed_at, historical=excluded.historical,
-		verified=excluded.verified, revision=excluded.revision,state=excluded.state,reason=excluded.reason
+		verified=excluded.verified, revision=excluded.revision,state=excluded.state,reason=excluded.reason,manual_title=excluded.manual_title
 		WHERE (excluded.verified>=verified OR ?)
 		AND (excluded.historical<historical OR (excluded.historical=historical AND excluded.observed_at>=observed_at))
 		RETURNING id,generation`, rand.Text(), source.Agent, source.Entry, source.id(), p.SessionID,
-		now, now, p.ObservedAt, p.Historical, p.Verified, p.Revision, p.State, p.Reason, p.Authoritative).Scan(&id, &generation)
+		now, now, p.ObservedAt, p.Historical, p.Verified, p.Revision, p.State, p.Reason, p.ManualTitle, p.Authoritative).Scan(&id, &generation)
 	if errors.Is(err, sql.ErrNoRows) {
 		// A historical page may establish the first verified identity after a live sighting.
 		// Keep the live revision/state and refuse to replace a previously verified binding.

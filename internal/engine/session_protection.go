@@ -47,6 +47,9 @@ type ProtectionTarget struct {
 	SourceScope, ObservationVersion                  string
 }
 
+// 列表、读取解锁目标以及最终解除保护使用同一绑定条件。两次读取之间仍可能发生换绑。
+const unlockDestination = "e.orca_id=s.orca_id AND " + currentRegistryDestination
+
 func (e *Engine) protectionTarget(ctx context.Context, p idRequest) (ProtectionTarget, error) {
 	var target ProtectionTarget
 	err := e.db.QueryRowContext(ctx, `
@@ -58,9 +61,9 @@ func (e *Engine) protectionTarget(ctx context.Context, p idRequest) (ProtectionT
 				FROM events WHERE agent=s.agent AND session_id=s.session_id AND orca_id=s.orca_id
 				AND orca_id<>'' AND orca_base IS NOT NULL
 				ORDER BY CASE WHEN sync_status='synced' THEN updated ELSE created END DESC,rowid DESC LIMIT 1),
-			coalesce(o.scope,''),coalesce(o.version,'')
-		FROM sessions s JOIN events e USING(agent,session_id) LEFT JOIN ingress_observations o USING(agent,session_id)
-		WHERE e.id=? AND s.manual=1`, p.ID).
+			coalesce(source.scope,''),coalesce(source.version,'')
+		FROM sessions s JOIN events e USING(agent,session_id) LEFT JOIN ingress_observations source USING(agent,session_id)
+		WHERE e.id=? AND s.manual=1 AND `+unlockDestination, p.ID).
 		Scan(&target.Agent, &target.SessionID, &target.OrcaID, &target.Revision, &target.Epoch, &target.Baseline, &target.Locked,
 			&target.NativeHandle, &target.OrcaBaseline, &target.SourceScope, &target.ObservationVersion)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -90,6 +93,12 @@ func (e *Engine) releaseProtection(ctx context.Context, p protectionRelease) (ac
 	result, err := transact(ctx, e.db, func(tx *sql.Tx) (accepted, error) {
 		source, err := observationState(ctx, tx, p.Agent, p.SessionID)
 		if err != nil || source != (eventObservation{Version: p.ObservationVersion, Scope: p.SourceScope}) {
+			return accepted{}, err
+		}
+		var current bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions s JOIN events e USING(agent,session_id)
+    LEFT JOIN ingress_observations source USING(agent,session_id)
+    WHERE s.agent=? AND s.session_id=? AND s.orca_id=? AND `+unlockDestination+`)`, p.Agent, p.SessionID, p.OrcaID).Scan(&current); err != nil || !current {
 			return accepted{}, err
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE sessions SET title=?,orca_unlocked_base=?,manual=0,
@@ -131,9 +140,9 @@ func (e *Engine) releaseProtection(ctx context.Context, p protectionRelease) (ac
 			err = advanceObservation(ctx, tx, p.Agent, p.SessionID, "")
 		}
 		if err == nil {
-			_, err = tx.ExecContext(ctx, `UPDATE event_inbox SET status='skipped_protected',
+			_, err = tx.ExecContext(ctx, `UPDATE event_inbox AS ix SET status='skipped_protected',
 				error_code='superseded_by_unlock'||CASE WHEN error_code='' THEN '' ELSE ':'||error_code END,updated_at=?
-				WHERE agent=? AND session_id=? AND status IN ('received','queued','processing','retryable_failed')`, now, p.Agent, p.SessionID)
+				WHERE agent=? AND session_id=? AND status IN ('received','queued','processing','retryable_failed') AND `+registryInboxScope+`=?`, now, p.Agent, p.SessionID, p.SourceScope)
 		}
 		return accepted{Accepted: err == nil}, err
 	})

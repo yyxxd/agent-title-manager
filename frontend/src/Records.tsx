@@ -218,7 +218,7 @@ export function Records({
           <div className={`record-list ${records.loading ? 'is-updating' : ''}`}>
             {items.map((item) => (
               <RecordRow
-                key={item.sessionKey}
+                key={`${item.sessionKey}:${item.generation}`}
                 item={item}
                 expanded={expandedKey === item.sessionKey}
                 busy={action.busy}

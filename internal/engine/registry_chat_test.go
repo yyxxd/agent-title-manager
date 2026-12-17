@@ -90,6 +90,12 @@ func TestOnlyConfirmedCurrentChatCanSuppressAProtectedEcho(t *testing.T) {
 	if r := list(); r.OrcaTitle != goodTitle || r.InboxReason != "" || r.State != "ready" {
 		t.Fatalf("late echo hid successful write: %+v", r)
 	}
+	if _, err := e.db.Exec(`UPDATE session_registry SET revision='next-turn'`); err != nil {
+		t.Fatal(err)
+	}
+	if r := list(); r.OrcaTitle != goodTitle || r.OrcaStatus == "synced" {
+		t.Errorf("previous write lost or treated as current: %+v", r)
+	}
 	if _, err := e.db.Exec(`UPDATE event_inbox SET status='terminal_failed',error_code='external_forward_failed';UPDATE sessions SET protection_epoch=protection_epoch+1`); err != nil {
 		t.Fatal(err)
 	}
@@ -98,5 +104,32 @@ func TestOnlyConfirmedCurrentChatCanSuppressAProtectedEcho(t *testing.T) {
 	}
 	if e.ConfirmedChatTitle(t.Context(), source, p, goodTitle) {
 		t.Fatal("ownership survived protection change")
+	}
+}
+
+func TestRegistryAGYConfirmedChangeSurvivesLaterTurn(t *testing.T) {
+	e := engineAt(t, t.TempDir(), nil)
+	e.syncer = func(ctx context.Context, _, before, desired string) error {
+		intent, _ := OrcaChatSync(ctx)
+		sent, err := SendOrcaChatWrite(ctx, intent.Target, before, "auto", "", false, func() error { return nil })
+		if err != nil || !sent {
+			t.Fatal(sent, err)
+		}
+		return ConfirmOrcaChatReply(ctx, intent.Target, desired, "manual", "", false)
+	}
+	stageOrcaChat(t, e, "antigravity", OrcaChatOnly)
+	if worked, err := e.processSync(); !worked || err != nil {
+		t.Fatal(worked, err)
+	}
+	if _, err := e.db.Exec(`UPDATE session_registry SET revision='next-turn'`); err != nil {
+		t.Fatal(err)
+	}
+	got := call[registryList](t, e, "records.sessions.list", registryListRequest{View: "changes", Query: goodTitle})
+	if got.Total != 1 || got.Items[0].OrcaTitle != goodTitle || got.Items[0].OrcaStatus == "synced" || got.Items[0].NativeStatus != "not_synced" {
+		t.Fatal(got)
+	}
+	detail := call[registryDetail](t, e, "records.sessions.detail", map[string]string{"sessionKey": got.Items[0].SessionKey})
+	if len(detail.Changes) != 1 || detail.Changes[0].From != "Orca baseline" || detail.Changes[0].Title != goodTitle || detail.Changes[0].Side != "orca" {
+		t.Fatal("missing confirmed host history", detail.Changes)
 	}
 }

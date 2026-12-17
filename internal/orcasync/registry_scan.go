@@ -132,7 +132,7 @@ func (i *Integration) orcaRegistrySighting(ctx context.Context, core *engine.Eng
 	p := engine.SessionSighting{SessionID: id, ObservedAt: time.Now().UnixMilli(), Historical: r.LastTurn.At < startedAt, Authoritative: true,
 		State: "identity_unverified", Reason: "identity_conflict"}
 	chain := r.ProviderHandleChain
-	if r.Location.ExecutionHostID != "local" || len(chain) == 0 {
+	if r.Location.ExecutionHostID != "local" || len(chain) == 0 || r.LaunchedAccount.AccountHome != nil && *r.LaunchedAccount.AccountHome != r.AccountHome {
 		return p
 	}
 	native, scope := i.registryNativeBinding(ctx, path, source.Agent, r, chain[len(chain)-1].Handle)
@@ -161,6 +161,9 @@ func (i *Integration) orcaRegistrySighting(ctx context.Context, core *engine.Eng
 	p.State, p.Reason = "awaiting_content", "content_pending"
 	if r.ConversationNameSource == "user" && !core.ConfirmedChatTitle(ctx, source, p, r.ConversationName) {
 		p.State, p.Reason = "protected", "manual_lock"
+		if validTitle(r.ConversationName) && len(r.ConversationName) <= 2048 {
+			p.ManualTitle = r.ConversationName
+		}
 	}
 	switch strings.ToLower(r.LastTurn.Outcome) {
 	case "cancellation", "cancelled", "canceled", "aborted", "interrupted":
