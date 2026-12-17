@@ -121,7 +121,7 @@ async function readAntigravity() {
     const [user, reply] = turn.turns.slice(i, i + 2);
     if (user?.text === turn.user.text && reply?.text === turn.answer.text) return;
   }
-  return pairedRound(title, { revision: turn.revision, prompt: turn.user.text, reply: turn.answer.text, startedAt: turn.user.at, completedAt: turn.answer.at });
+  return pairedRound(title, { revision: turn.revision, prompt: turn.user.fullText ?? turn.user.text, reply: turn.answer.fullText ?? turn.answer.text, startedAt: turn.user.at, completedAt: turn.answer.at });
 }
 
 try {

@@ -30,13 +30,14 @@ func ordinaryChatName(agent string, r ordinaryNameFields, fresh bool) (origin, t
 
 type ordinaryChatRecord struct {
 	orcaRegistryRecord
-	Name                                   ordinaryNameFields `json:"-"`
-	CreatedAt, StartedAt                   int64
-	Turns                                  int
-	ProviderContextBoundary, LegacyAlias   json.RawMessage
-	Account, Workspace, Link, HostRevision string
-	NativeRevision, RoundContent           string
-	TitleRoot, TranscriptRoot              string
+	Name                                             ordinaryNameFields `json:"-"`
+	CreatedAt, StartedAt                             int64
+	Turns                                            int
+	ProviderContextBoundary, LegacyAlias, ForkedFrom json.RawMessage
+	initialNameProven                                bool
+	Account, Workspace, Link, HostRevision           string
+	NativeRevision, RoundContent                     string
+	TitleRoot, TranscriptRoot                        string
 }
 
 func (r ordinaryChatRecord) physicalID() string {
@@ -66,9 +67,15 @@ func readOrdinaryChatRecord(ctx context.Context, path, agent, id, native, scope 
 		return r, err
 	}
 	if agent == "antigravity" {
-		r.StartedAt, err = acpJournalStart(ctx, tx, id, native, r.LastTurn.At)
+		round, start, err := verifiedACPRound(ctx, tx, id, native, r.LastTurn.At, r.orcaRegistryRecord)
+		r.StartedAt = start
 		if err != nil || r.StartedAt < r.CreatedAt {
 			return r, ErrNativeStale
+		}
+		r.RoundContent = roundDigest(round.prompt, round.reply)
+		r.initialNameProven, err = round.provesInitialName(ctx, tx, r, native)
+		if err != nil {
+			return r, err
 		}
 	}
 	if agent != "codex" {
@@ -83,6 +90,16 @@ func readOrdinaryChatRecord(ctx context.Context, path, agent, id, native, scope 
 		return r, ErrNativeStale
 	}
 	r.NativeRevision = settled.revision
+	if r.Turns == 1 && len(r.Name.ConversationName) > 0 && len(r.Name.ConversationNameSource) == 0 {
+		round, err := readJournalRound(ctx, tx, id, r.LastTurn.At)
+		if err != nil {
+			return r, err
+		}
+		r.initialNameProven, err = round.provesInitialName(ctx, tx, r, native)
+		if err != nil {
+			return r, err
+		}
+	}
 	return r, tx.Commit()
 }
 
@@ -103,6 +120,9 @@ func decodeOrdinaryChatRecord(raw []byte, r *ordinaryChatRecord, path, agent, id
 	h := r.ProviderHandleChain[0].Handle
 	l := identity.ProviderHandleChain[0]
 	r.Account, r.Workspace, r.Link = r.AccountHome.Path, identity.Location.WorkspaceID, l.LinkID
+	if launched := r.LaunchedAccount.AccountHome; launched != nil && (*launched != r.AccountHome) {
+		return ErrNativeStale
+	}
 	if !ordinaryHandleMatches(agent, native, h) ||
 		l.Origin != "created" || !validOrdinaryWorkspace(r.Location.WorkspaceKind, r.Workspace) || !sessionID.MatchString(r.Link) {
 		return ErrNativeStale
@@ -110,7 +130,7 @@ func decodeOrdinaryChatRecord(raw []byte, r *ordinaryChatRecord, path, agent, id
 	if err := r.bindAccount(path, agent, native, scope); err != nil {
 		return err
 	}
-	if agent != "codex" {
+	if agent == "claude" {
 		r.RoundContent = roundDigest(r.LastTurn.Prompt, r.LastTurn.Reply)
 		if r.RoundContent == "" {
 			return ErrNativePending

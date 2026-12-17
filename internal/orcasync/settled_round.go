@@ -18,9 +18,7 @@ func roundDigest(prompt, reply string) string {
 }
 
 // AGY 的 created_at 是生成开始时间。宿主完成时间必须唯一对应同一原生会话的成功回合。
-func acpJournalStart(ctx context.Context, q interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, orca, native string, at int64) (int64, error) {
+func acpJournalStart(ctx context.Context, q journalReader, orca, native string, at int64) (int64, error) {
 	var turn string
 	var raw []byte
 	var count int
@@ -50,13 +48,21 @@ func (s *settlement) verifyRound(ctx context.Context, db *sql.DB, r orcaRegistry
 	if r.LastTurn.Prompt == "" && r.LastTurn.Reply == "" {
 		return true
 	}
-	s.RoundContent = roundDigest(r.LastTurn.Prompt, r.LastTurn.Reply)
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback()
+	round, start, err := verifiedACPRound(ctx, tx, s.Orca, s.Native, s.At, r)
+	if err != nil {
+		return false
+	}
+	s.StartedAt = start
+	s.RoundContent = roundDigest(round.prompt, round.reply)
 	if s.RoundContent == "" {
 		return false
 	}
-	var err error
-	s.StartedAt, err = acpJournalStart(ctx, db, s.Orca, s.Native, s.At)
-	return err == nil
+	return tx.Commit() == nil
 }
 
 type settlement struct {

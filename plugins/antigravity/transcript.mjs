@@ -17,7 +17,7 @@ function clean(value) {
     "skills_instructions", "app-context"]) {
     cleaned = cleaned.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, "gi"), "");
   }
-  return cleaned.trim().slice(0, 1500);
+  return cleaned.trim();
 }
 
 const slashCommands = new Set(["/help", "/clear", "/reset", "/exit", "/quit"]);
@@ -167,13 +167,15 @@ function collect(identified, limit, head = false) {
     const step = Number.isSafeInteger(row.step_index) ? row.step_index : undefined;
     const metadata = { step, at: Date.parse(row.created_at) || undefined };
     if (row.type === "USER_INPUT" && row.source === "USER_EXPLICIT") {
-      const text = clean(row.content);
-      rows.push({ ...metadata, role: "user", text: finished && !slashCommands.has(text.toLowerCase()) ? text : "",
+      const fullText = clean(row.content);
+      const text = fullText.slice(0, 1500);
+      rows.push({ ...metadata, fullText, role: "user", text: finished && !slashCommands.has(text.toLowerCase()) ? text : "",
         confirmation: isTextConfirmation(text), media: Array.isArray(row.media) && row.media.length > 0, tools });
       partial = false;
     } else if (row.type === "PLANNER_RESPONSE" && row.source === "MODEL") {
-      const text = clean(row.content);
-      rows.push(finished && !tools && text ? { ...metadata, role: "assistant", text } : { role: "boundary" });
+      const fullText = clean(row.content);
+      const text = fullText.slice(0, 1500);
+      rows.push(finished && !tools && text ? { ...metadata, fullText, role: "assistant", text } : { role: "boundary" });
     } else if (row.source === "MODEL" || row.type === "ERROR_MESSAGE") {
       rows.push({ role: "boundary" });
     }

@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
-import { identify, snapshot, originalGoal, waitSnapshot } from "../antigravity/transcript.mjs";
+import { completedTurn, identify, snapshot, originalGoal, waitSnapshot } from "../antigravity/transcript.mjs";
 import { readTitle, writeTitle } from "../antigravity/annotations.mjs";
 import { handleAntigravity } from "../antigravity/index.mjs";
 
@@ -27,6 +27,21 @@ test("Antigravity transcript extracts request and title origin", async t => {
   assert.equal(originalGoal(f.identified), "修复标题");
   assert.equal(snapshot(f.identified).titleOrigin, "auto");
   assert.equal(snapshot(f.identified).confirmationOnly, false);
+});
+
+test("Antigravity verifies unabridged content without adding it to the naming snapshot", async t => {
+  const prefix = "长".repeat(1500);
+  const f = await fixture(t, [
+    { type: "USER_INPUT", source: "USER_EXPLICIT", step_index: 1, content: prefix + "问题末尾" },
+    { type: "PLANNER_RESPONSE", source: "MODEL", step_index: 2, content: prefix + "回答末尾" },
+  ]);
+  const turn = completedTurn(f.identified);
+  assert.equal(turn.user.fullText, prefix + "问题末尾");
+  assert.equal(turn.answer.fullText, prefix + "回答末尾");
+  const state = snapshot(f.identified);
+  assert.equal(state.revision, turn.revision);
+  assert.equal(state.turns.length, 2);
+  assert.doesNotMatch(JSON.stringify(state), /fullText|末尾/);
 });
 
 test("Antigravity confirmationOnly requires a later pure confirmation", async t => {

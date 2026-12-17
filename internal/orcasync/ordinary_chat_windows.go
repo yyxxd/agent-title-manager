@@ -86,10 +86,10 @@ func openOrdinaryChat(ctx context.Context, agent, id, native, scope string, name
 			if origin == titleUnknown && len(row.Name.ConversationNameSource) == 0 && len(row.Name.CustomLabel) == 0 {
 				candidate := row.witnessedName()
 				proven, providerProven := names.proof(p.incarnation, time.Now(), candidate)
-				if proven {
+				if proven || row.initialNameProven {
 					origin, title = titleAuto, candidate.title
 				}
-				if providerProven && candidate.providerID == native {
+				if (providerProven || row.initialNameProven) && candidate.providerID == native {
 					providerBaseline = candidate.providerTitle
 				}
 			}

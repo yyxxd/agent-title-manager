@@ -25,7 +25,7 @@ function match(row, since) {
     const digest = text => createHash("sha256").update(text.trim()).digest("hex");
     // AGY created_at is truncated to whole seconds. Compare at the recorded precision.
     if (!turn.user.at || turn.user.at > turn.answer.at || turn.truncated || Math.floor(turn.user.at / 1000) < Math.floor(row.startedAt / 1000) || turn.answer.at > row.at ||
-        digest(turn.user.text) + digest(turn.answer.text) !== row.roundContent) return;
+        digest(turn.user.fullText ?? turn.user.text) + digest(turn.answer.fullText ?? turn.answer.text) !== row.roundContent) return;
   } else if (Math.abs(turn.answer.at - row.at) > 5000) return;
   const state = snapshot(identified);
   if (state?.revision === turn.revision) return { identified, state };

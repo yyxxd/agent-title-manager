@@ -101,16 +101,11 @@ func TestDelayedACPContentBoundToJournal(t *testing.T) {
 		id := fmt.Sprintf("host-session-%d", n)
 		native := fmt.Sprintf("b68b5391-bfed-45ae-948e-259bb4abf01%d", n)
 		putACPFixture(t, db, filepath.Join(home, "antigravity-cli"), home, id, native, "", at)
-		_, err := db.Exec(`CREATE TABLE IF NOT EXISTS journal_items(session_id TEXT,kind TEXT,lifecycle_state TEXT,provider_turn_id TEXT,turn_completed_at INTEGER,payload_json TEXT);
-    UPDATE agent_session_records SET record_json=json_set(record_json,'$.lastTurn.at',?,'$.lastTurn.prompt','request','$.lastTurn.reply','answer') WHERE session_id=?`, now.UnixMilli(), id)
+		_, err := db.Exec(`UPDATE agent_session_records SET record_json=json_set(record_json,'$.lastTurn.at',?,'$.lastTurn.prompt','request','$.lastTurn.reply','answer') WHERE session_id=?`, now.UnixMilli(), id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = db.Exec(`INSERT INTO journal_items VALUES(?,'turn','completed',?,?,json_object('body',json_object('kind','turn','state','completed','outcome','success','startedAt',?,'completedAt',?,'turnId',?)))`,
-			id, "p:"+native+":prompt%3Aabc", now.UnixMilli(), at.Add(-time.Second).UnixMilli(), now.UnixMilli(), "p:"+native+":prompt%3Aabc")
-		if err != nil {
-			t.Fatal(err)
-		}
+		putJournalRound(t, db, id, "p:"+native+":prompt%3Aabc", "request", "answer", at.Add(-time.Second).UnixMilli(), now.UnixMilli())
 		i := Integration{Enabled: alwaysEnabled}
 		page, err := i.readACPSettlementPage(t.Context(), settlementQuery{Since: at.Add(-time.Minute).UnixMilli(), Only: id, Limit: 1})
 		if err != nil || len(page.Rows) != 1 {
