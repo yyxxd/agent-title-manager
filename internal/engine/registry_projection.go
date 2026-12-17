@@ -102,7 +102,27 @@ WITH scoped AS MATERIALIZED (
             AND echo.agent=r.agent AND echo.session_id=r.scoped_id AND echo.error_code='external_forward_failed'
             AND CASE WHEN json_valid(echo.payload_json) THEN json_extract(echo.payload_json,'$.revision')=chat_event.revision
                 AND json_extract(echo.payload_json,'$.observation.scope')=r.scoped_account END)
-            THEN 'completed' ELSE coalesce(recovery.phase,'') END AS recovery_status,
+            THEN 'completed'
+		-- 补采拿到旧名后，当前轮已由另一入口确认写入。仅去掉同一次观察的过期保护提示。
+		WHEN recovery.phase='protected' AND r.entry='orca' AND r.discovered_state='ready' AND r.manual_title=''
+			AND recovery.native_id=r.scoped_id AND recovery.native_scope=r.scoped_account AND recovery.token<>''
+			AND write.op_id=previous.op_id AND chat_event.id=e.id AND e.revision=s.revision AND e.orca_id=s.orca_id
+			AND s.manual=0 AND s.protection_reason='' AND write.protection_epoch=s.protection_epoch
+			AND write.after_title=s.orca_managed AND e.title=write.after_title AND pending.op_id IS NULL
+			AND write.source_version<>'' AND write.source_version=source.version AND EXISTS(
+				SELECT 1 FROM event_inbox echo WHERE echo.idempotency_key=recovery.inbox_key
+				AND echo.agent=r.agent AND echo.session_id=r.scoped_id AND echo.status='skipped_protected'
+				AND echo.error_code='conditional_write_unavailable' AND echo.created_at BETWEEN write.created_at AND write.updated_at
+				AND CASE WHEN json_valid(echo.payload_json) THEN json_extract(echo.payload_json,'$.revision')=e.revision
+					AND json_extract(echo.payload_json,'$.recoveryToken')=recovery.token
+					AND json_extract(echo.payload_json,'$.agent')=r.agent AND json_extract(echo.payload_json,'$.sessionId')=r.scoped_id
+					AND json_extract(echo.payload_json,'$.hostSessionHint')=e.orca_id
+					AND json_extract(echo.payload_json,'$.sourceScope')=r.scoped_account
+					AND json_extract(echo.payload_json,'$.observation.scope')=r.scoped_account
+					AND json_extract(echo.payload_json,'$.observation.version')=write.source_version
+					AND json_extract(echo.payload_json,'$.protectionEpoch')=s.protection_epoch
+					AND json_extract(echo.payload_json,'$.currentTitle')=e.base AND json_extract(echo.payload_json,'$.titleOrigin')='unknown' END)
+			THEN '' ELSE coalesce(recovery.phase,'') END AS recovery_status,
 		CASE WHEN s.protection_reason IS NULL THEN '' ELSE s.protection_reason END AS protection,
 		coalesce(s.title,'') AS title,CASE WHEN incoming.status IN ('terminal_failed','skipped_protected') THEN incoming.error_code ELSE '' END AS inbox_reason,
 		(coalesce(s.manual,0) OR (pending.op_id IS NULL AND r.verified AND (r.discovered_reason='manual_lock' OR r.manual_title<>'')) OR EXISTS(SELECT 1 FROM represented h JOIN sessions hs
