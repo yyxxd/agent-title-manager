@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -20,6 +21,18 @@ func makePrompt(p submission) ([]byte, error) {
 	if !hasUser && goal == "" {
 		return nil, nil
 	}
+	// 只改送给模型的副本，原始收件、轮次指纹和条件写的旧名保持不变。
+	if p.TurnCount == 1 && p.OrcaOrigin == "auto" && p.TitleOrigin != "manual" &&
+		len(turns) == 2 && turns[0].Role == "user" && turns[1].Role == "assistant" &&
+		(goal == "" || goal == turns[0].Text) && !strings.Contains(p.CurrentTitle, "｜") {
+		if question := explanationTask.ReplaceAllString(turns[0].Text, "$1$2$3"); question != turns[0].Text {
+			turns[0].Text = question
+			if goal != "" {
+				goal = question
+			}
+			p.CurrentTitle = ""
+		}
+	}
 	hint, _ := inspectProject(p.Project)
 	return json.Marshal(struct {
 		Turns        []turn `json:"recent_turns"`
@@ -28,6 +41,15 @@ func makePrompt(p submission) ([]byte, error) {
 		ProjectHint  string `json:"project_hint,omitempty"`
 	}{turns, goal, p.CurrentTitle, hint})
 }
+
+// 只识别独立的定义或原因提问。操作方法、条件判断和多句材料不作推断。
+const answerInstruction = `请?(?:(?:不用|不使用|不要用|不要使用|不要调用|不调用|无需使用)(?:任何)?工具|不要联网)`
+const explanationSubject = `[^，,。！!？?；;\r\n]+`
+
+var explanationTask = regexp.MustCompile(
+	`^(?:` + answerInstruction + `[，,。] *)?(请?)(?:(?:只|仅)?用?一句话)?` +
+		`((?:说明|解释|简述)(?:(?:为什么|为何|什么是|何为)` + explanationSubject + `|` + explanationSubject + `的(?:原因|成因|原理|定义)))` +
+		`(?:[，,。] *` + answerInstruction + `)?([。！!？?]?)$`)
 
 func recentTurns(input []turn) ([]turn, bool) {
 	turns := make([]turn, 0, min(10, len(input)))
