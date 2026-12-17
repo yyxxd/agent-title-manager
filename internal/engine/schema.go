@@ -125,12 +125,6 @@ PRAGMA user_version=12;`
 
 const schemaVersion = 30
 
-const schemaV30 = `ALTER TABLE session_registration_bindings ADD COLUMN pi_account TEXT NOT NULL DEFAULT '';
-PRAGMA user_version=30;`
-
-const schemaV29 = `ALTER TABLE session_registry ADD COLUMN manual_title TEXT NOT NULL DEFAULT '';
-PRAGMA user_version=29;`
-
 const schemaV28 = `ALTER TABLE title_operations ADD COLUMN host_revision TEXT NOT NULL DEFAULT '';
 PRAGMA user_version=28;`
 

@@ -57,3 +57,9 @@ CREATE TABLE session_reconciles (
 );
 CREATE UNIQUE INDEX session_reconciles_pending ON session_reconciles(source_id) WHERE status IN ('queued','running');
 PRAGMA user_version=25;`
+
+const schemaV29 = `ALTER TABLE session_registry ADD COLUMN manual_title TEXT NOT NULL DEFAULT '';
+PRAGMA user_version=29;`
+
+const schemaV30 = `ALTER TABLE session_registration_bindings ADD COLUMN pi_account TEXT NOT NULL DEFAULT '';
+PRAGMA user_version=30;`

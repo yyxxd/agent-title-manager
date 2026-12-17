@@ -283,21 +283,3 @@ func (i *Integration) registryNativeBinding(ctx context.Context, path, agent str
 	}
 	return native, nativeScopeDigest(account)
 }
-
-func registryPiFile(h registryHandle) string {
-	if h.Transport == "jsonl-rpc" {
-		if h.Agent != "pi" || h.NativeID == "" ||
-			h.SessionFile != "" && !samePath(h.NativeID, h.SessionFile) ||
-			h.SessionFilePath != "" && !samePath(h.NativeID, h.SessionFilePath) {
-			return ""
-		}
-		return h.NativeID
-	}
-	if h.SessionFile == "" {
-		return h.SessionFilePath
-	}
-	if h.SessionFilePath == "" || samePath(h.SessionFile, h.SessionFilePath) {
-		return h.SessionFile
-	}
-	return ""
-}
