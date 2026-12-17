@@ -103,6 +103,29 @@ func checkPresetRequest(t *testing.T, request chatRequest, settings Settings, pa
 	}
 }
 
+func TestJudgmentPromptKeepsQuestionAndPolarity(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"水银属于金属吗？", "是。"},
+		{"这份借阅说明能直接充当馆员处理图书遗失赔偿的操作手册吗？", "不能。"},
+		{"这个预算是否足够修桥？", "目前还无法确定。"},
+		{"不装电池时能否保存设置？", "不能。"},
+	} {
+		p := event("question", "")
+		p.Turns = []turn{{"user", pair[0]}, {"assistant", pair[1]}}
+		payload, err := makePrompt(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, limit := range []int{shortTitleLength, detailedTitleLength} {
+			policy, input, err := providerPrompt(payload, limit, nil)
+			if err != nil || !strings.Contains(string(input), pair[0]) || !strings.Contains(string(input), pair[1]) ||
+				!strings.Contains(policy, "中性") || !strings.Contains(policy, "否定条件") {
+				t.Errorf("missing neutral question guidance for %q, limit %d: %v", pair[0], limit, err)
+			}
+		}
+	}
+}
+
 func TestTitlePresetValidationBoundaries(t *testing.T) {
 	const prefix = "⚙️ 代理｜"
 	for _, limit := range []int{shortTitleLength, detailedTitleLength} {
