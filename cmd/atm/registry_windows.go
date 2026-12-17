@@ -12,7 +12,7 @@ import (
 	"github.com/yyxxd/agent-title-manager/internal/pluginmgr"
 )
 
-func startSessionRegistry(ctx context.Context, core *engine.Engine, plugins *pluginmgr.Manager, orca *orcasync.Integration) {
+func sessionRegistrySources(core *engine.Engine, plugins *pluginmgr.Manager, orca *orcasync.Integration) []desktop.RegistrySource {
 	sources := []desktop.RegistrySource{}
 	seen := make(map[engine.SessionSource]bool)
 	for _, root := range pluginmgr.NativeRegistryRoots() {
@@ -29,7 +29,7 @@ func startSessionRegistry(ctx context.Context, core *engine.Engine, plugins *plu
 			sources = append(sources, orcaRegistrySource(core, plugins, orca, source))
 		}
 	}
-	desktop.RunRegistrySources(ctx, core, sources)
+	return sources
 }
 
 func orcaRegistrySource(core *engine.Engine, plugins *pluginmgr.Manager, orca *orcasync.Integration,

@@ -10,6 +10,20 @@ import (
 	"time"
 )
 
+// 与观察器共用只创建一次的起点。观察器稍后启动或应用重开时不得前移时间界线。
+func (i *Integration) StartSettlement(agent string) error {
+	provider := agent
+	switch agent {
+	case "antigravity":
+		provider = "acp"
+	case "codex":
+	default:
+		return nil
+	}
+	_, err := settlementStart(i.ObserverProfile, provider, orcaDatabase(), time.Now())
+	return err
+}
+
 func settlementStart(profile, provider, source string, now time.Time) (int64, error) {
 	if profile == "" {
 		return now.UnixMilli(), nil
