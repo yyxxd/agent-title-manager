@@ -91,7 +91,7 @@ async function restoreAntigravity(rows) {
   const eligible = await eligibility();
   if (eligible?.scopeUnverified) return false;
   if (eligible?.locked) return true;
-  const state = snapshot(identified);
+  const state = snapshot(identified, {}, turn);
   if (state?.revision !== turn.revision) return false;
   return processTurn({}, identified, state, rpc, {
     waitCandidate: (call, resume, options) => api.waitCandidate(call, resume, { ...options, timeout: 1800 }),

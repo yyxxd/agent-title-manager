@@ -27,7 +27,7 @@ function match(row, since) {
     if (!turn.user.at || turn.user.at > turn.answer.at || turn.truncated || Math.floor(turn.user.at / 1000) < Math.floor(row.startedAt / 1000) || turn.answer.at > row.at ||
         digest(turn.user.fullText ?? turn.user.text) + digest(turn.answer.fullText ?? turn.answer.text) !== row.roundContent) return;
   } else if (Math.abs(turn.answer.at - row.at) > 5000) return;
-  const state = snapshot(identified);
+  const state = snapshot(identified, {}, turn);
   if (state?.revision === turn.revision) return { identified, state };
 }
 

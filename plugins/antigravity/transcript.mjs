@@ -21,6 +21,18 @@ function clean(value) {
 }
 
 const slashCommands = new Set(["/help", "/clear", "/reset", "/exit", "/quit"]);
+const turnLimit = 1500;
+
+// 在清理元数据之后按各自的预算从原文一次取样。用独立行标识省略，
+// 两端都不切开 UTF-16 代理对，标识本身也计入预算。
+function userExcerpt(text, limit) {
+  if (text.length <= limit) return text;
+  const omission = "\n…\n";
+  const head = Math.floor((limit - omission.length) / 2);
+  const tail = limit - omission.length - head;
+  return text.slice(0, head).replace(/[\uD800-\uDBFF]$/, "") + omission +
+    text.slice(-tail).replace(/^[\uDC00-\uDFFF]/, "");
+}
 
 export function identify(input, dataDir) {
   const id = input?.conversationId ?? input?.conversation_id;
@@ -168,13 +180,13 @@ function collect(identified, limit, head = false) {
     const metadata = { step, at: Date.parse(row.created_at) || undefined };
     if (row.type === "USER_INPUT" && row.source === "USER_EXPLICIT") {
       const fullText = clean(row.content);
-      const text = fullText.slice(0, 1500);
+      const text = userExcerpt(fullText, turnLimit);
       rows.push({ ...metadata, fullText, role: "user", text: finished && !slashCommands.has(text.toLowerCase()) ? text : "",
         confirmation: isTextConfirmation(text), media: Array.isArray(row.media) && row.media.length > 0, tools });
       partial = false;
     } else if (row.type === "PLANNER_RESPONSE" && row.source === "MODEL") {
       const fullText = clean(row.content);
-      const text = fullText.slice(0, 1500);
+      const text = fullText.slice(0, turnLimit);
       rows.push(finished && !tools && text ? { ...metadata, fullText, role: "assistant", text } : { role: "boundary" });
     } else if (row.source === "MODEL" || row.type === "ERROR_MESSAGE") {
       rows.push({ role: "boundary" });
@@ -184,7 +196,8 @@ function collect(identified, limit, head = false) {
 }
 
 export function originalGoal(identified) {
-  return collect(identified, 256 * 1024, true).rows.find(row => row.role === "user" && row.text)?.text;
+  const first = collect(identified, 256 * 1024, true).rows.find(row => row.role === "user" && row.text);
+  return first && userExcerpt(first.fullText, 800);
 }
 
 export function readObservedTitle(identified) {
@@ -208,7 +221,8 @@ export function completedTurn(identified) {
     if (rows[i].role === "assistant" && follows(user, rows[i])) answer = rows[i];
   }
   if (partial || !user?.text || !answer || !follows(user, answer)) return;
-  const id = fingerprint(user.step, user.at, user.text, answer.step, answer.at, answer.text);
+  // 保持旧事件的幂等键，避免仅因升级摘要格式就重放已完成回合。
+  const id = fingerprint(user.step, user.at, user.fullText.slice(0, turnLimit), answer.step, answer.at, answer.text);
   // 每个历史回合最多保留一条回复；工具调用前的中间答复不加入上下文。
   const totalUserTurns = rows.filter(row => row.role === "user" && row.text).length;
   const turns = [];
@@ -230,9 +244,11 @@ export function completedTurn(identified) {
     turns: recentTurns(turns.map(({ role, text }) => ({ role, text }))), confirmationOnly };
 }
 
-export function snapshot(identified, input = {}) {
+export function snapshot(identified, input = {}, verified) {
   const turn = completedTurn(identified);
   if (!turn) return;
+  if (verified && (verified.revision !== turn.revision || verified.user.fullText !== turn.user.fullText ||
+      verified.answer.fullText !== turn.answer.fullText)) return;
   const currentTitle = readObservedTitle(identified);
   return { agent: "antigravity", sessionId: identified.sessionId, currentTitle,
     titleOrigin: currentTitle ? "unknown" : "auto",

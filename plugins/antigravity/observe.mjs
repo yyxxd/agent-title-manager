@@ -36,7 +36,7 @@ export function matchDesktopSettlement(root, row, since) {
   const turn = completedTurn(identified);
   if (!turn?.answer.at || turn.answer.at <= since || turn.answer.step === undefined ||
       row.steps <= turn.answer.step || !Number.isInteger(row.userStep) || row.userStep < 0 || row.userStep !== turn.user.step) return;
-  const state = snapshot(identified);
+  const state = snapshot(identified, {}, turn);
   if (state?.revision === turn.revision) return { identified, state };
 }
 
