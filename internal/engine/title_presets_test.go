@@ -119,7 +119,7 @@ func TestJudgmentPromptKeepsQuestionAndPolarity(t *testing.T) {
 		for _, limit := range []int{shortTitleLength, detailedTitleLength} {
 			policy, input, err := providerPrompt(payload, limit, nil)
 			if err != nil || !strings.Contains(string(input), pair[0]) || !strings.Contains(string(input), pair[1]) ||
-				!strings.Contains(policy, "中性") || !strings.Contains(policy, "否定条件") {
+				!strings.Contains(policy, "中性") || !strings.Contains(policy, "否定条件") || !strings.Contains(policy, "不能省掉「否」或「性」") {
 				t.Errorf("missing neutral question guidance for %q, limit %d: %v", pair[0], limit, err)
 			}
 		}
