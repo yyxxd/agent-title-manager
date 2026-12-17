@@ -3,8 +3,19 @@ package engine
 import "testing"
 
 func TestConfirmedChatRecoveryEcho(t *testing.T) {
+	// 同一个旧观察版本送达两个入口。接纳第一份后，收件事务推进观察版本，
+	// 模型结束时才登记写入版本。用真实已接纳的收件构造另一入口的补采。
+	const priorObservation = `UPDATE event_inbox AS echo SET
+		payload_json=(SELECT json_set(i.payload_json,'$.recoveryToken','receipt','$.hostSessionHint',e.orca_id)
+			FROM event_inbox i JOIN events e ON e.session_id=i.session_id AND e.revision=json_extract(i.payload_json,'$.revision')
+			WHERE i.status='applied' AND e.orca_origin='manual'),
+		created_at=updated_at-3028,updated_at=updated_at-510 WHERE idempotency_key='echo';`
 	for _, tc := range []struct{ name, mutate, want string }{
 		{"same-round", "", ""},
+		{"shared-prior-observation", priorObservation, ""},
+		{"prior-different-input", priorObservation + "UPDATE event_inbox SET payload_json=json_set(payload_json,'$.turns[0].text','另一问题') WHERE idempotency_key='echo'", "protected"},
+		{"prior-not-accepted", priorObservation + "UPDATE event_inbox SET status='queued' WHERE status='applied'", "protected"},
+		{"prior-wrong-version", priorObservation + "UPDATE event_inbox SET payload_json=json_set(payload_json,'$.observation.version','other') WHERE idempotency_key='echo'", "protected"},
 		{"real-lock", "UPDATE sessions SET manual=1,protection_reason='manual_locked'", "protected"},
 		{"host-lock", "UPDATE session_registry SET state='protected',reason='manual_lock',manual_title='人工固定'", "protected"},
 		{"different-account", "UPDATE session_recovery_attempts SET native_scope='other'", "protected"},

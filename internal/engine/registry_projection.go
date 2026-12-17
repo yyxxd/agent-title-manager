@@ -120,7 +120,17 @@ WITH scoped AS MATERIALIZED (
 					AND json_extract(echo.payload_json,'$.hostSessionHint')=e.orca_id
 					AND json_extract(echo.payload_json,'$.sourceScope')=r.scoped_account
 					AND json_extract(echo.payload_json,'$.observation.scope')=r.scoped_account
-					AND json_extract(echo.payload_json,'$.observation.version')=write.source_version
+					AND (json_extract(echo.payload_json,'$.observation.version')=write.source_version OR (
+						-- 同时到达的两个入口都可能读到入箱前版本。须有与当前事件一起接纳的完整同版本输入。
+						json_extract(echo.payload_json,'$.observation.version')<>'' AND json_array_length(echo.payload_json,'$.turns')>0
+						AND EXISTS(SELECT 1 FROM event_inbox admitted
+							WHERE admitted.agent=echo.agent AND admitted.session_id=echo.session_id
+							AND admitted.status='applied' AND admitted.error_code='' AND admitted.created_at<=e.created
+							AND admitted.updated_at BETWEEN e.created AND write.updated_at
+							AND CASE WHEN json_valid(admitted.payload_json) THEN
+								coalesce(json_extract(admitted.payload_json,'$.hostSessionHint'),'') IN ('',e.orca_id)
+								AND json_remove(admitted.payload_json,'$.hostSessionHint','$.recoveryToken')
+									=json_remove(echo.payload_json,'$.hostSessionHint','$.recoveryToken') END)))
 					AND json_extract(echo.payload_json,'$.protectionEpoch')=s.protection_epoch
 					AND json_extract(echo.payload_json,'$.currentTitle') IN (e.base,s.title)
 					AND json_extract(echo.payload_json,'$.titleOrigin')='unknown' END)
