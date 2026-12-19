@@ -232,7 +232,6 @@ func (e *Engine) registrySessionDetail(ctx context.Context, key string) (registr
 		if err != nil {
 			return value, err
 		}
-		defer rows.Close()
 		seen := map[string]bool{r.namingID: true, "": true}
 		for rows.Next() {
 			var b registryBinding
@@ -247,6 +246,12 @@ func (e *Engine) registrySessionDetail(ctx context.Context, key string) (registr
 			}
 		}
 		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return value, err
+		}
+		// modernc SQLite may retain the read cursor's b-tree lock until Close.
+		// Release it before issuing the change/history queries on this tx.
+		if err := rows.Close(); err != nil {
 			return value, err
 		}
 		if err := listChanges(ctx, tx, time.Local, changes); err != nil {

@@ -17,13 +17,33 @@ func waitCLIOutput(cmd *exec.Cmd, out *bytes.Buffer) ([]byte, error) {
 	err := cmd.Wait()
 	raw := out.Bytes()
 	if err == exec.ErrWaitDelay && cmd.ProcessState.Success() {
+		// A launcher can leave stdout inherited by a short-lived descendant.
+		// Decode exactly one complete JSON frame.  Harness/status text after the
+		// frame is ignored, while another JSON-looking frame is rejected so an
+		// extra or truncated response can never be accepted as success.
+		var frameBytes json.RawMessage
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		if dec.Decode(&frameBytes) != nil {
+			return raw, err
+		}
+		var tail []byte
+		if dec.More() {
+			return raw, err
+		}
+		offset := dec.InputOffset()
+		if offset < int64(len(raw)) {
+			tail = bytes.TrimSpace(raw[offset:])
+			if len(tail) > 0 && (tail[0] == '{' || tail[0] == '[') {
+				return raw, err
+			}
+		}
 		var frame struct {
 			OK     bool
 			Result json.RawMessage
 			Meta   struct{ RuntimeID string } `json:"_meta"`
 		}
-		if json.Unmarshal(raw, &frame) == nil && frame.OK && frame.Meta.RuntimeID != "" && len(frame.Result) > 0 && !bytes.Equal(frame.Result, []byte("null")) {
-			return raw, nil
+		if json.Unmarshal(frameBytes, &frame) == nil && frame.OK && frame.Meta.RuntimeID != "" && len(frame.Result) > 0 && !bytes.Equal(frame.Result, []byte("null")) {
+			return frameBytes, nil
 		}
 	}
 	return raw, err

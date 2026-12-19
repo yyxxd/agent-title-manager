@@ -190,3 +190,28 @@ func TestProtectedChatAfterConfirmedWrite(t *testing.T) {
 		}
 	}
 }
+
+// A detail scan must release its binding cursor before reading the history on
+// the same SQLite transaction. This is especially important under -race where
+// the settlement observer can be scanning the same database concurrently.
+func TestRegistrySessionDetailReleasesBindingCursor(t *testing.T) {
+	e, _ := chatTestEngine(t)
+	p, b := chatFixture(t, e, "antigravity", "cursor", "A")
+	submitProven(t, e, p, b)
+	if got := waitChatDecision(t, e, p); got.Status != "orca_candidate" {
+		t.Fatal(got)
+	}
+	if worked, err := e.processSync(); !worked || err != nil {
+		t.Fatal(worked, err)
+	}
+	list := call[registryList](t, e, "records.sessions.list", registryListRequest{View: "conversations"})
+	if list.Total != 1 {
+		t.Fatal(list)
+	}
+	for range 20 {
+		detail := call[registryDetail](t, e, "records.sessions.detail", map[string]string{"sessionKey": list.Items[0].SessionKey})
+		if detail.Session.EventID != list.Items[0].EventID || len(detail.Changes) == 0 {
+			t.Fatalf("detail lost history: %+v", detail)
+		}
+	}
+}
