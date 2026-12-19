@@ -18,6 +18,10 @@ const bindingHistory = `JOIN session_registration_bindings active
 
 // scoped 和 pairs 固定为单次计算，避免 SQLite 在相关子查询中为每一行重新构造配对。
 // 只折叠当前有效的一对一绑定。跨账户、多个宿主、失效绑定和独立故障保留各自的记录。
+const awaitingWriter = `incoming.status='skipped_protected' AND incoming.error_code='conditional_write_unavailable'
+    AND incoming.next_retry_at IS NOT NULL AND r.discovered_state='ready' AND r.manual_title=''
+    AND coalesce(s.manual,0)=0 AND pending.op_id IS NULL AND e.id IS NULL`
+
 const registryRecordRows = `
 WITH scoped AS MATERIALIZED (
 	SELECT r.id,r.agent,r.source_session,r.session_key,r.source_id,r.entry,r.first_seen,r.last_seen,r.historical,
@@ -100,12 +104,15 @@ WITH scoped AS MATERIALIZED (
 ), projected AS (
 	SELECT r.*,
 		CASE WHEN recovery.phase='format_error' THEN 'format_error' WHEN incoming.status='terminal_failed' THEN 'failed'
-			WHEN incoming.status='skipped_protected' THEN 'protected'
+			WHEN ` + awaitingWriter + ` THEN 'ready'
+            WHEN incoming.status='skipped_protected' THEN 'protected'
 			WHEN ` + failedChatNaming + ` THEN 'failed' ELSE r.discovered_state END AS state,
 		CASE WHEN pending.op_id IS NOT NULL AND r.discovered_reason='manual_lock' THEN ''
 			WHEN recovery.phase='format_error' THEN 'format_changed' WHEN incoming.status='terminal_failed' THEN 'ingress_failed'
-			WHEN incoming.status='skipped_protected' THEN 'ingress_protected' ELSE r.discovered_reason END AS reason,
-		CASE WHEN write.op_id IS NOT NULL AND recovery.phase='delivery_failed' AND EXISTS(
+			WHEN ` + awaitingWriter + ` THEN 'conditional_write_unavailable'
+            WHEN incoming.status='skipped_protected' THEN 'ingress_protected' ELSE r.discovered_reason END AS reason,
+		CASE WHEN ` + awaitingWriter + ` THEN 'delivery_retry'
+            WHEN write.op_id IS NOT NULL AND recovery.phase='delivery_failed' AND EXISTS(
             SELECT 1 FROM event_inbox echo WHERE echo.idempotency_key=recovery.inbox_key
             AND echo.agent=r.agent AND echo.session_id=r.scoped_id AND echo.error_code='external_forward_failed'
             AND CASE WHEN json_valid(echo.payload_json) THEN json_extract(echo.payload_json,'$.revision')=chat_event.revision

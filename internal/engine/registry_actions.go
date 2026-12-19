@@ -93,7 +93,7 @@ func sanitizeRegistryRecord(item *registryRecord, f failureReason) {
 	if !registrationID.MatchString(item.NamingReason) {
 		item.NamingReason = ""
 	}
-	if item.SyncError != "" {
+	if item.SyncError != "" && !knownLaunchFailure(item.SyncError) {
 		switch item.OrcaStatus {
 		case "readback_required", "recheck_required":
 			item.SyncError = "write_unconfirmed"

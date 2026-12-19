@@ -116,7 +116,7 @@ func decodeOrdinaryChatRecord(raw []byte, r *ordinaryChatRecord, path, agent, id
 	// 重启前的普通聊天仅核验重启后新结算的回合。user 标题还须通过同绑定上次写入证明。
 	if r.CreatedAt <= since || len(r.ProviderHandleChain) > 1 {
 		origin, _ := ordinaryChatName(agent, r.Name, false)
-		if r.LastTurn.At <= since || origin != titleManual || agent != "codex" && agent != "antigravity" || r.ForkedFrom != nil {
+		if r.LastTurn.At <= since || origin != titleManual || !engine.RequiresOrcaWriterProof(agent) || r.ForkedFrom != nil {
 			return ErrUnverifiedOrcaPeer
 		}
 	}

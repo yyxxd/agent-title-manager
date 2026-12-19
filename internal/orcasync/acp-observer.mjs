@@ -42,14 +42,15 @@ async function readPage(since, after, limit) {
 const pendingChecks = new Map();
 async function processSettlement(row, identified, state, options) {
   const last = pendingChecks.get(row.key);
-  const prior = last?.revision === state.revision ? last : undefined;
+  const proof = JSON.stringify([state.revision, row.scope, row.titleRoot, row.at, row.roundContent]);
+  const prior = last?.proof === proof ? last : undefined;
   if (prior && prior.due > Date.now()) return false;
   const handled = await processTurn({}, identified, state,
     (method, params, signal) => rpc(row, method, params, signal), { ...options, scope: row.scope });
   pendingChecks.delete(row.key);
   if (!handled && !options.signal.aborted) {
     const wait = Math.min(60000, (prior?.wait ?? 1500) * 2);
-    pendingChecks.set(row.key, { revision: state.revision, due: Date.now() + wait, wait });
+    pendingChecks.set(row.key, { proof, due: Date.now() + wait, wait });
     if (pendingChecks.size > 256) pendingChecks.delete(pendingChecks.keys().next().value);
   }
   return handled;

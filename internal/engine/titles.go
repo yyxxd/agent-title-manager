@@ -233,17 +233,19 @@ func noCandidate(ctx context.Context, tx *sql.Tx, p claimRequest, scope string) 
 	if p.Agent != "antigravity" || scope == "" || p.Revision == "" {
 		return result, nil
 	}
-	var status string
-	err := tx.QueryRowContext(ctx, `SELECT ix.status FROM event_inbox ix
+	var status, reason string
+	err := tx.QueryRowContext(ctx, `SELECT ix.status,ix.error_code FROM event_inbox ix
  WHERE ix.agent=? AND ix.session_id=? AND `+registryInboxScope+`=?
  AND CASE WHEN json_valid(ix.payload_json) THEN
  json_extract(ix.payload_json,'$.revision')=? AND coalesce(json_extract(ix.payload_json,'$.nativeTitleOnly'),0)=0
  AND json_extract(ix.payload_json,'$.orcaSessionId')<>'' END
- ORDER BY ix.created_at DESC,ix.id DESC LIMIT 1`, p.Agent, p.SessionID, scope, p.Revision).Scan(&status)
+ ORDER BY ix.created_at DESC,ix.id DESC LIMIT 1`, p.Agent, p.SessionID, scope, p.Revision).Scan(&status, &reason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, nil
 	}
-	if status == InboxSkippedProtected {
+	if status == InboxSkippedProtected && reason == orcaWriterUnverified {
+		result.Status = "evidence_pending"
+	} else if status == InboxSkippedProtected {
 		result.Status = "locked"
 	} else if status == InboxTerminalFailed {
 		result.Status = "failed"

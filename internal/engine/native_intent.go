@@ -45,7 +45,11 @@ func (e *Engine) claimWithWriter(ctx context.Context, p scopedClaimRequest) (cla
 		}
 	}
 	if p.WriteToken != "" {
-		return e.authorizeNativeWrite(ctx, p)
+		result, err := e.authorizeNativeWrite(ctx, p)
+		if err == nil && result.Status == "authorized" {
+			signal(e.receiptWake)
+		}
+		return result, err
 	}
 	return e.claimScoped(ctx, p.claimRequest, p.SourceScope)
 }

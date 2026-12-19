@@ -48,6 +48,8 @@ type SessionSighting struct {
 	PreviousNativeScope string
 	ManualTitle         string
 	PiAccount           string
+	recoveryToken       string
+	recoveryAttempt     int
 }
 
 // SourceCoverage acknowledges one page. Its version is checked in the same

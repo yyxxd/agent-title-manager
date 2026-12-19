@@ -24,7 +24,7 @@ const latestChatCommit = `w.rowid=(SELECT max(last.rowid) FROM title_operations 
 
 // 使用当前绑定最近一次提交的双端结果。不能先按标题筛选，否则改回更早的名字会被误认领。
 func managedChatBaseline(ctx context.Context, q queryer, agent, session, host, scope, generation, target, title, native string, writer OrcaChatWriter) (bool, error) {
-	if title == "" || generation == "" || agent != "codex" && agent != "antigravity" || !writer.Covers(agent) {
+	if title == "" || generation == "" || !RequiresOrcaWriterProof(agent) || !writer.Covers(agent) {
 		return false, nil
 	}
 	var previous, held, original string
@@ -60,7 +60,7 @@ func (p submission) managedChat() bool {
 // Hook 和补采可在同一轮分别送达。相同的现场证明不能推进观察版本使待发操作失效。
 func samePendingChat(ctx context.Context, tx *sql.Tx, p submission) (bool, error) {
 	if p.orcaGeneration == "" || p.orcaWriter.Bot || p.Observation == nil || p.OrcaTitle == nil ||
-		p.TitleOrigin == "manual" || p.orcaManual || p.Agent != "codex" && p.Agent != "antigravity" {
+		p.TitleOrigin == "manual" || p.orcaManual || !RequiresOrcaWriterProof(p.Agent) {
 		return false, nil
 	}
 	var same bool
@@ -92,7 +92,7 @@ func (e *Engine) ProtectChatTitle(ctx context.Context, source SessionSource, p S
 // 一旦可靠观察到手改，后来改回旧名也不能自动解锁。写入后收到的同目标快照
 // 可能先于自己的回执，只保留原来的待核实屏障，不能据此接管或判为手改。
 func lockChangedChat(ctx context.Context, tx *sql.Tx, source SessionSource, p SessionSighting) error {
-	if source.Entry != "orca" || source.Agent != "codex" && source.Agent != "antigravity" ||
+	if source.Entry != "orca" || !RequiresOrcaWriterProof(source.Agent) ||
 		!p.Verified || !p.Authoritative || p.ManualTitle == "" || p.NativeScope == "" {
 		return nil
 	}

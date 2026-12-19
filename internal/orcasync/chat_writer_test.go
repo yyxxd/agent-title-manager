@@ -15,6 +15,7 @@ import (
 
 func replayPinnedChat(t *testing.T, agent, peer string, hostRevisions ...string) {
 	t.Helper()
+	peer, useCLI := strings.CutPrefix(peer, "cli:")
 	const orcaID, nativeID = "host-chat", "native-session"
 	namedNative := strings.HasPrefix(peer, "ordinary-native-title-")
 	bot := strings.HasPrefix(peer, "ordinary-bot-")
@@ -58,9 +59,15 @@ func replayPinnedChat(t *testing.T, agent, peer string, hostRevisions ...string)
 			}
 		}
 		var attested atomic.Pointer[string]
-		pipe, err := fixtureChatPipe(ctx, t, source, &sends, &changed, peer, beforeReply, &attested)
-		if err != nil {
-			return nil, err
+		var pipe *authenticatedOrcaPipe
+		if useCLI {
+			pipe = fixtureCLI(t, source, &sends, &changed, peer)
+		} else {
+			var err error
+			pipe, err = fixtureChatPipe(ctx, t, source, &sends, &changed, peer, beforeReply, &attested)
+			if err != nil {
+				return nil, err
+			}
 		}
 		pipe.incarnation = "fixture-profile+process+artifact"
 		if reconnect && peer == "restarted" {

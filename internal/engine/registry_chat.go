@@ -19,7 +19,8 @@ func (e *Engine) RegisterVerifiedChat(ctx context.Context, source SessionSource,
 		return err
 	}
 	defer unlock()
-	return transactVoid(ctx, e.db, func(tx *sql.Tx) error {
+	wake := false
+	err = transactVoid(ctx, e.db, func(tx *sql.Tx) error {
 		var started int64
 		err := tx.QueryRowContext(ctx, `SELECT started_at FROM session_sources WHERE source_id=? AND disabled=0`, source.id()).Scan(&started)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && (started <= 0 || completedAt <= started) {
@@ -41,8 +42,21 @@ func (e *Engine) RegisterVerifiedChat(ctx context.Context, source SessionSource,
 		if denied {
 			return ErrRegistrationStale
 		}
-		return storeSighting(ctx, tx, source, p, e.now().UnixMilli())
+		now := e.now().UnixMilli()
+		if err := storeSighting(ctx, tx, source, p, now); err != nil {
+			return err
+		}
+		if source.Entry != "orca" {
+			return nil
+		}
+		var errWake error
+		wake, errWake = wakeVerifiedChat(ctx, tx, source, p, now)
+		return errWake
 	})
+	if err == nil && wake {
+		e.notifySourceChange("records.evidence", source)
+	}
+	return err
 }
 
 // Orca 的条件改名回读也标记 user。只有当前绑定上已提交且已回读的同名操作才算 ATM 的标题。

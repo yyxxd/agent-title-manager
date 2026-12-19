@@ -26,8 +26,48 @@ type codexSettlement struct {
 }
 
 type codexObservation struct {
-	after string
-	done  map[codexSettlement]struct{}
+	after  string
+	done   map[codexSettlement]struct{}
+	probes map[codexSettlement]settlementProbe
+}
+
+type settlementProbe struct {
+	due      time.Time
+	failures int
+}
+
+// Always look for committed receipts. Only throttle the costly attempt to
+// recover missing submissions, scoped to this exact account and turn.
+func (o *codexObservation) withProbeBudget(recover codexBindingRecovery, now time.Time) codexBindingRecovery {
+	submit := recover.submit
+	if submit == nil {
+		return recover
+	}
+	if o.probes == nil {
+		o.probes = make(map[codexSettlement]settlementProbe)
+	}
+	recover.submit = func(ctx context.Context, row codexSettlement) error {
+		probe := o.probes[row]
+		if now.Before(probe.due) {
+			return errCodexAckPending
+		}
+		err := submit(ctx, row)
+		if _, known := o.probes[row]; !known && len(o.probes) >= 256 {
+			var victim codexSettlement
+			var due time.Time
+			for k, next := range o.probes {
+				if due.IsZero() || next.due.Before(due) {
+					victim, due = k, next.due
+				}
+			}
+			delete(o.probes, victim)
+		}
+		probe.due = now.Add((3 * time.Second) << probe.failures)
+		probe.failures = min(probe.failures+1, 5)
+		o.probes[row] = probe
+		return err
+	}
+	return recover
 }
 
 var errCodexProtected = errors.New("该回合的 Orca 标题已有所有者")
@@ -91,6 +131,7 @@ func (i *Integration) observeCodexSettlements(ctx context.Context, recover codex
 		}
 		return
 	}
+	recover = observed.withProbeBudget(recover, now)
 	for _, row := range rows {
 		if _, done := observed.done[row]; done || !i.Active(ctx, "codex") {
 			continue
@@ -114,6 +155,7 @@ func (i *Integration) observeCodexSettlements(ctx context.Context, recover codex
 			if len(observed.done) >= 256 {
 				clear(observed.done)
 			}
+			delete(observed.probes, row)
 			observed.done[row] = struct{}{}
 		}
 	}

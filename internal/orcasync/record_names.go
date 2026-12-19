@@ -15,44 +15,92 @@ import (
 func (i *Integration) RecordNames(ctx context.Context, identities []engine.RecordIdentity) map[string]engine.RecordName {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	// The local CLI exposes one global roster, irrespective of provider. Only
+	// share it inside this read-only request, with an unchanged set of gates.
 	allowed := make(map[string]engine.RecordIdentity)
-	agents := make(map[string]struct{})
+	conflicted := make(map[string]bool)
 	for _, key := range identities {
-		if sessionID.MatchString(key.OrcaID) && i.Active(ctx, key.Agent) {
-			allowed[key.OrcaID] = key
-			agents[key.Agent] = struct{}{}
+		if !sessionID.MatchString(key.OrcaID) || !i.Active(ctx, key.Agent) || conflicted[key.OrcaID] {
+			continue
 		}
+		if prior, ok := allowed[key.OrcaID]; ok && (prior.Agent != key.Agent || prior.Kind != key.Kind) {
+			delete(allowed, key.OrcaID)
+			conflicted[key.OrcaID] = true
+			continue
+		}
+		allowed[key.OrcaID] = key
 	}
-	if len(agents) == 0 {
+	if len(allowed) == 0 {
+		return nil
+	}
+	var changed <-chan struct{}
+	if i.Changes != nil {
+		changed = i.Changes()
+	}
+	current := func() bool {
+		select {
+		case <-changed:
+			return false
+		default:
+		}
+		return ctx.Err() == nil
+	}
+	run := func(ctx context.Context, args ...string) ([]byte, error) {
+		if !current() {
+			return nil, ErrSkipped
+		}
+		for _, key := range allowed {
+			if i.Active(ctx, key.Agent) {
+				return i.command(key.Agent)(ctx, args...)
+			}
+		}
+		return nil, ErrSkipped
+	}
+	var local struct {
+		Agents    []place `json:"agents"`
+		Truncated bool    `json:"truncated"`
+	}
+	var wg sync.WaitGroup
+	var bots map[string]botChat
+	var complete bool
+	var listErr error
+	wg.Go(func() { listErr = call(ctx, completeRosterCLI(run), &local, "agent", "list") })
+	wg.Go(func() {
+		bots, complete = localBotChats(ctx, run, func(id string) bool { _, ok := allowed[id]; return ok })
+	})
+	wg.Wait()
+	if !current() || !complete {
 		return nil
 	}
 	names := make(map[string]engine.RecordName)
-	for agent := range agents {
-		var local struct {
-			Agents []place `json:"agents"`
+	for id, chat := range bots {
+		if chat.name != "" && i.Active(ctx, allowed[id].Agent) {
+			names[id] = engine.RecordName{Kind: "bot", Name: chat.name}
 		}
-		run := i.command(agent)
-		var wg sync.WaitGroup
-		var bots map[string]botChat
-		wg.Go(func() { _ = call(ctx, run, &local, "agent", "list") })
-		wg.Go(func() { bots, _ = localBotChats(ctx, run, func(id string) bool { return allowed[id].Agent == agent }) })
-		wg.Wait()
-		for id, chat := range bots {
-			if chat.name != "" && allowed[id].Agent == agent && i.Active(ctx, agent) {
-				names[id] = engine.RecordName{Kind: "bot", Name: chat.name}
-			}
-		}
+	}
+	if listErr == nil && !local.Truncated {
+		seen := make(map[string]bool)
 		for _, candidate := range local.Agents {
 			id := strings.TrimPrefix(candidate.ID, idPrefix)
 			key, ok := allowed[id]
-			if !ok || key.Agent != agent || key.Kind == "bot" || candidate.Agent != key.Agent || candidate.HostID != "local" ||
-				!i.Active(ctx, agent) || !validRecordName(candidate.Repo) {
+			if !ok || key.Kind == "bot" || candidate.HostID != "local" {
 				continue
 			}
-			if _, bot := bots[id]; !bot {
+			if _, bot := bots[id]; bot {
+				continue
+			}
+			if seen[id] {
+				delete(names, id)
+				continue
+			}
+			seen[id] = true
+			if candidate.Agent == key.Agent && i.Active(ctx, key.Agent) && validRecordName(candidate.Repo) {
 				names[id] = engine.RecordName{Kind: "project", Name: candidate.Repo}
 			}
 		}
+	}
+	if !current() {
+		return nil
 	}
 	return names
 }
@@ -76,51 +124,40 @@ func rosterChat(name, owner string, raw json.RawMessage) botChat {
 }
 
 func localBotChats(ctx context.Context, run runCLI, allowed func(string) bool) (map[string]botChat, bool) {
-	return localBotChatsForWorkspace(ctx, run, allowed, "")
-}
-
-func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(string) bool, workspace string) (map[string]botChat, bool) {
+	run = completeRosterCLI(run)
 	var roster struct {
 		Bots []struct {
 			ID, Name string
 		}
 	}
-	if call(ctx, run, &roster, "bot", "list") != nil || roster.Bots == nil || len(roster.Bots) > 12 {
+	if call(ctx, run, &roster, "bot", "list") != nil || roster.Bots == nil {
 		return nil, false
 	}
 	var namesMu sync.Mutex
 	var workers sync.WaitGroup
 	chats := make(map[string]botChat)
 	complete := true
-	selected := roster.Bots
-	if workspace != "" {
-		var matches []struct{ ID, Name string }
-		for _, bot := range roster.Bots {
-			if bot.Name == workspace {
-				matches = append(matches, bot)
-			}
+	seenOwners := make(map[string]bool)
+	for _, bot := range roster.Bots {
+		if seenOwners[bot.ID] || !sessionID.MatchString(bot.ID) || !validRecordName(bot.Name) {
+			return nil, false
 		}
-		if len(matches) == 1 && sessionID.MatchString(matches[0].ID) && validRecordName(matches[0].Name) {
-			selected = matches
-		}
+		seenOwners[bot.ID] = true
 	}
-	if strictRoster(ctx) {
-		seenOwners := make(map[string]bool)
-		for _, bot := range selected {
-			if seenOwners[bot.ID] {
-				return nil, false
-			}
-			seenOwners[bot.ID] = true
-		}
-	}
-	for _, bot := range selected {
-		if !sessionID.MatchString(bot.ID) || !validRecordName(bot.Name) {
-			namesMu.Lock()
-			complete = false
-			namesMu.Unlock()
-			continue
+	// A workspace name cannot prove that another owner lacks this chat.
+	slots := make(chan struct{}, 12)
+	for _, bot := range roster.Bots {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			workers.Wait()
+			return nil, false
 		}
 		workers.Go(func() {
+			defer func() { <-slots }()
+			if ctx.Err() != nil {
+				return
+			}
 			var history struct {
 				Chats []struct {
 					ID    string
@@ -138,13 +175,14 @@ func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(str
 			defer namesMu.Unlock()
 			for _, chat := range history.Chats {
 				id := strings.TrimPrefix(chat.ID, idPrefix)
-				if strictRoster(ctx) && (!sessionID.MatchString(id) || chat.BotID != "" && chat.BotID != bot.ID || nativeID.MatchString(id) && id != strings.ToLower(id) && allowed(strings.ToLower(id))) {
+				if !sessionID.MatchString(id) || chat.BotID != "" && chat.BotID != bot.ID || nativeID.MatchString(id) && id != strings.ToLower(id) && allowed(strings.ToLower(id)) {
 					complete = false
 				}
 				if !allowed(id) {
 					continue
 				}
 				if _, found := chats[id]; found {
+					// A fully read roster can still have a conflict for this ID.
 					chats[id] = botChat{}
 				} else {
 					chats[id] = rosterChat(bot.Name, bot.ID, chat.Title)
@@ -153,34 +191,7 @@ func localBotChatsForWorkspace(ctx context.Context, run runCLI, allowed func(str
 		})
 	}
 	workers.Wait()
-	if workspace != "" && len(chats) == 0 && len(selected) == 1 && len(roster.Bots) > 1 {
-		for _, bot := range roster.Bots {
-			if bot.ID == selected[0].ID || !sessionID.MatchString(bot.ID) || !validRecordName(bot.Name) {
-				continue
-			}
-			var history struct {
-				Chats []struct {
-					ID    string
-					Title json.RawMessage
-				}
-			}
-			if call(ctx, run, &history, "bot", "chats", "--bot", bot.ID, "--all") != nil || history.Chats == nil {
-				complete = false
-				continue
-			}
-			for _, chat := range history.Chats {
-				id := strings.TrimPrefix(chat.ID, idPrefix)
-				if allowed(id) {
-					if _, found := chats[id]; found {
-						chats[id] = botChat{}
-					} else {
-						chats[id] = rosterChat(bot.Name, bot.ID, chat.Title)
-					}
-				}
-			}
-		}
-	}
-	return chats, complete
+	return chats, complete && ctx.Err() == nil
 }
 
 func validRecordName(name string) bool {

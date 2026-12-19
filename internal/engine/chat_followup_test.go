@@ -31,10 +31,12 @@ func newFollowUpFixture(t *testing.T, agent string) *followUpFixture {
 }
 
 func (f *followUpFixture) attach(t *testing.T) {
-	f.e.syncer = func(ctx context.Context, _, before, desired string) error {
+	f.e.syncer = func(ctx context.Context, hostID, before, desired string) error {
 		intent, _ := OrcaChatSync(ctx)
-		if before != f.host || desired != f.candidate {
-			t.Fatal("wrong baseline or candidate", before, desired)
+		target, ok := SyncTargetFromContext(ctx)
+		if !ok || target.Agent != f.p.Agent || target.SessionID != f.p.SessionID || target.NativeHandle != f.p.OrcaNativeHandle ||
+			hostID != f.p.OrcaID || before != f.host || desired != f.candidate {
+			t.Fatal("wrong destination, baseline or candidate", target, hostID, before, desired)
 		}
 		if f.race != "" {
 			f.host = f.race
@@ -114,13 +116,13 @@ func (f *followUpFixture) run(t *testing.T, ask, candidate string) {
 	if f.race != "" {
 		return
 	}
-	if got := revisionRecord(t, f.e, f.p.Revision); got.SyncStatus != "synced" || f.host != candidate || f.sends.Load() != before+1 {
+	if got := revisionRecord(t, f.e, f.p.Revision); got.SyncStatus != "synced" || !f.confirmed(t, candidate) || f.host != candidate || f.sends.Load() != before+1 {
 		t.Fatal(got.SyncStatus, f.host, f.sends.Load())
 	}
 }
 
 func TestChatFollowUpUsesLastConfirmedTitle(t *testing.T) {
-	for _, agent := range []string{"codex", "antigravity"} {
+	for _, agent := range []string{"codex", "antigravity", "claude"} {
 		t.Run(agent, func(t *testing.T) {
 			f := newFollowUpFixture(t, agent)
 			f.run(t, "构建路径还需要哪些权限？", "")
@@ -145,7 +147,7 @@ func TestChatFollowUpUsesLastConfirmedTitle(t *testing.T) {
 }
 
 func TestChatFollowUpConcurrentRecovery(t *testing.T) {
-	for _, agent := range []string{"codex", "antigravity"} {
+	for _, agent := range []string{"codex", "antigravity", "claude"} {
 		t.Run(agent, func(t *testing.T) {
 			f := newFollowUpFixture(t, agent)
 			f.prepare(t, "换个话题，请解释光纤如何传输信号。")
@@ -180,7 +182,7 @@ func (f *followUpFixture) expectProtected(t *testing.T) {
 
 func TestChatFollowUpProtectsObservableUserChange(t *testing.T) {
 	const desired = "💬 光纤｜信号传输"
-	for _, agent := range []string{"codex", "antigravity"} {
+	for _, agent := range []string{"codex", "antigravity", "claude"} {
 		for _, manual := range []string{"人工固定", desired} {
 			t.Run(agent+"/"+manual, func(t *testing.T) {
 				f := newFollowUpFixture(t, agent)
@@ -219,29 +221,30 @@ func TestChatFollowUpNeedsExactReceipt(t *testing.T) {
 		{"source-regressed", ""},
 		{"native-changed", ""},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFollowUpFixture(t, "antigravity")
-			if tc.statement != "" {
-				if _, err := f.e.db.Exec(tc.statement); err != nil {
-					t.Fatal(err)
+		for _, agent := range []string{"antigravity", "claude"} {
+			t.Run(agent+"/"+tc.name, func(t *testing.T) {
+				f := newFollowUpFixture(t, agent)
+				if tc.statement != "" {
+					if _, err := f.e.db.Exec(tc.statement); err != nil {
+						t.Fatal(err)
+					}
 				}
-			}
-			f.prepare(t, "现在改问月球。")
-			switch tc.name {
-			case "workspace":
-				f.b.TargetIdentity = DigestTitle("process") + "." + DigestTitle("recreated")
-			case "restarted-legacy":
-				f.b.TargetIdentity = DigestTitle("restarted") + "." + DigestTitle("physical")
-			case "source-regressed":
-				f.p.OrcaOrigin = "auto"
-			case "native-changed":
-				f.b.NativeBaseline, f.p.CurrentTitle = "手工改名", "手工改名"
-			}
-			f.expectProtected(t)
-		})
+				f.prepare(t, "现在改问月球。")
+				switch tc.name {
+				case "workspace":
+					f.b.TargetIdentity = DigestTitle("process") + "." + DigestTitle("recreated")
+				case "restarted-legacy":
+					f.b.TargetIdentity = DigestTitle("restarted") + "." + DigestTitle("physical")
+				case "source-regressed":
+					f.p.OrcaOrigin = "auto"
+				case "native-changed":
+					f.b.NativeBaseline, f.p.CurrentTitle = "手工改名", "手工改名"
+				}
+				f.expectProtected(t)
+			})
+		}
 	}
 }
-
 func TestChatFollowUpKeepSurvivesRestartEcho(t *testing.T) {
 	f := newFollowUpFixture(t, "antigravity")
 	f.run(t, "继续原题，简短复述。", "")
@@ -264,7 +267,7 @@ func TestChatFollowUpKeepSurvivesRestartEcho(t *testing.T) {
 }
 
 func TestChatFollowUpCannotReclaimEarlierTitle(t *testing.T) {
-	for _, agent := range []string{"codex", "antigravity"} {
+	for _, agent := range []string{"codex", "antigravity", "claude"} {
 		t.Run(agent, func(t *testing.T) {
 			f := newFollowUpFixture(t, agent)
 			f.run(t, "改问月球的起源。", "💬 月球｜起源")

@@ -8,7 +8,7 @@ import (
 
 type botWriterKey struct{}
 
-func pinBotOwner(ctx context.Context, agent, id string, r ordinaryChatRecord) (string, error) {
+func pinBotOwner(ctx context.Context, run runCLI, agent, id string, r ordinaryChatRecord) (string, error) {
 	expected, requested := ctx.Value(botWriterKey{}).(string)
 	intent, sync := engine.OrcaChatSync(ctx)
 	if !requested && !(sync && intent.Bot) {
@@ -17,16 +17,16 @@ func pinBotOwner(ctx context.Context, agent, id string, r ordinaryChatRecord) (s
 	if r.Location.WorkspaceKind != "folder" {
 		return "", ErrNativeStale
 	}
-	at, err := readBotOwner(ctx, agent, id)
+	at, err := readBotOwner(ctx, run, agent, id)
 	if err != nil || requested && (!at.unnamedBot || expected != at.BotOwner) {
 		return "", ErrNativeStale
 	}
 	return at.BotOwner, nil
 }
 
-func readBotOwner(ctx context.Context, agent, id string) (place, error) {
+func readBotOwner(ctx context.Context, run runCLI, agent, id string) (place, error) {
 	probe := context.WithValue(ctx, botObservationKey{}, id)
-	at, err := mappedPlace(probe, localCLI, agent, id)
+	at, err := mappedPlace(probe, run, agent, id)
 	if err != nil || !at.Bot || !sessionID.MatchString(at.BotOwner) || at.Kind != "chat" {
 		return place{}, ErrNativeStale
 	}

@@ -31,11 +31,19 @@ func (w worktreeProof) matches(workspace string) bool {
 
 // 路径可被删除后重新使用，写入目标还必须包含宿主返回的工作树实例。
 func (p *authenticatedOrcaPipe) verifyWorkspace(ctx context.Context, r ordinaryChatRecord) (string, string, error) {
-	if r.Location.WorkspaceKind == "folder" {
-		return r.physicalID(), "", p.verifyFolder(ctx, r.Workspace)
-	}
 	var reply struct{ Worktree worktreeProof }
-	if err := p.call(ctx, "worktree.show", map[string]string{"worktree": "id:" + r.Workspace}, true, &reply); err != nil {
+	if p.cli != nil {
+		w, err := p.cliWorkspace(ctx, r)
+		if err != nil {
+			return "", "", err
+		}
+		if r.Location.WorkspaceKind == "folder" {
+			return r.physicalID(), "", nil
+		}
+		reply.Worktree = w
+	} else if r.Location.WorkspaceKind == "folder" {
+		return r.physicalID(), "", p.verifyFolder(ctx, r.Workspace)
+	} else if err := p.call(ctx, "worktree.show", map[string]string{"worktree": "id:" + r.Workspace}, true, &reply); err != nil {
 		return "", "", err
 	}
 	if !reply.Worktree.matches(r.Workspace) {

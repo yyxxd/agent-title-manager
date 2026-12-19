@@ -28,10 +28,11 @@ type Integration struct {
 	RegistryNoBots         func(context.Context) bool
 	RegistrySnapshot       func() (string, error)
 
+	official      runCLI
 	run           runCLI
 	origin        func(context.Context, string, string, string) string
 	chat          openOrcaChatWriter
-	botPipe       func(context.Context) (*authenticatedOrcaPipe, error)
+	ordinaryPeer  func(context.Context) (*authenticatedOrcaPipe, error)
 	ordinaryNames *ordinaryNameWatch
 }
 
@@ -83,6 +84,9 @@ func (i *Integration) command(agent string) runCLI {
 		}
 		if i.run != nil {
 			return i.run(ctx, args...)
+		}
+		if i.official != nil && engine.RequiresOrcaWriterProof(agent) {
+			return i.official(ctx, args...)
 		}
 		return localCLI(ctx, args...)
 	}
@@ -207,11 +211,11 @@ func (i *Integration) SyncVerified(ctx context.Context, id, expected, title, age
 	// 已有原生回执的旧 Bot 补同步仍核对原锁和目标。启用受信写入后也要发送条件请求。
 	var botPipe *authenticatedOrcaPipe
 	if engine.IsUnnamedBotSync(ctx) && i.chat != nil {
-		if i.botPipe == nil || agent != "codex" || expected != "" || !durable || scope == "" {
+		if i.ordinaryPeer == nil || agent != "codex" || expected != "" || !durable || scope == "" {
 			return ErrSkipped
 		}
 		var err error
-		botPipe, err = i.botPipe(ctx)
+		botPipe, err = i.ordinaryPeer(ctx)
 		if err != nil || botPipe == nil {
 			return ErrSkipped
 		}

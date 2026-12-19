@@ -135,7 +135,7 @@ func TestChatRecoveryRegistrationGuard(t *testing.T) {
 	p, b := chatFixture(t, e, "codex", "waiting", "A")
 	source := SessionSource{"codex", "orca", b.RegistryScope}
 	item := SessionSighting{SessionID: p.OrcaID, NativeID: p.SessionID, NativeScope: p.SourceScope, Revision: b.HostRevision, State: "ready", Verified: true}
-	if ok, err := e.StartRegistryRecovery(t.Context(), source, item); err != nil || !ok {
+	if ok, err := e.StartRegistryRecovery(t.Context(), source, &item); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	token, err := e.RegistryRecoveryToken(t.Context(), source, item)
@@ -158,7 +158,7 @@ func TestChatRecoveryRegistrationGuard(t *testing.T) {
 	if _, err := e.db.Exec("update event_inbox set updated_at=?", time.Now().Add(-time.Minute).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := e.StartRegistryRecovery(t.Context(), source, item); err != nil || ok {
+	if ok, err := e.StartRegistryRecovery(t.Context(), source, &item); err != nil || ok {
 		t.Fatal("ordinary scan retried a terminal result", err)
 	}
 	if ok, err := e.RecheckCodexChat(t.Context(), b, *p.OrcaTitle, "project"); err != nil || !ok {

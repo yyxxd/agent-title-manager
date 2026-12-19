@@ -19,21 +19,22 @@ type scopedSettlementReader func(context.Context, string, string, string, string
 
 func (i *Integration) EnableOrdinaryChat(readNative scopedSettlementReader) {
 	i.ordinaryNames = &ordinaryNameWatch{}
-	i.botPipe = func(ctx context.Context) (*authenticatedOrcaPipe, error) {
-		return openOrdinaryOrcaPipe(ctx, filepath.Dir(orcaDatabase()))
-	}
+	i.official = officialCLI
+	i.ordinaryPeer = shareCLIHost(func(ctx context.Context) (*authenticatedOrcaPipe, error) {
+		return openOrdinaryCLI(ctx, filepath.Dir(orcaDatabase()))
+	})
 	i.chat = func(ctx context.Context, agent, id, native, handle, scope string) (*verifiedOrcaChatWriter, error) {
 		if !engine.RequiresOrcaWriterProof(agent) || !i.Active(ctx, agent) || !validACPDomainID(id) || !nativeID.MatchString(native) || handle != native || scope == "" || readNative == nil {
 			return nil, ErrUnverifiedOrcaPeer
 		}
-		return openOrdinaryChat(ctx, agent, id, native, scope, i.ordinaryNames, readNative)
+		return i.openOrdinaryChat(ctx, agent, id, native, scope, readNative)
 	}
 }
 
-func openOrdinaryChat(ctx context.Context, agent, id, native, scope string, names *ordinaryNameWatch, readNative scopedSettlementReader) (*verifiedOrcaChatWriter, error) {
+func (i *Integration) openOrdinaryChat(ctx context.Context, agent, id, native, scope string, readNative scopedSettlementReader) (*verifiedOrcaChatWriter, error) {
 	path := orcaDatabase()
 	profile := filepath.Dir(path)
-	p, err := openOrdinaryOrcaPipe(ctx, profile)
+	p, err := i.ordinaryPeer(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +53,7 @@ func openOrdinaryChat(ctx context.Context, agent, id, native, scope string, name
 		p.close()
 		return nil, err
 	}
-	owner, err := pinBotOwner(ctx, agent, id, baseline)
+	owner, err := pinBotOwner(ctx, officialCLI, agent, id, baseline)
 	if err != nil {
 		p.close()
 		return nil, err
@@ -83,7 +84,7 @@ func openOrdinaryChat(ctx context.Context, agent, id, native, scope string, name
 			}
 			origin, title := ordinaryChatName(agent, row.Name, true)
 			if owner != "" {
-				live, err := readBotOwner(ctx, agent, id)
+				live, err := readBotOwner(ctx, officialCLI, agent, id)
 				if err != nil || live.BotOwner != owner || live.Title == nil {
 					return orcaChatTitle{}, ErrNativeStale
 				}
@@ -96,7 +97,7 @@ func openOrdinaryChat(ctx context.Context, agent, id, native, scope string, name
 			var providerBaseline string
 			if origin == titleUnknown && len(row.Name.ConversationNameSource) == 0 && len(row.Name.CustomLabel) == 0 {
 				candidate := row.witnessedName()
-				proven, providerProven := names.proof(p.incarnation, time.Now(), candidate)
+				proven, providerProven := i.ordinaryNames.proof(p.incarnation, time.Now(), candidate)
 				if proven || row.initialNameProven {
 					origin, title = titleAuto, candidate.title
 				}
@@ -120,11 +121,11 @@ func openOrdinaryChat(ctx context.Context, agent, id, native, scope string, name
 }
 
 func (i *Integration) WatchOrdinaryNames(ctx context.Context) error {
-	if i.ordinaryNames == nil {
+	if i.ordinaryNames == nil || i.ordinaryPeer == nil {
 		return ErrUnverifiedOrcaPeer
 	}
 	path := orcaDatabase()
-	p, err := openOrdinaryOrcaPipe(ctx, filepath.Dir(path))
+	p, err := i.ordinaryPeer(ctx)
 	if err != nil {
 		return err
 	}

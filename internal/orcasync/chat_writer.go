@@ -102,7 +102,7 @@ func (i *Integration) bindVerifiedChat(ctx context.Context, b *Binding, agent, n
 	}
 	managed := false
 	if o.Origin == titleManual && b.Kind != "bot" && w.physical != "" &&
-		(agent == "codex" || agent == "antigravity") && i.MatchManaged != nil {
+		engine.RequiresOrcaWriterProof(agent) && i.MatchManaged != nil {
 		managed, err = i.MatchManaged(ctx, agent, native, b.ID, scope, o.Title)
 		if err == nil && !managed && i.ProtectChat != nil {
 			err = i.protectObservedChat(ctx, agent, native, b.ID, scope, w.registryScope, o.Title, observedAt)
@@ -278,6 +278,9 @@ func (p *authenticatedOrcaPipe) renameChat(ctx context.Context, id, before, titl
 			return "", ErrSkipped
 		}
 		source = "user"
+	}
+	if p.cli != nil {
+		return p.renameCLI(ctx, id, title, send)
 	}
 	var reply struct {
 		Applied bool

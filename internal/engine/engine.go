@@ -29,6 +29,7 @@ type Engine struct {
 	closeOnce           sync.Once
 	closeErr            error
 	modelWake, syncWake chan struct{}
+	receiptWake         chan struct{}
 	generate            func(context.Context, attemptRequest, func() error) modelResult
 	catalog             func(context.Context, string) (subscriptionCatalog, error)
 	catalogMu           sync.Mutex
@@ -86,7 +87,7 @@ func Open(dataDir string, syncer func(context.Context, string, string, string) e
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{db: db, readDB: readDB, dir: dataDir, lock: lock, ctx: ctx, cancel: cancel,
 		syncRetryDelays: []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second},
-		modelWake:       make(chan struct{}, 1), syncWake: make(chan struct{}, 1), syncer: syncer,
+		modelWake:       make(chan struct{}, 1), syncWake: make(chan struct{}, 1), receiptWake: make(chan struct{}, 1), syncer: syncer,
 		activeModels:     make(map[modelSession]*activeModel),
 		catalogSnapshots: loadCatalogCache(dataDir)}
 	e.generate = e.runProvider
@@ -125,8 +126,6 @@ func (e *Engine) Close() error {
 
 func (e *Engine) worker(wake chan struct{}, process func() (bool, error)) {
 	defer e.wg.Done()
-	poll := time.NewTicker(2 * time.Second)
-	defer poll.Stop()
 	for {
 		for e.ctx.Err() == nil {
 			worked, err := process()
@@ -141,7 +140,7 @@ func (e *Engine) worker(wake chan struct{}, process func() (bool, error)) {
 		case <-e.ctx.Done():
 			return
 		case <-wake:
-		case <-poll.C:
+		case <-time.After(e.modelWait()):
 		}
 	}
 }
@@ -182,6 +181,8 @@ func (e *Engine) handle(ctx context.Context, method string, params json.RawMessa
 			return nil, err
 		}
 		return dispatch(params, func(p submission) (accepted, error) { return e.submit(ctx, p) })
+	case "title.orcaStatus":
+		return dispatch(params, func(p sessionRequest) (string, error) { return e.orcaClaimStatus(ctx, p) })
 	case "title.claim":
 		if err := requiredParams(params, "currentTitle"); err != nil {
 			return nil, err

@@ -22,9 +22,6 @@ func botTitlePlace(ctx context.Context, run runCLI, at place) (place, error) {
 	if !isFolder {
 		return at, nil
 	}
-	if inspectingBot(ctx) || engine.IsManualRetry(ctx) {
-		run = completeRosterCLI(run)
-	}
 	chats, complete := localBotChats(ctx, run, func(candidate string) bool { return candidate == id })
 	if match, found := chats[id]; found {
 		// 已有标题可独立展示。未命名话题的写入和回读都要求全名册可核对。
@@ -39,6 +36,7 @@ func botTitlePlace(ctx context.Context, run runCLI, at place) (place, error) {
 		if match.name == "" || match.title == nil || *match.title == "" && strictRoster(ctx) || !validObservedTitle(*match.title) {
 			return place{}, errors.Join(ErrUnavailable, errors.New("无法核对 Bot 话题标题"))
 		}
+		at.TitleUnverified = !complete
 		at.Title = match.title
 		at.Bot = true
 		at.BotOwner = match.owner

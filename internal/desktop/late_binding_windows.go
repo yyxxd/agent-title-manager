@@ -21,6 +21,7 @@ type lateBinding struct {
 	unresolved
 	id, title, sessionRevision string
 	due                        time.Time
+	failures                   int
 }
 
 type lateBindings struct {
@@ -38,14 +39,13 @@ func startLateBindings(parent context.Context, backend Backend) *lateBindings {
 		wake: make(chan struct{}, 1), cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(l.done)
-		tick := time.NewTicker(time.Second)
-		defer tick.Stop()
+
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-l.wake:
-			case <-tick.C:
+			case <-l.nextDue():
 			}
 			if job, ok := l.take(time.Now()); ok {
 				completed := l.retry(ctx, backend, job)
@@ -55,7 +55,16 @@ func startLateBindings(parent context.Context, backend Backend) *lateBindings {
 						delete(l.jobs, job.eventBindingKey)
 						delete(l.items, job.eventBindingKey)
 					} else {
-						job.due = time.Now().Add(3 * time.Second)
+						now := time.Now()
+						job.due = now.Add((3 * time.Second) << job.failures)
+						// Leave one final probe inside the window, then sleep until expiry.
+						if !job.due.Before(job.until) {
+							job.due = job.until
+							if last := job.until.Add(-3 * time.Second); now.Before(last) {
+								job.due = last
+							}
+						}
+						job.failures = min(job.failures+1, 5)
 						l.jobs[job.eventBindingKey] = job
 					}
 				}
@@ -114,11 +123,26 @@ func (l *lateBindings) enqueue(agent, session, revision, sessionRevision, id, ti
 	if previous, exists := l.jobs[key]; exists && previous.id == id {
 		return
 	}
-	l.jobs[key] = lateBinding{key, item, id, title, sessionRevision, time.Now()}
+	l.jobs[key] = lateBinding{eventBindingKey: key, unresolved: item, id: id, title: title, sessionRevision: sessionRevision, due: time.Now()}
 	select {
 	case l.wake <- struct{}{}:
 	default:
 	}
+}
+
+func (l *lateBindings) nextDue() <-chan time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var due time.Time
+	for _, job := range l.jobs {
+		if due.IsZero() || job.due.Before(due) {
+			due = job.due
+		}
+	}
+	if due.IsZero() {
+		return nil
+	}
+	return time.After(time.Until(due))
 }
 
 func (l *lateBindings) take(now time.Time) (lateBinding, bool) {
@@ -140,10 +164,16 @@ func (l *lateBindings) retry(ctx context.Context, backend Backend, job lateBindi
 	if backend.RetryBinding == nil || backend.AttachBinding == nil || !backend.orcaEnabled(ctx, job.agent) {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, min(8*time.Second, time.Until(job.until)))
 	defer cancel()
 	binding, ok := backend.RetryBinding(ctx, job.agent, job.session, job.handle, job.hint)
 	if !ok || !backend.bindingMatchesScope(ctx, job.agent, job.session, binding, job.scope) || !backend.orcaEnabled(ctx, job.agent) {
+		return false
+	}
+	l.mu.Lock()
+	current := l.jobs[job.eventBindingKey] == job
+	l.mu.Unlock()
+	if !current || ctx.Err() != nil || !time.Now().Before(job.until) {
 		return false
 	}
 	if err := backend.AttachBinding(ctx, engine.ConfirmedBinding{

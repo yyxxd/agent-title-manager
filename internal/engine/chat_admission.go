@@ -54,7 +54,7 @@ func recheckChatAdmission(ctx context.Context, tx *sql.Tx, key string, p submiss
 	b, ok := OrcaIngressBinding(ctx)
 	if !ok || b.Bot || p.Observation == nil || p.ProtectionEpoch == nil || *p.ProtectionEpoch != 0 || p.Observation.Version != "" ||
 		p.TitleOrigin == "manual" || p.OrcaOrigin != "auto" || !verifiedOrcaChat(b, p) || unverifiedOrcaWriter(ctx, p, p.Observation.Scope) ||
-		b.NativeHandle != p.SessionID || p.SourceScope != b.Scope || b.Agent != "codex" && b.Agent != "antigravity" {
+		b.NativeHandle != p.SessionID || p.SourceScope != b.Scope || !RequiresOrcaWriterProof(b.Agent) {
 		return false, nil
 	}
 	source := SessionSource{b.Agent, "orca", b.RegistryScope}
@@ -71,7 +71,15 @@ func recheckChatAdmission(ctx context.Context, tx *sql.Tx, key string, p submiss
  AND NOT EXISTS(SELECT 1 FROM title_operations WHERE agent=ix.agent AND session_id=ix.session_id)
  AND ((ix.agent='antigravity' AND ix.status='skipped_protected' AND ix.error_code='conditional_write_unavailable'
        AND json_extract(ix.payload_json,'$.orcaSessionId')=r.source_session)
- OR (ix.agent='codex' AND ((ix.status='terminal_failed' AND ix.error_code='external_forward_failed')
+ OR (ix.agent IN ('codex','claude') AND ix.status='skipped_protected' AND ix.error_code='conditional_write_unavailable'
+    AND coalesce(json_extract(ix.payload_json,'$.recoveryToken'),'')=''
+    AND EXISTS(SELECT 1 FROM event_inbox WHERE id=ix.id AND `+pendingHook+`)
+    AND replace(json_extract(ix.payload_json,'$.hostSessionHint'),'orca_session_id:','')=r.source_session
+    AND coalesce(json_extract(ix.payload_json,'$.orcaSessionId'),'') IN ('',r.source_session)
+    AND NOT EXISTS(SELECT 1 FROM event_inbox newer WHERE newer.agent=ix.agent AND newer.session_id=ix.session_id
+       AND newer.id>ix.id AND json_valid(newer.payload_json) AND json_extract(newer.payload_json,'$.observation.scope')=link.scope
+       AND json_extract(newer.payload_json,'$.revision')<>json_extract(ix.payload_json,'$.revision')))
+ OR (ix.agent IN ('codex','claude') AND ((ix.agent='codex' AND ix.status='terminal_failed' AND ix.error_code='external_forward_failed')
     OR (ix.status='skipped_protected' AND ix.error_code='conditional_write_unavailable'))
     AND replace(json_extract(ix.payload_json,'$.hostSessionHint'),'orca_session_id:','')=r.source_session
     AND EXISTS(SELECT 1 FROM session_recovery_attempts a WHERE a.source_id=r.source_id AND a.session_id=r.source_session
@@ -91,9 +99,9 @@ func recheckChatAdmission(ctx context.Context, tx *sql.Tx, key string, p submiss
 		prior.CurrentTitle != p.CurrentTitle || prior.OriginalGoal != p.OriginalGoal || prior.Project != p.Project || !slices.Equal(prior.Turns, p.Turns) {
 		return false, nil
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE session_recovery_attempts SET phase='queued' WHERE inbox_key=?", key); err != nil {
+	if _, err = tx.ExecContext(ctx, "UPDATE session_recovery_attempts SET phase='queued',done=0 WHERE inbox_key=?", key); err != nil {
 		return false, err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE event_inbox SET status='processing' WHERE idempotency_key=?", key)
+	_, err = tx.ExecContext(ctx, "UPDATE event_inbox SET status='processing',next_retry_at=NULL WHERE idempotency_key=?", key)
 	return err == nil, err
 }

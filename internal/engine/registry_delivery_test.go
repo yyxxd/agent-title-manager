@@ -27,7 +27,7 @@ func TestRegistryRecoveredInboxAndTwoIndependentReadbacks(t *testing.T) {
 			if err := e.ObserveSessions(ctx, source, []SessionSighting{item}, nil); err != nil {
 				t.Fatal(err)
 			}
-			if started, err := e.StartRegistryRecovery(ctx, source, item); err != nil || !started {
+			if started, err := e.StartRegistryRecovery(ctx, source, &item); err != nil || !started {
 				t.Fatalf("claim recovery: %v %v", started, err)
 			}
 			token, err := e.RegistryRecoveryToken(ctx, source, item)
@@ -172,7 +172,7 @@ func TestRegistryRecoveredInboxAndTwoIndependentReadbacks(t *testing.T) {
 			if err := e.db.QueryRow(`SELECT count(*) FROM event_inbox`).Scan(&count); err != nil || count != 1 {
 				t.Fatalf("more than one intake: %d, %v", count, err)
 			}
-			if started, err := e.StartRegistryRecovery(ctx, source, item); err != nil || started {
+			if started, err := e.StartRegistryRecovery(ctx, source, &item); err != nil || started {
 				t.Fatalf("unexpected repeat after readback: %v %v", started, err)
 			}
 		})

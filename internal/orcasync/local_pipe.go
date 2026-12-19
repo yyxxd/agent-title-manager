@@ -6,11 +6,15 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"time"
 )
 
 var ErrUnverifiedOrcaPeer = errors.New("Orca 本地连接身份未经核验")
+
+var ErrOrcaRelease = fmt.Errorf("%w: unsupported release", ErrUnverifiedOrcaPeer)
+var ErrOrcaCapability = fmt.Errorf("%w: required capability unavailable", ErrUnverifiedOrcaPeer)
 
 type orcaSource struct {
 	RuntimeID string `json:"runtimeId"`
@@ -18,13 +22,15 @@ type orcaSource struct {
 }
 
 type authenticatedOrcaPipe struct {
-	conn        net.Conn
-	reader      *bufio.Scanner
-	source      orcaSource
-	incarnation string
-	startedAt   int64
-	auth        string
-	current     func() bool
+	cli          *ordinaryCLI
+	capabilities []string
+	conn         net.Conn
+	reader       *bufio.Scanner
+	source       orcaSource
+	incarnation  string
+	startedAt    int64
+	auth         string
+	current      func() bool
 }
 
 func authenticateOrcaPipe(ctx context.Context, conn net.Conn, source orcaSource, auth string, current func() bool) (*authenticatedOrcaPipe, error) {
@@ -32,6 +38,7 @@ func authenticateOrcaPipe(ctx context.Context, conn net.Conn, source orcaSource,
 	reader.Buffer(make([]byte, 4096), 1<<20)
 	p := &authenticatedOrcaPipe{conn: conn, reader: reader, source: source, auth: auth, current: current}
 	var status struct {
+		Capabilities   []string
 		RuntimeID      string
 		HostDescriptor struct{ InstallationID string }
 	}
@@ -41,10 +48,14 @@ func authenticateOrcaPipe(ctx context.Context, conn net.Conn, source orcaSource,
 		p.close()
 		return nil, ErrUnverifiedOrcaPeer
 	}
+	p.capabilities = status.Capabilities
 	return p, nil
 }
 
 func (p *authenticatedOrcaPipe) close() {
+	if p.cli != nil {
+		return
+	}
 	p.auth = ""
 	p.conn.Close()
 }
@@ -68,7 +79,7 @@ func (p *authenticatedOrcaPipe) call(ctx context.Context, method string, params 
 }
 
 func (p *authenticatedOrcaPipe) callWithFrame(ctx context.Context, method string, params any, guarded bool, dest any, send func(func() error) error) (string, error) {
-	if ctx.Err() != nil || !p.current() {
+	if p.cli != nil || ctx.Err() != nil || !p.current() {
 		return "", ErrUnverifiedOrcaPeer
 	}
 	stop := context.AfterFunc(ctx, func() { p.conn.Close() })

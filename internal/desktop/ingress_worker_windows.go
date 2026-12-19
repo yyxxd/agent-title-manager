@@ -70,23 +70,46 @@ func canonicalParams(fields map[string]json.RawMessage, allow ...string) (json.R
 
 func (ingress *eventIngress) pump(ctx context.Context, backend Backend) {
 	defer close(ingress.pumpDone)
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if err := ingress.replayDue(ctx, backend); err != nil {
-			log.Printf("inbox pump failed: %T", err)
+	if backend.OnChange != nil {
+		remove := backend.OnChange(func(event engine.ChangeEvent) {
+			if event.Reason == "records.evidence" {
+				ingress.wakePump()
+			}
+		})
+		defer remove()
+	}
+	for ctx.Err() == nil {
+		wait := 30 * time.Second
+		if len(ingress.queue) == cap(ingress.queue) {
+			wait = time.Second
+		} else if err := ingress.replayDue(engine.WithInboxSchedule(ctx, &wait), backend); err != nil {
+			wait = time.Second
+			if ctx.Err() == nil {
+				log.Printf("inbox pump failed: %T", err)
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-time.After(wait):
 		case <-ingress.pumpWake:
 		}
 	}
 }
 
+func (ingress *eventIngress) wakePump() {
+	select {
+	case ingress.pumpWake <- struct{}{}:
+	default:
+	}
+}
+
 func (ingress *eventIngress) replayDue(ctx context.Context, backend Backend) error {
-	entries, err := backend.InboxClaimDue(ctx, 16)
+	limit := 16
+	if ingress.queue != nil {
+		limit = min(limit, cap(ingress.queue)-len(ingress.queue))
+	}
+	entries, err := backend.InboxClaimDue(ctx, limit)
 	if err != nil {
 		return err
 	}
@@ -113,7 +136,7 @@ func (ingress *eventIngress) run(ctx context.Context, backend Backend) {
 		if event.ready != nil {
 			<-event.ready
 		}
-		session := event.key.agent + "\x00" + event.key.session
+		session := event.key.owner()
 		key := event.key.inbox
 		if key == "" {
 			key = engine.SubmissionInboxKey(event.key.agent, event.key.session, event.key.revision, event.key.nativeOnly, event.fields)
@@ -137,6 +160,10 @@ func (ingress *eventIngress) run(ctx context.Context, backend Backend) {
 		}
 		close(event.complete)
 		ingress.mutex.Unlock()
+		// Retry and evidence deadlines become visible only after the commit.
+		if backend.InboxClaimDue != nil {
+			ingress.wakePump()
+		}
 	}
 }
 

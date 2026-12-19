@@ -171,6 +171,9 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 			}
 		}
 		finish := func(result accepted, status, code string) (accepted, error) {
+			if status == InboxSkippedProtected {
+				result.Reason = code
+			}
 			return result, updateInbox(ctx, tx, key, status, code, e.now().UnixMilli())
 		}
 		var inboxStatus, inboxError string
@@ -191,7 +194,7 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 			return accepted{Status: inboxError}, nil
 		}
 		if inboxStatus == InboxSkippedProtected && inboxError != "" {
-			return accepted{Accepted: true, Status: InboxSkippedProtected}, nil
+			return accepted{Accepted: true, Status: InboxSkippedProtected, Reason: inboxError}, nil
 		}
 		if allowed, err := permitRegistryDelivery(ctx, tx, key, p); err != nil || !allowed {
 			if err != nil {
@@ -254,7 +257,7 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 			return accepted{}, err
 		}
 		if p.orcaGeneration != "" && !p.orcaWriter.Bot && before.orcaManaged != "" && !p.managedChat() &&
-			(p.Agent == "codex" || p.Agent == "antigravity") {
+			RequiresOrcaWriterProof(p.Agent) {
 			// 经确认的普通聊天不能借来源回退重新取得首轮权限。
 			return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, orcaWriterUnverified)
 		}

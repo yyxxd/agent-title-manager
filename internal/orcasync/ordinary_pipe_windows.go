@@ -49,6 +49,12 @@ func openOrdinaryOrcaPipe(ctx context.Context, profile string) (*authenticatedOr
 	if err != nil {
 		return nil, err
 	}
+	if entry == ordinaryDesktopEntry {
+		if err := requireConditionalRename(p.capabilities); err != nil {
+			p.close()
+			return nil, err
+		}
+	}
 	var scope struct{ FolderWorkspaces []struct{} }
 	if err := p.call(ctx, "folderWorkspace.list", struct{}{}, true, &scope); err != nil {
 		p.close()
@@ -56,15 +62,14 @@ func openOrdinaryOrcaPipe(ctx context.Context, profile string) (*authenticatedOr
 	}
 	if scope.FolderWorkspaces == nil {
 		p.close()
-		return nil, ErrUnverifiedOrcaPeer
+		return nil, ErrOrcaCapability
 	}
 	return p, nil
 }
 
 func ordinaryOrcaArtifactProof(ctx context.Context, process platform.LocalProcess, entry, profile string, started time.Time) (func() bool, string, error) {
 	if entry == ordinaryDesktopEntry {
-		proof, err := verifiedDesktopOrca(ctx, process, profile, started)
-		return proof, desktopASAR, err
+		return verifiedDesktopOrca(ctx, process, profile, started)
 	}
 	return verifiedOrcaArtifacts(ctx, process.Image, entry, started)
 }

@@ -5,16 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
-	"time"
 
 	"github.com/yyxxd/agent-title-manager/internal/engine"
 	"github.com/yyxxd/agent-title-manager/internal/orcasync"
 )
 
 type eventKey struct {
-	agent, session, revision string
-	nativeOnly               bool
-	inbox                    string
+	agent, session, revision, scope string
+	nativeOnly                      bool
+	inbox                           string
 }
 type pendingEvent struct {
 	key             eventKey
@@ -27,7 +26,7 @@ type eventIngress struct {
 	queue        chan pendingEvent
 	mutex        sync.Mutex
 	pending      map[eventKey]struct{}
-	sessionTails map[string]chan struct{}
+	sessionTails map[ingressSession]chan struct{}
 	late         *lateBindings
 	workers      sync.WaitGroup
 	pumpCancel   context.CancelFunc
@@ -51,7 +50,7 @@ func startIngress(parent context.Context, backend Backend) *eventIngress {
 	pumpCtx, pumpCancel := context.WithCancel(parent)
 	ingress := &eventIngress{
 		done: make(chan struct{}), queue: make(chan pendingEvent, 24),
-		pending: make(map[eventKey]struct{}), sessionTails: make(map[string]chan struct{}), late: startLateBindings(parent, backend),
+		pending: make(map[eventKey]struct{}), sessionTails: make(map[ingressSession]chan struct{}), late: startLateBindings(parent, backend),
 		pumpCancel: pumpCancel, pumpDone: make(chan struct{}), pumpWake: make(chan struct{}, 1),
 	}
 	workerCount := 1
@@ -108,22 +107,11 @@ func (s *Service) pluginEvent(ctx context.Context, method string, params json.Ra
 	}
 	if method != "event.submit" {
 		if method == "title.claim" && fieldString(fields, "id") == "" && fieldString(fields, "writeToken") == "" {
-			session := fieldString(fields, "sessionId")
-			pending := false
-			if s.backend.InboxPending != nil {
-				var err error
-				pending, err = s.backend.InboxPending(ctx, agent, session, fieldString(fields, "revision"))
-				if err != nil {
-					return nil, err
-				}
-			} else {
-				pending = s.ingress.sessionPending(agent, session)
-			}
-			if pending {
-				return map[string]any{"candidate": nil, "status": "pending"}, nil
+			if result, err := s.pendingClaim(ctx, agent, fields); err != nil || result != nil {
+				return result, err
 			}
 		}
-		if method == "title.claim" && s.backend.claimNeedsOrcaProof(ctx, agent, fields) {
+		if method == "title.claim" && s.claimNeedsOrcaProof(ctx, agent, fields) {
 			return map[string]any{"candidate": nil, "status": "needs_review", "reason": "conditional_write_unavailable"}, nil
 		}
 		canonical, err := canonicalParams(fields, "agent", "sessionId", "currentTitle", "revision", "id", "observedTitle", "sourceScope", "writeToken", "nativeWriteProtocol")
@@ -159,10 +147,7 @@ func (s *Service) pluginEvent(ctx context.Context, method string, params json.Ra
 		}
 		event.key.inbox = entry.IdempotencyKey
 		if s.backend.InboxClaimDue != nil {
-			select {
-			case s.ingress.pumpWake <- struct{}{}:
-			default:
-			}
+			s.ingress.wakePump()
 			return map[string]any{"accepted": true, "status": "ingress_pending"}, nil
 		}
 	}
@@ -189,16 +174,22 @@ func (s *Service) pluginEnabled(ctx context.Context, id string) bool {
 	enabled, err := s.backend.Enabled(ctx, id)
 	return err == nil && enabled
 }
+
+type ingressSession struct{ agent, session, scope string }
+
+func (key eventKey) owner() ingressSession { return ingressSession{key.agent, key.session, key.scope} }
+
 func (ingress *eventIngress) add(event pendingEvent) (queued, duplicate bool, err error) {
+	event.key.scope = event.sourceScope()
 	ingress.mutex.Lock()
 	defer ingress.mutex.Unlock()
 	if _, found := ingress.pending[event.key]; found {
 		return true, true, nil
 	}
-	if event.key.inbox == "" && !event.probe && !ingress.hasSession(event.key) {
+	session := event.key.owner()
+	if event.key.inbox == "" && !event.probe && ingress.sessionTails[session] == nil {
 		return false, false, nil
 	}
-	session := event.key.agent + "\x00" + event.key.session
 	event.ready = ingress.sessionTails[session]
 	if event.ready == nil {
 		event.ready = make(chan struct{})
@@ -216,16 +207,16 @@ func (ingress *eventIngress) add(event pendingEvent) (queued, duplicate bool, er
 }
 func (ingress *eventIngress) hasSession(key eventKey) bool {
 	for pending := range ingress.pending {
-		if key.agent == pending.agent && key.session == pending.session {
+		if key.owner() == pending.owner() && (key.revision == "" || key.revision == pending.revision) {
 			return true
 		}
 	}
 	return false
 }
-func (ingress *eventIngress) sessionPending(agent, session string) bool {
+func (ingress *eventIngress) sessionPending(agent, session, revision, scope string) bool {
 	ingress.mutex.Lock()
 	defer ingress.mutex.Unlock()
-	return ingress.hasSession(eventKey{agent: agent, session: session})
+	return ingress.hasSession(eventKey{agent: agent, session: session, revision: revision, scope: scope})
 }
 func (backend Backend) orcaEnabled(ctx context.Context, agent string) bool {
 	return backend.OrcaEnabled != nil && backend.OrcaEnabled(ctx, agent)
@@ -234,20 +225,6 @@ func (backend Backend) bindingMatchesScope(ctx context.Context, agent, session s
 	return scope == "" || backend.BindingMatchesScope != nil && backend.BindingMatchesScope(ctx, agent, session, binding, scope)
 }
 
-func (backend Backend) claimNeedsOrcaProof(ctx context.Context, agent string, fields map[string]json.RawMessage) bool {
-	if !engine.RequiresOrcaWriterProof(agent) || !backend.orcaEnabled(ctx, agent) {
-		return false
-	}
-	session, scope := fieldString(fields, "sessionId"), fieldString(fields, "sourceScope")
-	if backend.ResolveTitleOrigin == nil || session == "" {
-		return true
-	}
-	resolve, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	binding, verified := backend.ResolveTitleOrigin(resolve, agent, session, session, "")
-	return !verified || binding.TargetIdentity == "" || !backend.bindingMatchesScope(resolve, agent, session, binding, scope) ||
-		binding.UnnamedBot() || (binding.Kind != "bot" && binding.Surface != "terminal")
-}
 func (event pendingEvent) handle() string { return fieldString(event.fields, "nativeHandle") }
 func (event pendingEvent) hint() string {
 	wire, ok := event.fields["hostSessionHint"]

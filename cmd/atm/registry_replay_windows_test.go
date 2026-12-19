@@ -33,6 +33,9 @@ func TestRegistryReplaySourceToDurableQueue(t *testing.T) {
 }
 
 func replayRegistryEntry(t *testing.T, agent, entry string) {
+	replayRegistryCase(t, agent, entry, nil)
+}
+func replayRegistryCase(t *testing.T, agent, entry string, trace *piTrace) {
 	t.Helper()
 	root := t.TempDir()
 	data := filepath.Join(root, "atm")
@@ -43,6 +46,7 @@ func replayRegistryEntry(t *testing.T, agent, entry string) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
+	ctx = trace.setup(ctx, data)
 	var orcaWrites atomic.Int32
 	files := replayTitleFiles{native: filepath.Join(root, "native-title"), orca: filepath.Join(root, "orca-title"), orcaWrites: &orcaWrites}
 	for path, title := range map[string]string{files.native: "", files.orca: "Fixture Orca baseline"} {

@@ -66,7 +66,7 @@ func (i *Integration) restoreCodexOrcaTurn(ctx context.Context, core *engine.Eng
 			return err
 		}
 	}
-	available, err := core.StartRegistryRecovery(ctx, source, item)
+	available, err := core.StartRegistryRecovery(ctx, source, &item)
 	if err != nil || !available {
 		return err
 	}

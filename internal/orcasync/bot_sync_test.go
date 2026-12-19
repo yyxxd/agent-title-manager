@@ -8,13 +8,17 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
-func TestLocalBotChatsForWorkspace(t *testing.T) {
+func TestLocalBotChatsChecksAllOwnersAfterMatch(t *testing.T) {
 	var calls []string
+	var mu sync.Mutex
 	run := func(_ context.Context, args ...string) ([]byte, error) {
+		mu.Lock()
 		calls = append(calls, strings.Join(args, " "))
+		mu.Unlock()
 		if len(args) >= 2 && args[0] == "bot" && args[1] == "list" {
 			return envelope(map[string]any{"bots": []map[string]string{{"id": "bot-a", "name": "哈基米"}, {"id": "bot-b", "name": "其他"}}}), nil
 		}
@@ -26,16 +30,19 @@ func TestLocalBotChatsForWorkspace(t *testing.T) {
 		}
 		return envelope(map[string]any{}), nil
 	}
-	got, complete := localBotChatsForWorkspace(context.Background(), run, func(id string) bool { return id != "" }, "哈基米")
-	if !complete || len(got) != 1 || len(calls) != 2 || !strings.Contains(calls[1], "bot-a") {
+	got, complete := localBotChats(context.Background(), run, func(id string) bool { return id != "" })
+	if !complete || len(got) != 1 || len(calls) != 3 || !strings.Contains(strings.Join(calls, " "), "bot-a") {
 		t.Fatalf("got=%v complete=%v calls=%v", got, complete, calls)
 	}
 }
 
-func TestLocalBotChatsForWorkspaceFallback(t *testing.T) {
+func TestLocalBotChatsChecksLastOwner(t *testing.T) {
 	var calls []string
+	var mu sync.Mutex
 	run := func(_ context.Context, args ...string) ([]byte, error) {
+		mu.Lock()
 		calls = append(calls, strings.Join(args, " "))
+		mu.Unlock()
 		if len(args) >= 2 && args[0] == "bot" && args[1] == "list" {
 			return envelope(map[string]any{"bots": []map[string]string{{"id": "bot-a", "name": "哈基米"}, {"id": "bot-b", "name": "其他"}}}), nil
 		}
@@ -44,7 +51,7 @@ func TestLocalBotChatsForWorkspaceFallback(t *testing.T) {
 		}
 		return envelope(map[string]any{"chats": []map[string]string{{"id": "11111111-1111-1111-1111-111111111111", "title": "标题"}}}), nil
 	}
-	got, complete := localBotChatsForWorkspace(context.Background(), run, func(id string) bool { return id != "" }, "哈基米")
+	got, complete := localBotChats(context.Background(), run, func(id string) bool { return id != "" })
 	if !complete || len(got) != 1 || len(calls) != 3 {
 		t.Fatalf("fallback got=%v calls=%v", got, calls)
 	}

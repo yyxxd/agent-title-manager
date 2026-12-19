@@ -25,9 +25,15 @@ type eventObservation struct {
 type accepted struct {
 	Accepted        bool   `json:"accepted"`
 	Status          string `json:"status,omitempty"`
+	Reason          string `json:"reason,omitempty"`
 	SyncStatus      string `json:"syncStatus,omitempty"`
 	EventRevision   string `json:"-"`
 	SessionRevision string `json:"-"`
+}
+
+func EventNeedsWriter(result any) bool {
+	v, ok := result.(accepted)
+	return ok && v.Status == InboxSkippedProtected && v.Reason == orcaWriterUnverified
 }
 
 func EventWasAccepted(result any) bool {

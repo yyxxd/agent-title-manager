@@ -12,15 +12,27 @@ const syncIntentLifetime = 8 * time.Minute
 
 func (e *Engine) syncWorker() {
 	defer e.wg.Done()
+	// One short follow-up catches concurrent startup and burst commits whose
+	// notifications were coalesced before the last drain finished.
+	followUp := true
 	for e.ctx.Err() == nil {
 		worked, err := e.processSync()
 		if err != nil && e.ctx.Err() == nil {
 			log.Printf("sync worker: %T", err)
 		}
 		if worked && err == nil {
+			followUp = true
 			continue
 		}
-		timer := time.NewTimer(e.syncWait())
+		wait := e.syncWait()
+		if err != nil {
+			wait = 2 * time.Second
+		}
+		if followUp && wait > 2*time.Second {
+			wait = 2 * time.Second
+		}
+		followUp = false
+		timer := time.NewTimer(wait)
 		select {
 		case <-e.ctx.Done():
 		case <-e.syncWake:
@@ -31,13 +43,20 @@ func (e *Engine) syncWorker() {
 }
 
 func (e *Engine) syncWait() time.Duration {
-	const poll = 2 * time.Second
+	const poll = 30 * time.Second
 	now := e.now().UnixMilli()
 	var due sql.NullInt64
-	err := e.reader().QueryRowContext(e.ctx, `SELECT min(o.next_attempt_at) FROM events e
-		JOIN title_operations o ON o.op_id='orca:'||e.id WHERE e.sync_status='pending' AND o.next_attempt_at>?`, now).Scan(&due)
+	err := e.reader().QueryRowContext(e.ctx, `SELECT min(coalesce(o.next_attempt_at,0)) FROM events e
+        JOIN sessions s USING(agent,session_id)
+		LEFT JOIN title_operations o ON o.op_id='orca:'||e.id WHERE e.sync_status='pending'`).Scan(&due)
 	if err != nil || !due.Valid {
 		return poll
+	}
+	if due.Int64 <= now {
+		if e.canary != nil {
+			return 2 * time.Second
+		}
+		return 10 * time.Millisecond
 	}
 	delay := time.Duration(due.Int64-now) * time.Millisecond
 	if delay < poll {
@@ -180,6 +199,8 @@ func (e *Engine) finishSync(ctx context.Context, job syncJob, syncErr error) (bo
 		}
 		status, claim, next := "synced", Committed, int64(0)
 		switch {
+		case !started && errors.Is(syncErr, ErrOrcaJobUnsupported):
+			status, claim = "failed", Failed
 		case errors.Is(syncErr, ErrChatNativeChanged):
 			status, claim = "stale", Invalidated
 			if started {

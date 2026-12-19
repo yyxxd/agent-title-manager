@@ -70,7 +70,7 @@ func (i *Integration) handleACP(ctx context.Context, id, method string, fields m
 	if method == "event.submit" && err == nil && i.chat != nil {
 		// 暂时缺少写入凭据时结束本次探测，保留观察器下轮重验机会。
 		// 真正的手改在上面的来源核查即已拒绝。
-		if b, ok := engine.OrcaIngressBinding(ctx); ok && !b.Bot && b.Writer == "" {
+		if b, ok := engine.OrcaIngressBinding(ctx); engine.EventNeedsWriter(result) || ok && !b.Bot && b.Writer == "" {
 			return map[string]bool{"accepted": false}, nil
 		}
 	}

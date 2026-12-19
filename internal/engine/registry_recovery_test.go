@@ -21,7 +21,7 @@ func TestRegistrationRecoveryLeaseSurvivesRestartAndRejectsStaleWork(t *testing.
 	if err := e.ObserveSessions(ctx, source, []SessionSighting{item}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if started, err := e.StartRegistryRecovery(ctx, source, item); err != nil || !started {
+	if started, err := e.StartRegistryRecovery(ctx, source, &item); err != nil || !started {
 		t.Fatalf("initial lease: %v %v", started, err)
 	}
 	if err := e.Close(); err != nil {
@@ -29,18 +29,18 @@ func TestRegistrationRecoveryLeaseSurvivesRestartAndRejectsStaleWork(t *testing.
 	}
 	e = engineAt(t, dir, nil)
 	e.setTestClock(clock)
-	if started, err := e.StartRegistryRecovery(ctx, source, item); err != nil || started {
+	if started, err := e.StartRegistryRecovery(ctx, source, &item); err != nil || started {
 		t.Fatalf("duplicate work during outstanding lease: %v %v", started, err)
 	}
 	now.Add((2 * time.Minute).Milliseconds())
-	if started, err := e.StartRegistryRecovery(ctx, source, item); err != nil || !started {
+	if started, err := e.StartRegistryRecovery(ctx, source, &item); err != nil || !started {
 		t.Fatalf("missing retry after lease expired: %v %v", started, err)
 	}
 	if err := e.FinishRegistryRecovery(ctx, source, item, true); err != nil {
 		t.Fatal(err)
 	}
 	now.Add((2 * time.Minute).Milliseconds())
-	if started, err := e.StartRegistryRecovery(ctx, source, item); err != nil || started {
+	if started, err := e.StartRegistryRecovery(ctx, source, &item); err != nil || started {
 		t.Fatalf("completed revision scheduled again: %v %v", started, err)
 	}
 	newItem := item
@@ -48,10 +48,10 @@ func TestRegistrationRecoveryLeaseSurvivesRestartAndRejectsStaleWork(t *testing.
 	if err := e.ObserveSessions(ctx, source, []SessionSighting{newItem}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if started, err := e.StartRegistryRecovery(ctx, source, item); err != nil || started {
+	if started, err := e.StartRegistryRecovery(ctx, source, &item); err != nil || started {
 		t.Fatalf("stale revision scheduled: %v %v", started, err)
 	}
-	if started, err := e.StartRegistryRecovery(ctx, source, newItem); err != nil || !started {
+	if started, err := e.StartRegistryRecovery(ctx, source, &newItem); err != nil || !started {
 		t.Fatalf("new revision missing: %v %v", started, err)
 	}
 }

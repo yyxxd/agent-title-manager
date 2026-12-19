@@ -30,8 +30,9 @@ func RunObservers(ctx context.Context, changes func() <-chan struct{}, observers
 }
 
 func runObserver(ctx context.Context, changes func() <-chan struct{}, observer Observer) {
-	ticker := time.NewTicker(3 * time.Second)
-	defer ticker.Stop()
+	var failedKey string
+	var retryAt, started time.Time
+	failures := 0
 	var key string
 	var stop context.CancelFunc
 	var done <-chan error
@@ -50,12 +51,21 @@ func runObserver(ctx context.Context, changes func() <-chan struct{}, observer O
 			logObserverFailure(observerFailure(err))
 			next = ""
 		}
+		if failedKey != next {
+			failedKey, failures, retryAt = "", 0, time.Time{}
+		}
+		wait := 30 * time.Second
+		if next != "" && next == failedKey && time.Until(retryAt) > 0 {
+			wait = time.Until(retryAt)
+			next = ""
+		}
 		if next != key {
 			cancelAndWait()
 			if next != "" && ctx.Err() == nil {
 				child, cancel := context.WithCancel(ctx)
 				result := make(chan error, 1)
 				key, stop, done = next, cancel, result
+				started = time.Now()
 				go func() { result <- observer.Run(child, next) }()
 			}
 		}
@@ -63,21 +73,29 @@ func runObserver(ctx context.Context, changes func() <-chan struct{}, observer O
 		case <-ctx.Done():
 			return
 		case <-changed:
-		case <-ticker.C:
+		case <-time.After(wait):
 		case err := <-done:
 			if err != nil && ctx.Err() == nil {
 				logObserverFailure(observerFailure(err))
 			}
 			stop()
-			stop, done, key = nil, nil, ""
-			select {
-			case <-ctx.Done():
-				return
-			case <-changed:
-			case <-ticker.C:
+			failedKey = key
+			if time.Since(started) > time.Minute {
+				failures = 0
 			}
+			delay, nextFailures := observerRetry(err, failures)
+			failures = nextFailures
+			retryAt = time.Now().Add(delay)
+			stop, done, key = nil, nil, ""
 		}
 	}
+}
+
+func observerRetry(err error, failures int) (time.Duration, int) {
+	if errors.Is(err, orcasync.ErrUnverifiedOrcaPeer) {
+		return (3 * time.Second) << failures, min(failures+1, 5)
+	}
+	return 3 * time.Second, failures
 }
 
 type observerFailureKind uint8
@@ -86,6 +104,8 @@ const (
 	observerError observerFailureKind = iota
 	observerOrcaEntrypointUnsupported
 	observerOrcaPeerUnverified
+	observerRelease
+	observerCapability
 	observerTimeout
 	observerCanceled
 	observerPermissionDenied
@@ -95,6 +115,10 @@ const (
 
 func observerFailure(err error) observerFailureKind {
 	switch {
+	case errors.Is(err, orcasync.ErrOrcaRelease):
+		return observerRelease
+	case errors.Is(err, orcasync.ErrOrcaCapability):
+		return observerCapability
 	case errors.Is(err, orcasync.ErrUnsupportedOrcaEntrypoint):
 		return observerOrcaEntrypointUnsupported
 	case errors.Is(err, orcasync.ErrUnverifiedOrcaPeer):
@@ -116,6 +140,10 @@ func observerFailure(err error) observerFailureKind {
 
 func logObserverFailure(kind observerFailureKind) {
 	switch kind {
+	case observerRelease:
+		log.Print("Observer failed: orca_release_unsupported")
+	case observerCapability:
+		log.Print("Observer failed: orca_capability_missing")
 	case observerOrcaEntrypointUnsupported:
 		log.Print("Observer failed: orca_entrypoint_unsupported")
 	case observerOrcaPeerUnverified:

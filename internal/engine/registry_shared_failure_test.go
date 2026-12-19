@@ -16,7 +16,7 @@ func sharedFailedDelivery(t *testing.T, e *Engine) (nativeKey, hostKey string) {
 		if err := e.ObserveSessions(ctx, src, []SessionSighting{item}, nil); err != nil {
 			t.Fatal(err)
 		}
-		started, err := e.StartRegistryRecovery(ctx, src, item)
+		started, err := e.StartRegistryRecovery(ctx, src, &item)
 		if err != nil || !started {
 			t.Fatal(started, err)
 		}

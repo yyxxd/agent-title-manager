@@ -53,7 +53,7 @@ func orcaRegistrySource(core *engine.Engine, plugins *pluginmgr.Manager, orca *o
 				if ctx.Err() != nil || attempts >= 2 {
 					return
 				}
-				if available, _ := core.StartRegistryRecovery(ctx, source, p); !available {
+				if available, _ := core.StartRegistryRecovery(ctx, source, &p); !available {
 					continue
 				}
 				attempts++
@@ -110,7 +110,7 @@ func nativeRegistrySource(core *engine.Engine, plugins *pluginmgr.Manager, root 
 					return
 				}
 				sighting := registrySighting(item)
-				if available, _ := core.StartRegistryRecovery(ctx, source, sighting); !available {
+				if available, _ := core.StartRegistryRecovery(ctx, source, &sighting); !available {
 					continue
 				}
 				attempted++
