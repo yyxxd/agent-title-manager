@@ -83,7 +83,10 @@ func Open(dataDir string, syncer func(context.Context, string, string, string) e
 		lock.Close()
 		return nil, err
 	}
-	readDB.SetMaxOpenConns(4)
+	// Keep the read-only pool single-connection. Multiple concurrent modernc
+	// SQLite readers can retain WAL shared-memory locks while a writer commits,
+	// which otherwise makes the serialized writer wait indefinitely under race.
+	readDB.SetMaxOpenConns(1)
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{db: db, readDB: readDB, dir: dataDir, lock: lock, ctx: ctx, cancel: cancel,
 		syncRetryDelays: []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second},
