@@ -85,7 +85,9 @@ func startOfficialCLI(ctx context.Context, permit cliPermit, args ...string) (cl
 func startCLIOutput(cmd *exec.Cmd) (cliWait, error) { return startPermittedCLI(cmd, nil) }
 func startPermittedCLI(cmd *exec.Cmd, permit cliPermit) (cliWait, error) {
 	// 启动器退出后，子进程可能仍持有 stdout。限制管道排空时间，保留 IPC 回包余量。
-	cmd.WaitDelay = 40 * time.Millisecond
+	// Allow a launched helper a bounded handoff window to close inherited
+	// stdout. This is per-command and does not extend the RPC deadline.
+	cmd.WaitDelay = 500 * time.Millisecond
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if len(cmd.Args) >= 3 && cmd.Args[1] == "chat" && cmd.Args[2] == "rename" {
