@@ -16,7 +16,7 @@ import (
 func waitCLIOutput(cmd *exec.Cmd, out *bytes.Buffer) ([]byte, error) {
 	err := cmd.Wait()
 	raw := out.Bytes()
-	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0 {
+	if (err == nil || errors.Is(err, exec.ErrWaitDelay)) && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0 {
 		// A launcher can leave stdout inherited by a short-lived descendant.
 		// Decode exactly one complete JSON frame.  Harness/status text after the
 		// frame is ignored, while another JSON-looking frame is rejected so an
