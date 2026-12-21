@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -13,6 +14,33 @@ import (
 	"github.com/yyxxd/agent-title-manager/internal/ipc"
 	"github.com/yyxxd/agent-title-manager/internal/orcasync"
 )
+
+func TestSlowOrcaProofLeavesClaimReplyTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 900*time.Millisecond)
+		defer cancel()
+		var probes int
+		b := Backend{
+			OrcaEnabled: func(context.Context, string) bool { return true },
+			ResolveTitleOrigin: func(probe context.Context, _, _, _, _ string) (orcasync.Binding, bool) {
+				probes++
+				<-probe.Done()
+				time.Sleep(210 * time.Millisecond)
+				return orcasync.Binding{}, false
+			},
+		}
+		service := &Service{backend: b}
+		defer service.proofs.workers.Wait()
+		if !service.claimNeedsOrcaProof(ctx, "codex", map[string]json.RawMessage{"sessionId": json.RawMessage(`"thread"`), "sourceScope": json.RawMessage(`"account"`)}) {
+			t.Fatal("unverified claim admitted")
+		}
+		synctest.Wait()
+		until, _ := ctx.Deadline()
+		if probes != 1 || time.Until(until) <= 0 {
+			t.Fatal("slow proof consumed the IPC reply deadline")
+		}
+	})
+}
 
 func TestIngressHostBindingTravelsOutsideHookJSON(t *testing.T) {
 	var checked bool
@@ -210,5 +238,32 @@ func await(t *testing.T, done <-chan struct{}) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("background check did not start")
+	}
+}
+
+func TestPendingClaimUsesScopedQueue(t *testing.T) {
+	q := &eventIngress{pending: make(map[eventKey]struct{}), sessionTails: make(map[ingressSession]chan struct{}), queue: make(chan pendingEvent, 3)}
+	add := func(scope, revision string) pendingEvent {
+		t.Helper()
+		ev := ingressFixtureEvent(revision)
+		ev.fields["observation"], _ = json.Marshal(map[string]string{"scope": scope})
+		if queued, dup, err := q.add(ev); !queued || dup || err != nil {
+			t.Fatal(queued, dup, err)
+		}
+		return <-q.queue
+	}
+	a := add("a", "turn")
+	if q.sessionPending("codex", "same", "turn", "b") || !q.sessionPending("codex", "same", "turn", "a") {
+		t.Fatal("unscoped wait")
+	}
+	b := add("b", "turn")
+	select {
+	case <-b.ready:
+	default:
+		t.Fatal("different account blocked")
+	}
+	next := add("a", "next")
+	if next.ready != a.complete {
+		t.Fatal("same account lost ordering")
 	}
 }

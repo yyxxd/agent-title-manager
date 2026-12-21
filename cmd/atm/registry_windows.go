@@ -12,7 +12,7 @@ import (
 	"github.com/yyxxd/agent-title-manager/internal/pluginmgr"
 )
 
-func startSessionRegistry(ctx context.Context, core *engine.Engine, plugins *pluginmgr.Manager, orca *orcasync.Integration) {
+func sessionRegistrySources(core *engine.Engine, plugins *pluginmgr.Manager, orca *orcasync.Integration) []desktop.RegistrySource {
 	sources := []desktop.RegistrySource{}
 	seen := make(map[engine.SessionSource]bool)
 	for _, root := range pluginmgr.NativeRegistryRoots() {
@@ -29,7 +29,7 @@ func startSessionRegistry(ctx context.Context, core *engine.Engine, plugins *plu
 			sources = append(sources, orcaRegistrySource(core, plugins, orca, source))
 		}
 	}
-	desktop.RunRegistrySources(ctx, core, sources)
+	return sources
 }
 
 func orcaRegistrySource(core *engine.Engine, plugins *pluginmgr.Manager, orca *orcasync.Integration,
@@ -53,7 +53,7 @@ func orcaRegistrySource(core *engine.Engine, plugins *pluginmgr.Manager, orca *o
 				if ctx.Err() != nil || attempts >= 2 {
 					return
 				}
-				if available, _ := core.StartRegistryRecovery(ctx, source, p); !available {
+				if available, _ := core.StartRegistryRecovery(ctx, source, &p); !available {
 					continue
 				}
 				attempts++
@@ -110,7 +110,7 @@ func nativeRegistrySource(core *engine.Engine, plugins *pluginmgr.Manager, root 
 					return
 				}
 				sighting := registrySighting(item)
-				if available, _ := core.StartRegistryRecovery(ctx, source, sighting); !available {
+				if available, _ := core.StartRegistryRecovery(ctx, source, &sighting); !available {
 					continue
 				}
 				attempted++

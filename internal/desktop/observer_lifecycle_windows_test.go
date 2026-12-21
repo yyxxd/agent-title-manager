@@ -26,6 +26,8 @@ func TestObserverFailureUsesRedactedCategories(t *testing.T) {
 		want string
 	}{
 		{fmt.Errorf("private path: %w", orcasync.ErrUnsupportedOrcaEntrypoint), "orca_entrypoint_unsupported"},
+		{orcasync.ErrOrcaRelease, "orca_release_unsupported"},
+		{orcasync.ErrOrcaCapability, "orca_capability_missing"},
 		{orcasync.ErrUnverifiedOrcaPeer, "orca_peer_unverified"},
 		{fmt.Errorf("private payload: %w", context.DeadlineExceeded), "timeout"},
 		{context.Canceled, "canceled"},
@@ -45,6 +47,19 @@ func TestObserverFailureUsesRedactedCategories(t *testing.T) {
 	logObserverFailure(observerFailureKind(255))
 	if !strings.HasSuffix(output.String(), "Observer failed: observer_error\n") {
 		t.Error("unknown category did not use the fixed fallback")
+	}
+}
+
+func TestOrcaObserverIdentityBackoff(t *testing.T) {
+	for _, err := range []error{orcasync.ErrUnverifiedOrcaPeer, orcasync.ErrUnsupportedOrcaEntrypoint, orcasync.ErrOrcaRelease, orcasync.ErrOrcaCapability} {
+		failures := 0
+		for _, want := range []int{3, 6, 12, 24, 48, 96, 96} {
+			delay, next := observerRetry(fmt.Errorf("wrapped: %w", err), failures)
+			if delay != time.Duration(want)*time.Second {
+				t.Fatalf("%v: delay %v, want %ds", err, delay, want)
+			}
+			failures = next
+		}
 	}
 }
 

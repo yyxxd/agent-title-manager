@@ -34,7 +34,7 @@ function App({ desktopWindow }: { desktopWindow?: DesktopWindow }) {
   const [modelsDirty, setModelsDirty] = useState(false);
   const [pendingNav, setPendingNav] = useState<{ page: Page; recordFilter?: RecordFilter } | null>(null);
   const [recordFilter, setRecordFilter] = useState<{ filter: RecordFilter; key: number }>({
-    filter: 'all',
+    filter: 'conversations',
     key: 0,
   });
 
@@ -43,7 +43,7 @@ function App({ desktopWindow }: { desktopWindow?: DesktopWindow }) {
   const commitNav = useCallback(
     (next: Page, filter?: RecordFilter) => {
       if (next === 'records') {
-        setRecordFilter((prev) => ({ filter: filter ?? 'all', key: prev.key + 1 }));
+        setRecordFilter((prev) => ({ filter: filter ?? 'conversations', key: prev.key + 1 }));
       }
       setPage(next);
       refreshShell(false);

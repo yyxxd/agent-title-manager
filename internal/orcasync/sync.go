@@ -60,15 +60,16 @@ type syncChecks struct {
 	scope        string
 	account      func(context.Context, place) (string, error)
 	origin       func(context.Context, string, string, string) string
-	matchManaged func(context.Context, string, string, string, string) (bool, error)
+	matchManaged func(context.Context, string, string, string, string, string) (bool, error)
 	beforeWrite  preflight
+	botPipe      *authenticatedOrcaPipe
 }
 
 func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent, session, handle string, checks syncChecks) error {
 	if checks.read == nil {
 		return ErrNativePending
 	}
-	return syncTitleChecked(ctx, run, id, expected, title, func(ctx context.Context, prior place) error {
+	return syncTitleAtPeer(ctx, run, checks.botPipe, id, expected, title, func(ctx context.Context, prior place) error {
 		// A chat can carry a pane key too. Keep the pinned Bot location
 		// fixed through both discoveries, including the last pre-write check.
 		sameLocation := func(at place) bool {
@@ -148,7 +149,7 @@ func syncWithChecks(ctx context.Context, run runCLI, id, expected, title, agent,
 				if checks.matchManaged == nil {
 					return fmt.Errorf("%w: Orca chat title is protected", ErrSkipped)
 				}
-				managed, matchErr := checks.matchManaged(ctx, agent, session, "orca", *at.Title)
+				managed, matchErr := checks.matchManaged(ctx, agent, session, strings.TrimPrefix(at.ID, idPrefix), checks.scope, *at.Title)
 				if matchErr != nil || !managed {
 					return fmt.Errorf("%w: Orca chat title is protected", ErrSkipped)
 				}
@@ -195,6 +196,10 @@ func syncTitle(ctx context.Context, run runCLI, id, expected, title string, veri
 type endpointCheck func(context.Context, place) (string, string, error)
 
 func syncTitleChecked(ctx context.Context, run runCLI, id, expected, title string, verify preflight, endpoint endpointCheck, beforeWrite preflight) error {
+	return syncTitleAtPeer(ctx, run, nil, id, expected, title, verify, endpoint, beforeWrite)
+}
+
+func syncTitleAtPeer(ctx context.Context, run runCLI, botPipe *authenticatedOrcaPipe, id, expected, title string, verify preflight, endpoint endpointCheck, beforeWrite preflight) error {
 	rawID := strings.TrimPrefix(id, idPrefix)
 	if !sessionID.MatchString(rawID) {
 		return fmt.Errorf("%w：缺少有效 Orca 会话 ID", ErrSkipped)
@@ -253,8 +258,7 @@ func syncTitleChecked(ctx context.Context, run runCLI, id, expected, title strin
 		writeArgs = []string{"terminal", "rename", "--terminal", before.Handle, "--title", title}
 	}
 	if durable {
-		// Orca has no conditional rename. Recheck the pinned endpoint and
-		// origin via CheckSyncTarget immediately before the write permit.
+		// 旧同步路径仍需在发放写许可前重新验证完整目标和归属。
 		if engine.IsUnnamedBotSync(ctx) || engine.IsManualRetry(ctx) {
 			if engine.IsUnnamedBotSync(ctx) && !before.unnamedBot {
 				return ErrSkipped
@@ -267,7 +271,12 @@ func syncTitleChecked(ctx context.Context, run runCLI, id, expected, title strin
 			return err
 		}
 	}
-	writeErr := call(ctx, run, nil, writeArgs...)
+	var writeErr error
+	if botPipe != nil {
+		_, writeErr = botPipe.renameChat(ctx, rawID, "", title, false, nil)
+	} else {
+		writeErr = call(ctx, run, nil, writeArgs...)
+	}
 	if durable && writeErr == nil {
 		if err := engine.RecordSyncReceipt(ctx, target); err != nil {
 			return err

@@ -141,11 +141,11 @@ async function main() {
       try { await rpc("hook.observed", { registration }); }
       catch { process.stderr.write("标题管理器未能记录 Codex Hook 运行状态。\n"); }
     }
-    await observeSession(rpc, { agent: "codex", sessionId: payload.session_id,
-      sourceScope: sourceScope(process.env.CODEX_HOME || join(homedir(), ".codex")),
+    const scope = sourceScope(process.env.CODEX_HOME || join(homedir(), ".codex"));
+    await observeSession(rpc, { agent: "codex", sessionId: payload.session_id, sourceScope: scope,
       revision: safeID(payload.turn_id) ? payload.turn_id : "", state: "awaiting_content", reason: "content_pending" });
-    const eligibility = await rpc("event.eligibility", { agent: "codex", sessionId: payload.session_id });
-    if (eligibility?.locked || !Number.isSafeInteger(eligibility?.epoch)) return;
+    const eligibility = await rpc("event.eligibility", { agent: "codex", sessionId: payload.session_id, sourceScope: scope });
+    if (eligibility?.scopeUnverified || eligibility?.locked || !Number.isSafeInteger(eligibility?.epoch)) return;
     if (canaryMode() && !canaryFixtureMode()) {
       await runLiveCodex(mode, payload, rpc, eligibility.epoch);
     } else {

@@ -80,12 +80,15 @@ func run() error {
 			names.Close()
 			return desktop.Backend{}, err
 		}
-		orca.MatchManaged = func(ctx context.Context, agent, session, surface, title string) (bool, error) {
-			_, matched, err := core.MatchManagedOperation(ctx, agent, session, title)
-			return matched, err
+		orca.RegisterChat = core.RegisterVerifiedChat
+		orca.ProtectChat = core.ProtectChatTitle
+		orca.MatchManaged = func(ctx context.Context, agent, session, host, scope, title string) (bool, error) {
+			p := engine.SessionSighting{SessionID: host, NativeID: session, NativeScope: scope}
+			return core.ConfirmedChatTitle(ctx, orcasync.RegistrySource(agent, "orca"), p, title), nil
 		}
+		sources := sessionRegistrySources(core, plugins, orca)
 		return desktop.Backend{
-			Engine: core.Handle, Plugins: plugins.Handle, Enabled: plugins.Enabled,
+			Engine: core.Handle, Plugins: registryPluginHandler(core, plugins, orca, sources), Enabled: plugins.Enabled,
 			OnChange:     func(callback func(engine.ChangeEvent)) func() { return core.OnChange(callback) },
 			InboxEnqueue: core.EnqueueInbox, InboxRecover: core.RecoverProcessingInbox, InboxClaimDue: core.ClaimDueInbox,
 			InboxPending: core.InboxPending, InboxUpdate: core.UpdateInbox, InboxRetry: core.MarkInboxRetry,
@@ -103,7 +106,7 @@ func run() error {
 			UnboundRetryTarget: core.UnboundRetryTarget, VerifyRebind: orca.VerifyRebind, QueueRebind: core.QueueRebind,
 			Observe: func(ctx context.Context) {
 				var registry sync.WaitGroup
-				registry.Go(func() { startSessionRegistry(ctx, core, plugins, orca) })
+				registry.Go(func() { desktop.RunRegistrySources(ctx, core, sources) })
 				registry.Go(func() { core.RunRegistryReceipts(ctx) })
 				defer registry.Wait()
 				desktop.RunObservers(ctx, plugins.Changes,

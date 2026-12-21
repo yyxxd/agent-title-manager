@@ -42,7 +42,7 @@ func TestObservationSourceBranchAndProtection(t *testing.T) {
 	e := engineAt(t, t.TempDir(), nil)
 	ticket := func() string {
 		t.Helper()
-		r := call[titleEligibility](t, e, "event.eligibility", map[string]string{"agent": "codex", "sessionId": "s"})
+		r := call[titleEligibility](t, e, "event.eligibility", map[string]string{"agent": "codex", "sessionId": "s", "sourceScope": "root-a"})
 		if r.ObservationVersion == nil {
 			t.Fatal("missing observation version")
 		}
@@ -68,7 +68,7 @@ func TestObservationSourceBranchAndProtection(t *testing.T) {
 		t.Fatalf("other account changed source: %+v", got)
 	}
 	if got := call[claimResponse](t, e, "title.claim", map[string]string{"agent": "codex", "sessionId": "s",
-		"revision": "first", "currentTitle": "", "sourceScope": "root-b"}); got.Status != "locked" {
+		"revision": "first", "currentTitle": "", "sourceScope": "root-b"}); got.Status != "stale" || got.Candidate != nil {
 		t.Fatalf("other account can claim: %+v", got)
 	}
 	if got := submit("second", "root-a", second, 0); !got.Accepted {

@@ -18,6 +18,7 @@ import (
 
 func startRegistryReplayService(t *testing.T, ctx context.Context, core *engine.Engine, pipe string, p registryReplaySource, files replayTitleFiles, forwarding *atomic.Bool) (*desktop.Service, <-chan engine.SessionSighting) {
 	t.Helper()
+	trace, _ := ctx.Value(piTraceKey{}).(*piTrace)
 	pending := make(chan engine.SessionSighting, 16)
 	latest := []engine.SessionSighting{}
 	originalRead := p.source.ReadPage
@@ -48,12 +49,12 @@ func startRegistryReplayService(t *testing.T, ctx context.Context, core *engine.
 				if method == "event.submit" && !forwarding.Load() {
 					return nil, errors.New("fixture forward interruption")
 				}
-				return core.Handle(ctx, method, raw)
+				return trace.handle(ctx, core, method, raw)
 			},
 			Close:        func() error { return nil },
 			Enabled:      func(context.Context, string) (bool, error) { return true, nil },
 			InboxEnqueue: core.EnqueueInbox, InboxClaimDue: core.ClaimDueInbox,
-			InboxRecover: core.RecoverProcessingInbox, InboxPending: core.InboxPending,
+			InboxRecover: core.RecoverProcessingInbox, InboxPending: trace.pending(core),
 			InboxRetry: core.MarkInboxRetry, InboxUpdate: core.UpdateInbox,
 			RegistryNeedsBinding: core.RegistryNeedsBinding,
 			OrcaEnabled:          func(context.Context, string) bool { return p.entry != "native" },

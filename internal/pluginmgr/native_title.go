@@ -139,7 +139,7 @@ func (m *Manager) readNativeTitleAt(ctx context.Context, agent, id, root, transc
 
 type SettledNativeTitle struct {
 	Title, Revision, RoundContent string
-	CompletedAt                   int64
+	StartedAt, CompletedAt        int64
 }
 
 func (m *Manager) ReadSettledTitleAt(ctx context.Context, agent, id, root, transcriptRoot string) (SettledNativeTitle, error) {

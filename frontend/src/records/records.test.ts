@@ -76,16 +76,16 @@ describe('buildSessionRecordsParams', () => {
     });
   });
 
-  it('omits empty filters, all view, and undefined cursor', () => {
+  it('sends the default conversation view without empty filters or cursor', () => {
     const params = buildSessionRecordsParams({
-      view: 'all',
+      view: 'conversations',
       entry: '',
       agent: '',
       state: '',
       sourceId: '',
       query: '   ',
     });
-    expect(params).toEqual({ limit: 50 });
+    expect(params).toEqual({ limit: 50, view: 'conversations' });
   });
 });
 

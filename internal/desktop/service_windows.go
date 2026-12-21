@@ -49,6 +49,7 @@ type Backend struct {
 }
 
 type Service struct {
+	proofs            claimProofs
 	scope             string
 	open              func() (Backend, error)
 	backend           Backend
@@ -193,6 +194,7 @@ func (s *Service) ServiceShutdown() error {
 	}
 	err := s.listener.Close()
 	<-s.done
+	s.proofs.workers.Wait()
 	s.ingress.stop()
 	return errors.Join(err, s.backend.Close())
 }

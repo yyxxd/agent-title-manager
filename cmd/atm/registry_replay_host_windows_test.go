@@ -55,7 +55,8 @@ func (f replayTitleFiles) writeOrca(ctx context.Context, id, expected, title str
 func replayIPC[T any](t *testing.T, ctx context.Context, scope, method string, params map[string]any) T {
 	t.Helper()
 	var result T
-	response, err := ipc.Call(ctx, scope, ipc.Request{V: 1, Method: method, Params: replayJSON(params)})
+	trace, _ := ctx.Value(piTraceKey{}).(*piTrace)
+	response, err := trace.call(ctx, scope, ipc.Request{V: 1, Method: method, Params: replayJSON(params)})
 	if err != nil || !response.OK {
 		t.Fatalf("%s: %v %s", method, err, response.Error)
 	}
@@ -67,7 +68,7 @@ func replayIPC[T any](t *testing.T, ctx context.Context, scope, method string, p
 
 func replayOffer(t *testing.T, ctx context.Context, pipe string, core *engine.Engine, p registryReplaySource, item engine.SessionSighting, files replayTitleFiles, round int) {
 	t.Helper()
-	started, err := core.StartRegistryRecovery(ctx, p.source.Identity, item)
+	started, err := core.StartRegistryRecovery(ctx, p.source.Identity, &item)
 	if err != nil || !started {
 		t.Fatalf("source recovery claim: %v %v", started, err)
 	}
@@ -75,7 +76,7 @@ func replayOffer(t *testing.T, ctx context.Context, pipe string, core *engine.En
 	if err != nil || token == "" {
 		t.Fatalf("recovery token: %v", err)
 	}
-	params := map[string]any{"agent": p.agent, "sessionId": item.NativeID, "revision": item.Revision}
+	params := map[string]any{"agent": p.agent, "sessionId": item.NativeID, "revision": item.Revision, "sourceScope": item.NativeScope}
 	eligible := replayIPC[struct {
 		Epoch              int64
 		ObservationVersion string
@@ -115,6 +116,8 @@ func replayNativeWrite(t *testing.T, ctx context.Context, pipe string, core *eng
 		Candidate *struct{ ID, Title, WriteToken string }
 		Status    string
 	}
+	trace, _ := ctx.Value(piTraceKey{}).(*piTrace)
+	defer trace.load(ctx, pipe, claim)()
 	var result permit
 	waitRegistryReplay(t, ctx, func() bool {
 		result = replayIPC[permit](t, ctx, pipe, "title.claim", claim)

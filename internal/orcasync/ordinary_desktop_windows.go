@@ -19,45 +19,23 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// stablyai/orca v1.4.310 的官方 x64 安装包（SHA-256 fb2d15e75e3670ba01ad70788a11a6ced160fa9abe00b97507bfceed746a852d）。
-const desktopASAR = "8f5bb4ba2229bc9bfa3eebf0443fe58a674c4c1e7f14a1be16b30bac1c792d67"
-const desktopSigner = "f32ce1e12ad7da5685385a09fc6397ea3a61ac4d5303f3d4fdc22b08cafa4241"
-
-var desktopFiles = map[string]string{
-	"Orca.exe":                "a8d538a1545fe05b2230b8a19eb9370f0f7773cb5aee478ca438bf7a3cb8c497",
-	"resources/app.asar":      desktopASAR,
-	"d3dcompiler_47.dll":      "f5c95e919b4ffa1ac71049cd45b9f986d2965e6888395ca2806337985334fa56",
-	"dxcompiler.dll":          "60493a47e08dbb23eccb4595dd2c9b812abc93765d5765bbb51f690f79e6b1f0",
-	"ffmpeg.dll":              "51d1aaaf1d3d3da69a07b1d89fe6359746f8c8167cc65589148c3fd617435aac",
-	"icudtl.dat":              "e1ed8f674bb8449731b79cae956042da59f9ecbd37c8d3f86586a22b4836e5b2",
-	"Orca_wer.dll":            "171da1dde9ba842b976149dac21333334b7f325aae545776cb316e58617c2126",
-	"snapshot_blob.bin":       "41234e66b70c89201c40f041bd6776f89d55a9a322a7c3078c07b6f886197591",
-	"v8_context_snapshot.bin": "c25b3719f11bf02de70e3c4709c96c5f6ce0f8a7a9cee26af99109e798eab656",
-	"vk_swiftshader.dll":      "0db6ec8ddecfe5155f01ae6a5d862f5c6643b38365b88d764d6b2eba0a5522ed",
-	"vulkan-1.dll":            "2974505a90d7c613ebde98579365794422d2e146aa69f85ade4f8bb38304118c",
-}
-
-type desktopTreePin struct {
-	files  int
-	digest string
-}
-
-var desktopTrees = map[string]desktopTreePin{
-	"resources/app.asar.unpacked":  {3710, "c3703ebf817fbc44113279bb6336ebb22740c0a02c6608eff78a85e13ecbb9bd"},
-	"resources/node_modules":       {797, "238856fed678e1e9b957be43cec73489805ab8f890912568f97b1f3943aafc30"},
-	"resources/node-compile-cache": {101, "aca2169f3f3ea6955992a2df6c6b176d1e40c8d0dd7c5a29a07bdacc4975247f"},
-}
-
 type desktopArtifacts struct {
-	dirs    map[string]os.FileInfo
-	files   map[string]os.FileInfo
-	changes []windows.Handle
+	identity string
+	dirs     map[string]os.FileInfo
+	files    map[string]os.FileInfo
+	changes  []windows.Handle
 }
 
-var desktopProofCache struct {
+var desktopProofCache desktopAuditCache
+
+type desktopAuditCache struct {
 	sync.Mutex
 	process platform.LocalProcess
 	proof   *desktopArtifacts
+	failure error
+	retryAt time.Time
+	pending chan struct{}
+	cancel  context.CancelFunc
 }
 
 func desktopOrcaEntrypoint(image string, args []string, expectedImage string) bool {
@@ -67,46 +45,93 @@ func desktopOrcaEntrypoint(image string, args []string, expectedImage string) bo
 		localDriveProfile.MatchString(args[0]) && platform.SamePath(args[0], image)
 }
 
-func verifiedDesktopOrca(ctx context.Context, process platform.LocalProcess, profile string, started time.Time) (func() bool, error) {
+func verifiedDesktopOrca(ctx context.Context, process platform.LocalProcess, profile string, started time.Time) (func() bool, string, error) {
 	roaming, err := windows.KnownFolderPath(windows.FOLDERID_RoamingAppData, 0)
-	if err != nil || !platform.SamePath(profile, filepath.Join(roaming, "Orca")) ||
-		!desktopProcessEnvironment(process, profile) {
-		return nil, ErrUnverifiedOrcaPeer
+	if err != nil || !platform.SamePath(profile, filepath.Join(roaming, "Orca")) || !desktopProcessEnvironment(process, profile) {
+		return nil, "", ErrUnverifiedOrcaPeer
 	}
-	cache := &desktopProofCache
-	cache.Lock()
-	if cache.process != process {
-		cache.proof.close()
-		cache.process, cache.proof = process, nil
-		cache.Unlock()
-		proof := auditDesktopOrca(ctx, process.Image, started)
-		cache.Lock()
-		if cache.process != process {
-			cache.Unlock()
-			proof.close()
-			return nil, ErrUnverifiedOrcaPeer
-		}
-		if ctx.Err() != nil {
-			proof.close()
-			cache.process = platform.LocalProcess{}
-		} else {
-			cache.proof = proof
-		}
-	}
-	proof := cache.proof
-	cache.Unlock()
-	current := func() bool {
-		cache.Lock()
-		defer cache.Unlock()
-		return cache.process == process && cache.proof == proof && proof.current()
-	}
-	if !current() {
-		return nil, ErrUnverifiedOrcaPeer
-	}
-	return current, nil
+	return desktopProofCache.verify(ctx, process, func(ctx context.Context) (*desktopArtifacts, error) {
+		return auditDesktopOrca(ctx, process.Image, started)
+	})
 }
 
-func auditDesktopOrca(ctx context.Context, image string, started time.Time) *desktopArtifacts {
+// 首次审计可能长于单次请求。并发请求共用一次有界只读审计，旧请求不延长写入期限。
+func (c *desktopAuditCache) verify(ctx context.Context, process platform.LocalProcess, audit func(context.Context) (*desktopArtifacts, error)) (func() bool, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	c.Lock()
+	// 运行中发生文件变更时，磁盘已无法证明该进程实际加载的内容。等待新进程。
+	if c.process == process && c.proof != nil && !c.proof.current() {
+		c.Unlock()
+		return nil, "", ErrUnverifiedOrcaPeer
+	}
+	if c.process != process {
+		if c.cancel != nil {
+			c.cancel()
+		}
+		c.proof.close()
+		c.process, c.proof, c.pending, c.failure = process, nil, nil, nil
+	}
+	if c.proof == nil && c.pending == nil && (c.failure == nil || !time.Now().Before(c.retryAt)) {
+		work, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		c.pending, c.cancel = make(chan struct{}), cancel
+		go c.run(work, cancel, c.pending, audit)
+	}
+	pending := c.pending
+	c.Unlock()
+	if pending != nil {
+		select {
+		case <-pending:
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		}
+	}
+	c.Lock()
+	defer c.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	if c.process != process || c.pending != nil {
+		return nil, "", ErrUnverifiedOrcaPeer
+	}
+	if c.failure != nil {
+		return nil, "", c.failure
+	}
+	proof := c.proof
+	if !proof.current() {
+		return nil, "", ErrUnverifiedOrcaPeer
+	}
+	return func() bool {
+		c.Lock()
+		defer c.Unlock()
+		return c.process == process && c.proof == proof && proof.current()
+	}, proof.identity, nil
+}
+
+func (c *desktopAuditCache) run(ctx context.Context, cancel context.CancelFunc, pending chan struct{}, audit func(context.Context) (*desktopArtifacts, error)) {
+	defer cancel()
+	defer close(pending)
+	proof, err := audit(ctx)
+	c.Lock()
+	defer c.Unlock()
+	if c.pending != pending {
+		proof.close()
+		return
+	}
+	c.pending, c.cancel = nil, nil
+	if err != nil || ctx.Err() != nil {
+		proof.close()
+		if err == nil {
+			err = ErrUnverifiedOrcaPeer
+		}
+		c.failure, c.retryAt = err, time.Now().Add(time.Minute)
+		return
+	}
+	c.proof, c.failure = proof, nil
+}
+
+func auditDesktopOrca(ctx context.Context, image string, started time.Time) (*desktopArtifacts, error) {
 	root := filepath.Dir(image)
 	proof := &desktopArtifacts{dirs: make(map[string]os.FileInfo), files: make(map[string]os.FileInfo)}
 	accepted := false
@@ -116,32 +141,42 @@ func auditDesktopOrca(ctx context.Context, image string, started time.Time) *des
 		}
 	}()
 	if !proof.watch(root, false) || !proof.watch(filepath.Join(root, "resources"), false) {
-		return nil
+		return nil, ErrUnverifiedOrcaPeer
 	}
 	for _, alternate := range []string{"resources/app", "resources/default_app.asar", "node_modules"} {
 		if _, err := os.Lstat(filepath.Join(root, alternate)); !os.IsNotExist(err) {
-			return nil
+			return nil, ErrUnverifiedOrcaPeer
 		}
 	}
-	for rel, expected := range desktopTrees {
+	asar := filepath.Join(root, "resources", "app.asar")
+	info, digest, err := readOrcaArtifact(ctx, asar, started, 256<<20)
+	if err != nil || !desktopFileExisted(info, started) {
+		return nil, ErrUnverifiedOrcaPeer
+	}
+	release, ok := desktopReleases[digest]
+	if !ok {
+		return nil, ErrOrcaRelease
+	}
+	proof.identity, proof.files[asar] = digest, info
+	for rel, expected := range release.trees() {
 		dir := filepath.Join(root, rel)
 		if !proof.watch(dir, true) || !desktopTreeMatches(ctx, dir, started, expected) {
-			return nil
+			return nil, ErrUnverifiedOrcaPeer
 		}
 	}
 	for rel, expected := range desktopFiles {
 		path := filepath.Join(root, rel)
 		info, digest, err := readOrcaArtifact(ctx, path, started, 256<<20)
 		if err != nil || digest != expected || !desktopFileExisted(info, started) {
-			return nil
+			return nil, ErrUnverifiedOrcaPeer
 		}
 		proof.files[path] = info
 	}
-	accepted = ctx.Err() == nil && platform.AuthenticodeSignerSHA256(image) == desktopSigner && proof.current()
-	if !accepted {
-		return nil
+	if ctx.Err() != nil || platform.AuthenticodeSignerSHA256(image) != desktopSigner || !proof.current() {
+		return nil, ErrUnverifiedOrcaPeer
 	}
-	return proof
+	accepted = true
+	return proof, nil
 }
 
 func desktopFileExisted(info os.FileInfo, started time.Time) bool {

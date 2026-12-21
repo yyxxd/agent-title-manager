@@ -22,24 +22,27 @@ func registryRecoveredEvent(ctx context.Context, q queryer, eventID string) (boo
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events ev
 		JOIN session_recovery_attempts a ON a.native_id=ev.session_id AND a.inbox_key<>''
 		JOIN event_inbox ix ON ix.idempotency_key=a.inbox_key AND ix.agent=ev.agent
+		JOIN ingress_observations obs ON obs.agent=ev.agent AND obs.session_id=ev.session_id AND obs.scope=a.native_scope
 		WHERE ev.id=? AND ev.native_only=0 AND ev.revision=CASE WHEN json_valid(ix.payload_json)
 		THEN json_extract(ix.payload_json,'$.revision') END)`, eventID).Scan(&tracked)
 	return tracked, err
 }
 
-// Poll durable receipts independently of a new turn or a readable transcript.
+// Drain durable receipts on committed state changes and after missed signals.
 // A host may finish the native write hours after the scanner submitted it.
 func (e *Engine) RunRegistryReceipts(ctx context.Context) {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
 	after := int64(0)
 	for {
 		next, err := e.refreshRegistryReceiptPage(ctx, after)
 		if err == nil {
 			after = next
+			if next != 0 && ctx.Err() == nil {
+				continue
+			}
 		}
 		select {
-		case <-ticker.C:
+		case <-e.receiptWake:
+		case <-time.After(30 * time.Second):
 		case <-ctx.Done():
 			return
 		}
@@ -114,7 +117,8 @@ func linkRegistrySubmission(ctx context.Context, tx *sql.Tx, agent, native strin
 	err := tx.QueryRowContext(ctx, `SELECT a.inbox_key,r.entry,r.source_session,a.native_scope
 		FROM session_recovery_attempts a JOIN session_registry r USING(source_id)
 		WHERE a.token=? AND r.source_session=a.session_id AND r.agent=? AND a.native_id=?
-		AND a.generation=r.generation AND r.verified=1 AND r.historical=0 AND r.state='ready'`,
+		AND a.generation=r.generation AND a.revision=r.revision AND r.verified=1 AND r.historical=0 AND r.state='ready'
+        AND EXISTS(SELECT 1 FROM session_sources src WHERE src.source_id=r.source_id AND src.disabled=0)`,
 		p.Token, agent, native).Scan(&key, &source, &destination, &scope)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrRegistrationStale
@@ -152,7 +156,8 @@ func permitRegistryDelivery(ctx context.Context, tx *sql.Tx, key string, p submi
 	var denied bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_recovery_attempts a
 		JOIN session_registry r ON r.source_id=a.source_id AND r.source_session=a.session_id
-		WHERE a.inbox_key=? AND (r.agent<>? OR a.native_id<>? OR a.native_scope<>? OR r.generation<>a.generation
+		WHERE a.inbox_key=? AND (r.agent<>? OR a.native_id<>? OR a.native_scope<>? OR r.generation<>a.generation OR r.revision<>a.revision
+        OR EXISTS(SELECT 1 FROM session_sources src WHERE src.source_id=r.source_id AND src.disabled=1)
 		OR r.verified=0 OR r.state IN ('identity_unverified','format_error','cancelled','protected','failed')
 		OR (r.entry<>'native' AND (r.source_session<>replace(?,'orca_session_id:','') OR ?<>r.entry))))`,
 		key, p.Agent, p.SessionID, registrySubmissionScope(p), p.OrcaID, registrySubmissionEntry(p)).Scan(&denied)
@@ -194,12 +199,16 @@ func (e *Engine) refreshRegistryRecovery(ctx context.Context, source SessionSour
 	var inbox, naming, orca, bound string
 	var nativeRead, orcaRead, nativeStarted bool
 	err = e.reader().QueryRowContext(ctx, `SELECT ix.status,coalesce(ev.status,''),coalesce(ev.sync_status,''),
-		coalesce(ev.orca_id,''),coalesce(n.readback_confirmed,0),coalesce(o.readback_confirmed,0),coalesce(n.write_started,0)
-		FROM event_inbox ix LEFT JOIN events ev ON ev.agent=ix.agent AND ev.session_id=ix.session_id AND ev.native_only=0
+		coalesce(ev.orca_id,''),coalesce(n.readback_confirmed,0) OR
+		coalesce(o.policy_id='orca_chat_forward' AND o.claim_state='committed' AND o.write_started=1
+			AND o.write_receipt IN (2,3) AND o.readback_confirmed=1 AND ev.sync_status='synced',0),
+		coalesce(o.readback_confirmed,0),coalesce(n.write_started,0)
+		FROM event_inbox ix LEFT JOIN ingress_observations obs ON obs.agent=ix.agent AND obs.session_id=ix.session_id AND obs.scope=?
+		LEFT JOIN events ev ON ev.agent=obs.agent AND ev.session_id=obs.session_id AND ev.native_only=0
 		AND ev.revision=CASE WHEN json_valid(ix.payload_json) THEN json_extract(ix.payload_json,'$.revision') END
 		LEFT JOIN title_operations n ON n.op_id='event:'||ev.id AND n.source_scope=?
 		LEFT JOIN title_operations o ON o.op_id='orca:'||ev.id AND o.source_scope=?
-		WHERE ix.idempotency_key=?`, item.NativeScope, item.NativeScope, key).Scan(&inbox, &naming, &orca, &bound, &nativeRead, &orcaRead, &nativeStarted)
+		WHERE ix.idempotency_key=?`, item.NativeScope, item.NativeScope, item.NativeScope, key).Scan(&inbox, &naming, &orca, &bound, &nativeRead, &orcaRead, &nativeStarted)
 	if err != nil {
 		return "", false, err
 	}

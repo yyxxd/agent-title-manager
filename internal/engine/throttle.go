@@ -97,6 +97,10 @@ func throttleNaming(ctx context.Context, tx *sql.Tx, p submission, s session, no
 	if identical && !p.SubstantiveActivity {
 		return true, 0, nil
 	}
+	// 已确认的普通聊天每个新问题都可能换题。相同通知和纯确认仍走原有去重。
+	if p.managedChat() {
+		return false, 0, nil
+	}
 	if p.ConfirmationOnly && !p.SubstantiveActivity {
 		return false, 0, nil
 	}

@@ -54,11 +54,11 @@ func (e *Engine) claimScoped(ctx context.Context, p claimRequest, scope string) 
 	result, err := transact(ctx, e.db, func(tx *sql.Tx) (claimResponse, error) {
 		source, err := observationState(ctx, tx, p.Agent, p.SessionID)
 		if err != nil || source.Scope != "" && source.Scope != scope {
-			return claimResponse{Status: "locked"}, err
+			return claimResponse{Status: "stale"}, err
 		}
 		s, err := loadSession(ctx, tx, p.Agent, p.SessionID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return claimResponse{Status: "none"}, nil
+			return noCandidate(ctx, tx, p, scope)
 		}
 		if err != nil {
 			return claimResponse{}, err
@@ -74,6 +74,9 @@ func (e *Engine) claimScoped(ctx context.Context, p claimRequest, scope string) 
 			revision = s.revision
 		}
 		if revision != s.revision {
+			if result, err := noCandidate(ctx, tx, p, scope); err != nil || result.Status != "none" {
+				return result, err
+			}
 			return claimResponse{Status: "stale"}, nil
 		}
 		now := e.now()
@@ -121,6 +124,9 @@ func (e *Engine) claimScoped(ctx context.Context, p claimRequest, scope string) 
 					}
 				}
 			}
+		}
+		if status == "none" {
+			return noCandidate(ctx, tx, p, scope)
 		}
 		if status != "candidate" && status != "claimed" {
 			return claimResponse{Status: status}, nil
@@ -219,4 +225,30 @@ type scopedAckRequest struct {
 	ackRequest
 	SourceScope string `json:"sourceScope"`
 	WriteToken  string `json:"writeToken"`
+}
+
+// 已保护的 ACP 投递不会生成原生候选。只终止同账户、同回合的等待，保留仍在处理的请求。
+func noCandidate(ctx context.Context, tx *sql.Tx, p claimRequest, scope string) (claimResponse, error) {
+	result := claimResponse{Status: "none"}
+	if p.Agent != "antigravity" || scope == "" || p.Revision == "" {
+		return result, nil
+	}
+	var status, reason string
+	err := tx.QueryRowContext(ctx, `SELECT ix.status,ix.error_code FROM event_inbox ix
+ WHERE ix.agent=? AND ix.session_id=? AND `+registryInboxScope+`=?
+ AND CASE WHEN json_valid(ix.payload_json) THEN
+ json_extract(ix.payload_json,'$.revision')=? AND coalesce(json_extract(ix.payload_json,'$.nativeTitleOnly'),0)=0
+ AND json_extract(ix.payload_json,'$.orcaSessionId')<>'' END
+ ORDER BY ix.created_at DESC,ix.id DESC LIMIT 1`, p.Agent, p.SessionID, scope, p.Revision).Scan(&status, &reason)
+	if errors.Is(err, sql.ErrNoRows) {
+		return result, nil
+	}
+	if status == InboxSkippedProtected && reason == orcaWriterUnverified {
+		result.Status = "evidence_pending"
+	} else if status == InboxSkippedProtected {
+		result.Status = "locked"
+	} else if status == InboxTerminalFailed {
+		result.Status = "failed"
+	}
+	return result, err
 }

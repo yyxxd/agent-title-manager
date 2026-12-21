@@ -229,16 +229,19 @@ describe('Records page integration with mocked RPC and events', () => {
     const disabledReconcileBtn = Array.from(host.querySelectorAll('button[title="来源已停用"]'))[0] as HTMLButtonElement | undefined;
     expect(disabledReconcileBtn?.disabled).toBe(true);
 
-    // 切换视图到“需关注”会带上 view: 'attention'，再切回“全部”。
+    for (const [label, view] of [['对话', 'conversations'], ['历史补采', 'history'], ['临时观察', 'observations']]) {
+      const tab = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(b => b.textContent === label);
+      act(() => tab!.click());
+      await flush();
+      expect(tab?.getAttribute('aria-selected')).toBe('true');
+      expect(rpcCalls).toContainEqual({ method: 'records.sessions.list', params: { limit: 50, view } });
+    }
     const attentionTab = Array.from(host.querySelectorAll('button[role="tab"]')).find((b) => b.textContent?.includes('需关注')) as HTMLButtonElement | undefined;
     expect(attentionTab?.textContent).toContain('2');
-    act(() => {
-      attentionTab?.click();
-    });
+    act(() => attentionTab?.click());
     await flush();
     expect(rpcCalls).toContainEqual({ method: 'records.sessions.list', params: { limit: 50, view: 'attention' } });
 
-    // 旧同步失败后新 keep：点击“重试此前失败”必须传递 action 自己的旧 eventId。
     const retryBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === '重试此前失败');
     act(() => {
       retryBtn?.click();

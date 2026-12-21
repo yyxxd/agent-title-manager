@@ -85,8 +85,8 @@ export async function submitEvent(rpc, snapshot, { signal, fresh, pause = delay 
       let payload = snapshot;
       if (fresh && snapshot.sourceScope && !snapshot.nativeTitleOnly) {
         const { agent, sessionId, revision, sourceScope, protectionEpoch } = snapshot;
-        const state = await rpc("event.eligibility", { agent, sessionId, revision }, signal);
-        if (state?.locked || (protectionEpoch != null && state?.epoch != null && state.epoch !== protectionEpoch)) return;
+        const state = await rpc("event.eligibility", { agent, sessionId, revision, sourceScope }, signal);
+        if (state?.scopeUnverified || state?.locked || (protectionEpoch != null && state?.epoch != null && state.epoch !== protectionEpoch)) return;
         if (typeof state?.observationVersion === "string" && Number.isSafeInteger(state.epoch)) {
           payload = { ...snapshot, protectionEpoch: state.epoch,
             observation: { version: state.observationVersion, scope: sourceScope } };

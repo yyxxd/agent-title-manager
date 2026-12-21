@@ -194,8 +194,59 @@ describe('Records Orca-only native not_synced & multi-title differentiation', ()
     expect(detailText).toContain('Orca · 原生未同步');
     expect(detailText).toContain('原生端未同步');
     expect(detailText).toContain('Orca 端已同步');
+    expect(detailText).toContain('已更新 Orca 标题');
+    expect(detailText).not.toContain('保持原标题');
 
     act(() => root.unmount());
+  });
+
+  it.each([0, 2])('separates the prior receipt from a protected follow-up in row and detail (%i)', async (index) => {
+    const row: SessionRecord = {
+      ...sessions[index], state: 'protected', reason: 'ingress_protected', orcaStatus: 'unobserved',
+      inboxReason: 'conditional_write_unavailable', namingReason: 'skipped_protected', priorOrcaWrite: true,
+      nativeStatus: index === 0 ? 'not_synced' : 'legacy_applied',
+    };
+    sessions = [row];
+    const root = createRoot(host);
+    try {
+      act(() => root.render(<Records onOpened={vi.fn()} onChanged={vi.fn()} />));
+      await flush();
+      const main = host.querySelector('.record-main')!;
+      expect(main.textContent).toContain('已保护');
+      expect(main.textContent).toContain('上次 Orca 改名已确认');
+      expect(main.textContent).toContain('本轮未更新');
+      act(() => main.querySelector<HTMLButtonElement>('button[aria-label="展开详情"]')!.click());
+      await flush();
+      const detail = host.querySelector('.record-detail')!;
+      expect(detail.textContent).toContain('上次 Orca 改名已确认');
+      expect(detail.textContent).toContain('本轮未自动命名');
+      expect(detail.textContent).toContain('Orca 端本轮未写入');
+      expect(host.textContent).not.toMatch(/暂不支持|已同步|已命名|保持原标题|已手动锁定|重试同步/);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('shows an invalid model response in the list and expanded detail when no write started', async () => {
+    sessions = [{
+      ...sessions[0], state: 'failed', namingStatus: 'failed', failure: { code: 'invalid_response' },
+      orcaTitle: undefined, nativeStatus: 'unobserved', orcaStatus: 'unobserved',
+    }];
+    const root = createRoot(host);
+    try {
+      act(() => root.render(<Records onOpened={vi.fn()} onChanged={vi.fn()} />));
+      await flush();
+      const main = host.querySelector('.record-main')!;
+      expect(main.textContent).toContain('命名失败');
+      expect(main.textContent).toContain('模型返回的内容无法识别');
+      act(() => main.querySelector<HTMLButtonElement>('button[aria-label="展开详情"]')!.click());
+      await flush();
+      const detail = host.querySelector('.record-detail')!;
+      expect(detail.textContent).toContain('处理说明模型返回的内容无法识别');
+      expect(host.textContent).not.toMatch(/已保护|暂不支持|检测到已有标题|手动锁定|已同步|重试同步/);
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it('keeps state semantics driven by projection fields rather than agent name and preserves lock/stale/rebind priority', () => {

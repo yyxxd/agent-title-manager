@@ -128,8 +128,15 @@ func (e *Engine) UpdateInbox(ctx context.Context, key, status, errorCode string,
 }
 
 func updateInbox(ctx context.Context, q queryer, key, status, errorCode string, now int64) error {
-	_, err := q.ExecContext(ctx, `UPDATE event_inbox SET status=?,next_retry_at=NULL,error_code=?,updated_at=?
+	res, err := q.ExecContext(ctx, `UPDATE event_inbox SET status=?,next_retry_at=NULL,error_code=?,updated_at=?
 		WHERE idempotency_key=? AND status IN ('received','queued','processing')`, status, errorCode, now, key)
+	if err == nil && status == InboxSkippedProtected && errorCode == orcaWriterUnverified {
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 1 {
+			return scheduleWriterProbe(ctx, q, key, now)
+		}
+	}
 	return err
 }
 
@@ -161,19 +168,37 @@ func (e *Engine) MarkInboxRetry(ctx context.Context, key, errorCode, title, orig
 }
 
 func (e *Engine) RecoverProcessingInbox(ctx context.Context) error {
-	_, err := e.db.ExecContext(ctx, `UPDATE event_inbox SET status='queued',updated_at=?
+	now := e.now().UnixMilli()
+	return transactVoid(ctx, e.db, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE event_inbox SET status='queued',updated_at=?
 		WHERE id>(SELECT last_inbox_id FROM ingress_cutover WHERE id=1) AND status IN ('processing','received')
-		AND idempotency_key NOT GLOB 'canary-*'`, e.now().UnixMilli())
-	return err
+		AND idempotency_key NOT GLOB 'canary-*'`, now)
+		if err != nil {
+			return err
+		}
+		// Older databases did not schedule a protected Hook. Do not move a
+		// surviving deadline earlier when restarting the service.
+		_, err = tx.ExecContext(ctx, `UPDATE event_inbox SET next_retry_at=? WHERE next_retry_at IS NULL AND `+pendingHook, now)
+		return err
+	})
+}
+
+type inboxScopeKey struct{}
+
+// WithInboxScope 仅缩小待处理查询范围，不能用作写入授权。
+func WithInboxScope(ctx context.Context, scope string) context.Context {
+	return context.WithValue(ctx, inboxScopeKey{}, scope)
 }
 
 func (e *Engine) InboxPending(ctx context.Context, agent, session, revision string) (bool, error) {
+	scope, scoped := ctx.Value(inboxScopeKey{}).(string)
 	var pending bool
-	err := e.reader().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM event_inbox
+	err := e.reader().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM event_inbox ix
 		WHERE agent=? AND session_id=? AND id>(SELECT last_inbox_id FROM ingress_cutover WHERE id=1)
 		AND status IN ('received','queued','processing','retryable_failed')
-		AND (?='' OR CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.revision') END=?))`,
-		agent, session, revision, revision).Scan(&pending)
+		AND (?='' OR CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.revision') END=?)
+		AND (NOT ? OR `+registryInboxScope+`=?))`,
+		agent, session, revision, revision, scoped, scope).Scan(&pending)
 	return pending, err
 }
 
@@ -200,7 +225,8 @@ func (e *Engine) ClaimDueInbox(ctx context.Context, limit int) ([]InboxEntry, er
 			return nil, err
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT id,idempotency_key,agent,session_id,payload_json,status,attempts,max_attempts,next_retry_at,error_code,observed_title,observed_origin,observed_version,created_at,updated_at FROM event_inbox
-			WHERE status IN ('received','queued','retryable_failed') AND (next_retry_at IS NULL OR next_retry_at<=?)
+			WHERE (status IN ('received','queued','retryable_failed') OR (status='skipped_protected' AND next_retry_at IS NOT NULL))
+            AND (next_retry_at IS NULL OR next_retry_at<=?)
 			AND (idempotency_key=? OR (?='' AND idempotency_key NOT GLOB 'canary-*'))
 			ORDER BY created_at,id LIMIT ?`, now, key, key, limit)
 		if err != nil {
@@ -218,7 +244,18 @@ func (e *Engine) ClaimDueInbox(ctx context.Context, limit int) ([]InboxEntry, er
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		for i, x := range entries {
+		claimed := entries[:0]
+		for _, x := range entries {
+			if x.Status == InboxSkippedProtected {
+				ok, err := claimWriterProbe(ctx, tx, x.ID, now)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					claimed = append(claimed, x)
+				}
+				continue
+			}
 			result, err := tx.ExecContext(ctx, `UPDATE event_inbox SET status='processing',updated_at=? WHERE id=? AND status IN ('received','queued','retryable_failed')`, now, x.ID)
 			if err != nil {
 				return nil, err
@@ -230,9 +267,10 @@ func (e *Engine) ClaimDueInbox(ctx context.Context, limit int) ([]InboxEntry, er
 			if changed != 1 {
 				continue
 			}
-			entries[i].Status = InboxProcessing
+			x.Status = InboxProcessing
+			claimed = append(claimed, x)
 		}
-		return entries, nil
+		return claimed, inboxSchedule(ctx, tx, now, key)
 	})
 }
 

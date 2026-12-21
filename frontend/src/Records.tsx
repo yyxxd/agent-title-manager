@@ -13,7 +13,7 @@ import { ConfirmDialog, StatusNotice, useAction } from './ui';
 export type { RecordFilter };
 
 export function Records({
-  initialFilter = 'all',
+  initialFilter = 'conversations',
   unread,
   onOpened,
   onChanged,
@@ -59,7 +59,7 @@ export function Records({
   const items = records.data?.items ?? [];
   const total = records.data?.total ?? items.length;
   const hasFilters =
-    records.view !== 'all' ||
+    records.view !== 'conversations' ||
     records.entry !== '' ||
     records.agent !== '' ||
     records.state !== '' ||
@@ -218,7 +218,7 @@ export function Records({
           <div className={`record-list ${records.loading ? 'is-updating' : ''}`}>
             {items.map((item) => (
               <RecordRow
-                key={item.sessionKey}
+                key={`${item.sessionKey}:${item.generation}`}
                 item={item}
                 expanded={expandedKey === item.sessionKey}
                 busy={action.busy}

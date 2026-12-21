@@ -73,7 +73,7 @@ func replayRegistryWorkerFormat(t *testing.T, ctx context.Context, core *engine.
 	p.record(t, 94, "success")
 	p.reconcile(t, ctx, core)
 	item := replayAwaitSighting(t, ctx, pending, "")
-	if started, err := core.StartRegistryRecovery(ctx, p.source.Identity, item); err != nil || !started {
+	if started, err := core.StartRegistryRecovery(ctx, p.source.Identity, &item); err != nil || !started {
 		t.Fatalf("format probe could not claim the source observation: %v %v", started, err)
 	}
 	if err := core.ReportRegistryRecoveryFormat(ctx, p.source.Identity, item); err != nil {

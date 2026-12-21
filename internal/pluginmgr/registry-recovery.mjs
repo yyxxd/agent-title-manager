@@ -9,6 +9,9 @@ const runtime = api.readRuntime(pathToFileURL(join(adapter, "client.mjs")));
 const callBridge = api.bridge(runtime);
 const rpc = (method, params, signal) => callBridge(method, token && method === "event.submit" ?
   { ...params, recoveryToken: token } : params, signal);
+const eligibility = revision => rpc("event.eligibility", {
+  agent, sessionId, revision, sourceScope: api.sourceScope(agent === "pi" ? path : home),
+});
 const since = Number(start);
 const at = value => typeof value === "number" ? value : Date.parse(value);
 const freshAt = value => Number.isFinite(at(value)) && at(value) >= since && at(value) <= Date.now() + 60_000;
@@ -54,9 +57,9 @@ async function restoreCodex(rows) {
   if (!freshAt(lifecycle.timestamp ?? lifecycle.payload.completed_at)) return true;
   const { findCodex, withAppServer } = await load("app-server.mjs");
   const { handleCodex } = await load("index.mjs");
-  const eligible = await rpc("event.eligibility", { agent, sessionId, revision: turn });
+  const eligible = await eligibility(turn);
   if (eligible?.locked) return true;
-  if (!Number.isSafeInteger(eligible?.epoch)) return false;
+  if (eligible?.scopeUnverified || !Number.isSafeInteger(eligible?.epoch)) return false;
   const binary = findCodex(runtime.codexPath);
   return handleCodex("stop", { session_id: sessionId, turn_id: turn }, rpc,
     action => withAppServer(binary, action, { ...process.env, CODEX_HOME: home }),
@@ -73,7 +76,8 @@ async function restoreClaude(rows) {
   const input = { session_id: sessionId, transcript_path: path, last_assistant_message: last.message.content, cwd: last.cwd };
   const identified = identify(input, home);
   if (!identified) return false;
-  return (await rpc("event.eligibility", { agent, sessionId }))?.locked || recoverClaudeTranscript(input, identified, rpc);
+  const state = await eligibility();
+  return !state?.scopeUnverified && (state?.locked || recoverClaudeTranscript(input, identified, rpc));
 }
 
 async function restoreAntigravity(rows) {
@@ -84,8 +88,10 @@ async function restoreAntigravity(rows) {
   const turn = completedTurn(identified);
   if (!turn?.answer.at) return false;
   if (!freshAt(turn.answer.at)) return true;
-  if ((await rpc("event.eligibility", { agent, sessionId }))?.locked) return true;
-  const state = snapshot(identified);
+  const eligible = await eligibility();
+  if (eligible?.scopeUnverified) return false;
+  if (eligible?.locked) return true;
+  const state = snapshot(identified, {}, turn);
   if (state?.revision !== turn.revision) return false;
   return processTurn({}, identified, state, rpc, {
     waitCandidate: (call, resume, options) => api.waitCandidate(call, resume, { ...options, timeout: 1800 }),
@@ -167,7 +173,9 @@ async function restorePi() {
   const found = piSnapshot();
   if (!found) return false;
   if (!freshAt(found.timestamp)) return true;
-  if ((await rpc("event.eligibility", { agent, sessionId }))?.locked) return true;
+  const eligible = await eligibility();
+  if (eligible?.scopeUnverified) return false;
+  if (eligible?.locked) return true;
   const { state } = found;
   const fresh = () => sameFile(found.before, fencedFile());
   return (await api.submitEvent(rpc, state, { fresh }))?.accepted === true;

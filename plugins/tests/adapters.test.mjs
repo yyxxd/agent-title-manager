@@ -175,6 +175,30 @@ test("live Codex submits the settled turn and reads back a lost write response w
   assert.deepEqual({ submitted, sends, acked }, { submitted: 2, sends: 1, acked: 1 });
 });
 
+test("Claude Stop forwards a named follow-up without claiming automatic ownership", async t => {
+  const { root, path, input } = await claudeFixture(t);
+  const offers = [];
+  const stop = () => handleClaude("stop", { ...input, hook_event_name: "Stop" }, async (method, params) => {
+    if (method === "event.eligibility") return { epoch: 0, observationVersion: "observed" };
+    assert.equal(method, "event.submit");
+    offers.push(params);
+    return { accepted: true };
+  }, () => assert.fail("unexpected native write"), root);
+  await stop();
+  const records = [
+    { type: "custom-title", customTitle: "held" },
+    { type: "user", uuid: "user-2", message: { content: "another topic" } },
+    { type: "assistant", uuid: "assistant-2", message: { content: "second reply" } },
+  ];
+  await writeFile(path, records.map(row => JSON.stringify({ sessionId, ...row }) + "\n").join(""), { flag: "a" });
+  await stop();
+  assert.equal(offers.length, 2);
+  assert.notEqual(offers[0].revision, offers[1].revision);
+  assert.equal(offers[1].currentTitle, "held");
+  assert.equal(offers[1].titleOrigin, "unknown");
+  assert.equal(offers[1].turns.at(-1).text, "second reply");
+});
+
 test("live Claude only emits sessionTitle from UserPromptSubmit and waits for persisted confirmation", async t => {
   const { root, path, input } = await claudeFixture(t);
   const permit = await livePermit(t, root);
@@ -532,7 +556,7 @@ test("四个发布包都有独立 manifest 和运行入口", async () => {
     assert.equal(manifest.kind, "agent");
     assert.match(await readFile(new URL(manifest.entry, root), "utf8"), /from "\.\/client\.mjs"/);
     if (host !== "external") {
-      assert.equal(manifest.version, { antigravity: "0.4.5", codex: "0.2.8", claude: "0.2.4", pi: "0.2.4" }[id]);
+      assert.equal(manifest.version, { antigravity: "0.4.8", codex: "0.2.9", claude: "0.2.5", pi: "0.2.5" }[id]);
       for (const helper of ["orca.mjs", "orca-binding.mjs"]) {
         await assert.rejects(readFile(new URL(helper, root)), { code: "ENOENT" });
       }

@@ -14,13 +14,17 @@ func orcaChatGeneration(ctx context.Context, q queryer, agent, native, orca, sco
 	var generation string
 	err := q.QueryRowContext(ctx, `SELECT r.session_key||':'||r.generation
 		FROM session_registry r JOIN session_registration_bindings b ON b.registry_id=r.id AND b.generation=r.generation
-		WHERE r.agent=? AND r.entry='orca' AND r.source_session=? AND b.native_id=? AND b.scope=?
+		WHERE r.agent=? AND r.entry IN ('orca','bot') AND r.source_session=? AND b.native_id=? AND b.scope=?
 		AND (?='' OR r.source_id=?)
-		AND r.revision=? AND r.verified=1 AND r.historical=0 AND r.state='ready' AND b.ended_at IS NULL
-		AND NOT EXISTS(SELECT 1 FROM session_registration_bindings old
-			JOIN ingress_observations src ON src.agent=r.agent AND src.session_id=old.native_id AND src.scope=old.scope
-			JOIN sessions locked ON locked.agent=src.agent AND locked.session_id=src.session_id
-			WHERE old.registry_id=r.id AND old.ended_at IS NOT NULL AND (locked.manual=1 OR locked.protection_reason<>''))
+		AND r.revision=? AND r.verified=1 AND r.historical=0 AND b.ended_at IS NULL
+        -- 宿主在回复前已将改名标作 user。这条分支仅供同一已发操作核验回执，
+        -- 不给首次发送、其他操作或仅有同名回读的会话授予写权限。
+        AND (r.state='ready' OR (r.state='protected' AND r.reason='manual_lock' AND r.manual_title<>'' AND EXISTS(
+            SELECT 1 FROM title_operations sent WHERE sent.op_id=? AND sent.write_started=1
+            AND sent.claim_state='claimed' AND sent.agent=r.agent AND sent.session_id=b.native_id AND sent.source_scope=b.scope
+            AND sent.write_token=r.session_key||':'||r.generation AND sent.host_revision=r.revision
+            AND sent.policy_id IN `+orcaChatPolicies+` AND sent.after_title=r.manual_title)))
+		AND NOT EXISTS(SELECT 1 `+bindingProtection+` AND old.registry_id=r.id)
 		AND NOT EXISTS(SELECT 1 FROM title_operations previous
 			WHERE previous.agent=r.agent AND previous.op_id<>? AND previous.write_started=1 AND previous.readback_confirmed=0
 			AND ((previous.session_id=b.native_id AND previous.source_scope IN ('',b.scope))
@@ -28,7 +32,7 @@ func orcaChatGeneration(ctx context.Context, q queryer, agent, native, orca, sco
 		AND NOT EXISTS(SELECT 1 FROM events unresolved
 			WHERE unresolved.agent=r.agent AND unresolved.session_id=b.native_id AND unresolved.orca_id=r.source_session
 			AND 'orca:'||unresolved.id<>? AND unresolved.sync_status IN ('recheck_required','readback_required'))
-		GROUP BY r.source_session HAVING count(*)=1`, agent, orca, native, scope, registrySource, registrySource, revision, opID, opID).Scan(&generation)
+		GROUP BY r.source_session HAVING count(*)=1`, agent, orca, native, scope, registrySource, registrySource, revision, opID, opID, opID).Scan(&generation)
 	return generation, err
 }
 
@@ -68,6 +72,15 @@ func (job syncJob) checkChatGeneration(ctx context.Context, q queryer) error {
 	if err == sql.ErrNoRows || err == nil && generation != job.chatGeneration {
 		return ErrSyncStale
 	}
+	if err == nil && job.origin == "manual" {
+		owned, err := managedChatBaseline(ctx, q, job.agent, job.sessionID, job.orcaID, job.scope, generation, job.chatTarget, job.expected, job.nativeBefore, job.chatWriter)
+		if err != nil {
+			return err
+		}
+		if !owned || job.chatBot {
+			return ErrSyncStale
+		}
+	}
 	return err
 }
 
@@ -88,7 +101,9 @@ func finishOrcaChat(ctx context.Context, tx *sql.Tx, job syncJob, now int64) err
 
 type OrcaChatSyncIntent struct {
 	Writer                                              OrcaChatWriter
+	Bot                                                 bool
 	Target, Scope, Revision, HostRevision, NativeBefore string
+	Managed                                             bool
 }
 
 func OrcaChatSync(ctx context.Context) (OrcaChatSyncIntent, bool) {
@@ -96,7 +111,7 @@ func OrcaChatSync(ctx context.Context) (OrcaChatSyncIntent, bool) {
 	if i == nil || i.job.chatWriter == "" {
 		return OrcaChatSyncIntent{}, false
 	}
-	return OrcaChatSyncIntent{i.job.chatWriter, i.job.chatTarget, i.job.scope, i.job.revision, i.job.hostRevision, i.job.nativeBefore}, true
+	return OrcaChatSyncIntent{i.job.chatWriter, i.job.chatBot, i.job.chatTarget, i.job.scope, i.job.revision, i.job.hostRevision, i.job.nativeBefore, i.job.origin == "manual"}, true
 }
 
 // InspectOrcaChatEndpoint accepts readback from two distinct title sources.
@@ -142,10 +157,19 @@ func inspectOrcaChatEndpoint(ctx context.Context, target, orca, origin, native s
 		return false, ErrSyncStale
 	}
 	ready := false
+	changed := false
 	err := i.withEndpoint(ctx, target, func(tx *sql.Tx, e endpointEvidence) error {
 		if !e.started {
 			if matchedReply {
 				return ErrSyncStale
+			}
+			if i.job.origin == "manual" && origin == "manual" && orca != i.job.expected {
+				// 在发送前看到了新标题，即使恰等于候选，也没有 ATM 写入回执。
+				changed = true
+				_, err := tx.ExecContext(ctx, `UPDATE sessions SET manual=1,protection_reason='manual_locked',protection_epoch=protection_epoch+1
+					WHERE agent=? AND session_id=? AND orca_id=? AND manual=0 AND protection_epoch=?`,
+					i.job.agent, i.job.sessionID, i.job.orcaID, i.job.protectionEpoch)
+				return err
 			}
 			if orca == i.job.title {
 				if i.job.chatWriter == OrcaChatOnly && native == i.job.nativeBefore || native == i.job.title {
@@ -154,7 +178,7 @@ func inspectOrcaChatEndpoint(ctx context.Context, target, orca, origin, native s
 				return ErrSyncSkipped
 			}
 			automaticDrift := i.job.chatWriter == OrcaChatOnly && i.job.origin == "auto" && origin == "auto"
-			if origin != "manual" && origin == i.job.origin && (orca == i.job.expected || automaticDrift) && native == i.job.nativeBefore &&
+			if origin == i.job.origin && e.origin == origin && (orca == i.job.expected || automaticDrift) && native == i.job.nativeBefore &&
 				(i.job.chatWriter == OrcaChatOnly || native != i.job.title) {
 				if begin {
 					if _, err := tx.ExecContext(ctx, "UPDATE title_operations SET write_started=1 WHERE op_id=?", i.job.operationID()); err != nil {
@@ -182,6 +206,9 @@ func inspectOrcaChatEndpoint(ctx context.Context, target, orca, origin, native s
 		_, err := tx.ExecContext(ctx, "UPDATE title_operations SET readback_confirmed=1 WHERE op_id=?", i.job.operationID())
 		return err
 	})
+	if changed && err == nil {
+		return false, ErrSyncSkipped
+	}
 	return ready && err == nil, err
 }
 

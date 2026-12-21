@@ -21,6 +21,42 @@ func TestPinnedPipeDoesNotSendWhenPeerIsRejected(t *testing.T) {
 	}
 }
 
+func TestChatRenamePinsExpectedNameAndSource(t *testing.T) {
+	for _, managed := range []bool{false, true} {
+		client, server := net.Pipe()
+		defer client.Close()
+		defer server.Close()
+		p := &authenticatedOrcaPipe{conn: client, reader: bufio.NewScanner(client), current: func() bool { return true }}
+		send := func(write func() error) error { return write() }
+		if _, err := p.renameChat(t.Context(), "session", "", "candidate", true, send); !errors.Is(err, ErrSkipped) {
+			t.Fatal(err)
+		}
+		if _, err := p.renameChat(t.Context(), "session", "before", "candidate", true, nil); !errors.Is(err, ErrSkipped) {
+			t.Fatal(err)
+		}
+		got := make(chan map[string]any, 1)
+		go func() {
+			var req struct {
+				ID     string
+				Params map[string]any
+			}
+			if json.NewDecoder(server).Decode(&req) != nil {
+				return
+			}
+			got <- req.Params
+			_ = json.NewEncoder(server).Encode(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{"applied": true, "name": "candidate"}})
+		}()
+		if _, err := p.renameChat(t.Context(), "session", "before", "candidate", managed, send); err != nil {
+			t.Fatal(err)
+		}
+		fields := <-got
+		src, ok := fields["expectedNameSource"]
+		if !ok || fields["expectedName"] != "before" || managed && src != "user" || !managed && src != nil {
+			t.Fatal(fields)
+		}
+	}
+}
+
 func TestPinnedPipeUsesOneConnectionAndRejectsAnIdentityChange(t *testing.T) {
 	client, server := net.Pipe()
 	defer server.Close()
@@ -82,7 +118,7 @@ func TestPinnedPipeIgnoresFieldsFromUnmatchedReply(t *testing.T) {
 		_ = enc.Encode(map[string]any{"id": req.ID})
 	}()
 	p := &authenticatedOrcaPipe{conn: client, reader: bufio.NewScanner(client), current: func() bool { return true }}
-	_, err := p.renameChat(t.Context(), "session", "before", "candidate", func(write func() error) error { return write() })
+	_, err := p.renameChat(t.Context(), "session", "before", "candidate", false, func(write func() error) error { return write() })
 	if !errors.Is(err, ErrUnverifiedOrcaPeer) {
 		t.Fatalf("an incomplete response acquired another request's result: %v", err)
 	}

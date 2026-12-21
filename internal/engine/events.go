@@ -148,7 +148,12 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 		}
 		key = entry.IdempotencyKey
 	}
-	payload, err := makePrompt(p)
+	// AGY 的原生标题保持不动。后续命名比较的是侧栏中上次已确认的 Orca 标题。
+	input := p
+	if b, ok := OrcaIngressBinding(ctx); ok && b.Writer == OrcaChatOnly && p.OrcaOrigin == "manual" && p.OrcaTitle != nil {
+		input.CurrentTitle = *p.OrcaTitle
+	}
+	payload, err := makePrompt(input)
 	if err != nil {
 		return accepted{}, err
 	}
@@ -166,6 +171,9 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 			}
 		}
 		finish := func(result accepted, status, code string) (accepted, error) {
+			if status == InboxSkippedProtected {
+				result.Reason = code
+			}
 			return result, updateInbox(ctx, tx, key, status, code, e.now().UnixMilli())
 		}
 		var inboxStatus, inboxError string
@@ -173,25 +181,26 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 			key, p.Agent, p.SessionID).Scan(&inboxStatus, &inboxError); err != nil {
 			return accepted{}, err
 		}
+		if e.canary == nil && (inboxStatus == InboxTerminalFailed || inboxStatus == InboxSkippedProtected) {
+			resumed, err := recheckChatAdmission(ctx, tx, key, p)
+			if err != nil {
+				return accepted{}, err
+			}
+			if resumed {
+				inboxStatus = InboxProcessing
+			}
+		}
 		if inboxStatus == InboxTerminalFailed || inboxStatus == InboxRetryableFailed {
 			return accepted{Status: inboxError}, nil
 		}
 		if inboxStatus == InboxSkippedProtected && inboxError != "" {
-			return accepted{Accepted: true, Status: InboxSkippedProtected}, nil
+			return accepted{Accepted: true, Status: InboxSkippedProtected, Reason: inboxError}, nil
 		}
 		if allowed, err := permitRegistryDelivery(ctx, tx, key, p); err != nil || !allowed {
 			if err != nil {
 				return accepted{}, err
 			}
 			return finish(accepted{Status: "binding_changed"}, InboxTerminalFailed, "binding_changed")
-		}
-		state, err := e.titleEligibility(ctx, tx, sessionRequest{Agent: p.Agent, SessionID: p.SessionID, Revision: p.Revision})
-		if err != nil {
-			return accepted{}, err
-		}
-		if (state.Locked && (!p.NativeOnly || p.TitleOrigin != "manual" || p.CurrentTitle == state.title)) ||
-			(p.ProtectionEpoch != nil && *p.ProtectionEpoch != state.Epoch) {
-			return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, "")
 		}
 		current, err := observationState(ctx, tx, p.Agent, p.SessionID)
 		if err != nil {
@@ -204,21 +213,38 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 				scope = p.Observation.Scope
 			}
 		}
-		if current.Scope != "" && scope != current.Scope {
+		if current.Scope != "" && scope != current.Scope || p.SourceScope != "" && p.Observation != nil && scope != p.SourceScope {
 			return finish(accepted{Status: "observation_scope_unverified"}, InboxTerminalFailed, "observation_scope_unverified")
+		}
+		state, err := e.titleEligibility(ctx, tx, sessionRequest{Agent: p.Agent, SessionID: p.SessionID, Revision: p.Revision})
+		if err != nil {
+			return accepted{}, err
+		}
+		if (state.Locked && (!p.NativeOnly || p.TitleOrigin != "manual" || p.CurrentTitle == state.title)) ||
+			(p.ProtectionEpoch != nil && *p.ProtectionEpoch != state.Epoch) {
+			return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, "")
 		}
 		if e.canary == nil && unverifiedOrcaWriter(ctx, p, scope) && (!p.NativeOnly || p.TitleOrigin != "manual") {
 			return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, orcaWriterUnverified)
 		}
 		if b, ok := OrcaIngressBinding(ctx); e.canary == nil && ok &&
 			b.Writer.Covers(p.Agent) && verifiedOrcaChat(b, p) && !unverifiedOrcaWriter(ctx, p, scope) {
-			source := SessionSource{Agent: p.Agent, Entry: "orca", Scope: b.RegistryScope}
+			source := SessionSource{Agent: p.Agent, Entry: registrySubmissionEntry(p), Scope: b.RegistryScope}
 			generation, err := orcaChatGeneration(ctx, tx, p.Agent, p.SessionID, p.OrcaID, scope, b.HostRevision, "", source.id())
 			if errors.Is(err, sql.ErrNoRows) || e.syncer == nil {
 				return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, orcaWriterUnverified)
 			}
 			if err != nil {
 				return accepted{}, err
+			}
+			if p.OrcaOrigin == "manual" {
+				owned, err := managedChatBaseline(ctx, tx, p.Agent, p.SessionID, p.OrcaID, scope, generation, b.TargetIdentity, *p.OrcaTitle, p.CurrentTitle, b.Writer)
+				if err != nil {
+					return accepted{}, err
+				}
+				if !owned {
+					return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, orcaWriterUnverified)
+				}
 			}
 			p.orcaWriter, p.orcaGeneration = b, generation
 			if b.Writer == OrcaChatOnly && b.NativeBaseline != "" && p.TitleOrigin == "unknown" {
@@ -229,6 +255,11 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 		before, err := loadSession(ctx, tx, p.Agent, p.SessionID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return accepted{}, err
+		}
+		if p.orcaGeneration != "" && !p.orcaWriter.Bot && before.orcaManaged != "" && !p.managedChat() &&
+			RequiresOrcaWriterProof(p.Agent) {
+			// 经确认的普通聊天不能借来源回退重新取得首轮权限。
+			return finish(accepted{Accepted: true, Status: InboxSkippedProtected}, InboxSkippedProtected, orcaWriterUnverified)
 		}
 		p.orcaManual, err = verifiedOrcaManual(ctx, tx, p, before)
 		if err != nil {
@@ -279,6 +310,11 @@ func (e *Engine) submit(ctx context.Context, p submission) (accepted, error) {
 					}
 					return finish(accepted{Accepted: true, Status: "duplicate"}, InboxApplied, "")
 				}
+			}
+			if same, err := samePendingChat(ctx, tx, p); err != nil {
+				return accepted{}, err
+			} else if same {
+				return finish(accepted{Accepted: true, Status: "duplicate"}, InboxApplied, "")
 			}
 			attached, err := e.attachDuplicateBinding(ctx, tx, p)
 			if err != nil {
@@ -440,6 +476,10 @@ func observeSubmission(ctx context.Context, tx *sql.Tx, p submission, now int64)
 		s.priorRevision, s.priorProject = s.revision, s.projectKey
 		s.revision = p.Revision
 		_, s.projectKey = inspectProject(p.Project)
+		if p.Agent == "antigravity" && p.orcaGeneration != "" && p.orcaWriter.Writer == OrcaChatOnly &&
+			!p.orcaWriter.Bot && registrationScope.MatchString(p.orcaWriter.ChatProject) {
+			s.projectKey = "acp:" + p.orcaWriter.ChatProject
+		}
 	}
 	if p.OrcaID != "" && p.OrcaID != s.orcaID {
 		s.orcaID = p.OrcaID
@@ -563,6 +603,11 @@ func acceptedTitleLength(preset int) int {
 }
 
 func titleFailure(title string, limit int) failureReason {
+	return titleLayoutFailure(title, limit, ' ')
+}
+
+// 模型必须在类别后用空格。只有本地重名编号可以在此处用带圈数字或字母。
+func titleLayoutFailure(title string, limit int, gap rune) failureReason {
 	if length := utf8.RuneCountInString(title); length > limit {
 		return failureReason{Code: failureTooLong, Length: &length, Limit: &limit}
 	}
@@ -570,7 +615,7 @@ func titleFailure(title string, limit int) failureReason {
 		return failureReason{Code: failureTitleFormat}
 	}
 	for _, emoji := range categories {
-		body, ok := strings.CutPrefix(title, emoji+" ")
+		body, ok := strings.CutPrefix(title, emoji+string(gap))
 		if !ok {
 			continue
 		}

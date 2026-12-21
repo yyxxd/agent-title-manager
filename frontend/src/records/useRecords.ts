@@ -6,7 +6,7 @@ import { createRecordsController } from './recordsController';
 import type { RecordFilter, SessionListResponse } from './types';
 
 export function useRecords({
-  initialFilter = 'all',
+  initialFilter = 'conversations',
   pauseAutoRefresh = false,
   unread,
   onOpened,

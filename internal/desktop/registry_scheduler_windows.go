@@ -28,7 +28,7 @@ func RunRegistrySources(ctx context.Context, core *engine.Engine, sources []Regi
 func runRegistrySource(ctx context.Context, core *engine.Engine, source RegistrySource) {
 	wake := make(chan struct{}, 1)
 	remove := core.OnChange(func(event engine.ChangeEvent) {
-		if event.Reason == "session.sighted" || event.Reason == "records.reconcile" {
+		if event.Reason == "session.sighted" || event.Reason == "records.reconcile" || (event.Reason == "records.evidence" && event.Source == source.Identity) {
 			select {
 			case wake <- struct{}{}:
 			default:
@@ -39,6 +39,7 @@ func runRegistrySource(ctx context.Context, core *engine.Engine, source Registry
 	wait := time.Duration(0)
 	failures := 0
 	var active engine.SessionReconcile
+	backlog := false
 	for ctx.Err() == nil {
 		timer := time.NewTimer(wait)
 		select {
@@ -49,7 +50,7 @@ func runRegistrySource(ctx context.Context, core *engine.Engine, source Registry
 			timer.Stop()
 		case <-timer.C:
 		}
-		wait = 15 * time.Second
+		wait = 60 * time.Second
 		enabled, err := source.Enabled(ctx)
 		if err == nil && !enabled {
 			_ = core.DisableSessionSource(ctx, source.Identity)
@@ -81,7 +82,16 @@ func runRegistrySource(ctx context.Context, core *engine.Engine, source Registry
 				if err == nil {
 					failures = 0
 					if source.AfterPage != nil {
-						source.AfterPage(ctx, page)
+						if core.RunRecoveryPage(ctx, source.Identity, items, page, source.AfterPage) {
+							backlog = true
+						}
+						if page.Finished {
+							wait = core.RegistryRecoveryWait(ctx, source.Identity, wait)
+							if backlog {
+								wait = min(wait, time.Second)
+								backlog = false
+							}
+						}
 					}
 					if !page.Finished {
 						wait = 100 * time.Millisecond

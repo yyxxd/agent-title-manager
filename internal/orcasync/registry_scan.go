@@ -30,15 +30,26 @@ type registryHandle struct {
 type registryAccount struct{ Variable, Path string }
 
 type orcaRegistryRecord struct {
-	SchemaVersion                               int
-	SessionID, Provider, ConversationNameSource string
-	Location                                    struct{ ExecutionHostID, WorkspaceKind string }
-	AccountHome                                 registryAccount
-	LaunchedAccount                             struct{ AccountHome *registryAccount }
-	ProviderHandleChain                         []struct{ Handle registryHandle }
-	LastTurn                                    struct {
-		State, Outcome, ID, TurnID string
-		At                         int64
+	SchemaVersion                                                 int
+	SessionID, Provider, ConversationNameSource, ConversationName string
+	Location                                                      struct {
+		ExecutionHostID, WorkspaceKind string
+		WSLDistro                      *string
+	}
+	AccountHome     registryAccount
+	LaunchedAccount struct {
+		AccountHome *registryAccount
+		AccountID   string
+		Fence       int64
+	}
+	ProviderHandleChain []struct {
+		Handle                    registryHandle
+		Origin, LinkID            string
+		MintedAtFence, ObservedAt int64
+	}
+	LastTurn struct {
+		State, Outcome, ID, TurnID, Prompt, Reply string
+		At                                        int64
 	}
 }
 
@@ -49,6 +60,7 @@ func (i *Integration) ReadRegistryPage(ctx context.Context, core *engine.Engine,
 		return nil, "", fs.ErrPermission
 	}
 	readPath := path
+	observedAt := time.Now().UnixMilli()
 	if i.RegistrySnapshot != nil {
 		var err error
 		readPath, err = i.RegistrySnapshot()
@@ -72,7 +84,7 @@ func (i *Integration) ReadRegistryPage(ctx context.Context, core *engine.Engine,
 	defer rows.Close()
 	result := []engine.SessionSighting{}
 	var roster map[string]botChat
-	loadedRoster, noBots := false, false
+	loadedRoster, complete := false, false
 	next, count := "", 0
 	for rows.Next() {
 		var id, raw string
@@ -92,30 +104,29 @@ func (i *Integration) ReadRegistryPage(ctx context.Context, core *engine.Engine,
 		}
 		bot := botOwnsConversation(ctx, readPath, id)
 		if record.Location.WorkspaceKind == "folder" && !bot {
-			if i.RegistrySnapshot != nil {
-				if !loadedRoster {
-					noBots = i.RegistryNoBots != nil && i.RegistryNoBots(ctx)
-					loadedRoster = true
+			// The ledger omits some direct Bot conversations. Load one complete roster per page.
+			if !loadedRoster {
+				loadedRoster = true
+				if i.RegistrySnapshot != nil {
+					complete = i.RegistryNoBots != nil && i.RegistryNoBots(ctx)
+				} else {
+					roster, complete = localBotChats(ctx, i.command(source.Agent), func(string) bool { return true })
 				}
-				if !noBots {
-					if source.Entry == "orca" {
-						result = append(result, engine.SessionSighting{SessionID: id, State: "identity_unverified", Reason: "identity_conflict", Authoritative: true})
-					}
-					continue
-				}
-			} else {
-				// The orchestration ledger omits some direct Bot conversations.
-				if !loadedRoster {
-					roster, _ = localBotChats(ctx, i.command(source.Agent), func(string) bool { return true })
-					loadedRoster = true
-				}
-				_, bot = roster[id]
 			}
+			match, found := roster[id]
+			if !complete || found && match.owner == "" {
+				if source.Entry == "orca" {
+					result = append(result, engine.SessionSighting{SessionID: id, State: "identity_unverified", Reason: "identity_conflict", Authoritative: true})
+				}
+				continue
+			}
+			bot = found
 		}
 		if bot != (source.Entry == "bot") {
 			continue
 		}
 		sighting := i.orcaRegistrySighting(ctx, core, path, source, id, record, page.StartedAt)
+		sighting.ObservedAt = observedAt
 		result = append(result, sighting)
 	}
 	if count < limit {
@@ -129,7 +140,7 @@ func (i *Integration) orcaRegistrySighting(ctx context.Context, core *engine.Eng
 	p := engine.SessionSighting{SessionID: id, ObservedAt: time.Now().UnixMilli(), Historical: r.LastTurn.At < startedAt, Authoritative: true,
 		State: "identity_unverified", Reason: "identity_conflict"}
 	chain := r.ProviderHandleChain
-	if r.Location.ExecutionHostID != "local" || len(chain) == 0 {
+	if r.Location.ExecutionHostID != "local" || len(chain) == 0 || r.LaunchedAccount.AccountHome != nil && *r.LaunchedAccount.AccountHome != r.AccountHome {
 		return p
 	}
 	native, scope := i.registryNativeBinding(ctx, path, source.Agent, r, chain[len(chain)-1].Handle)
@@ -155,9 +166,16 @@ func (i *Integration) orcaRegistrySighting(ctx context.Context, core *engine.Eng
 		return p
 	}
 	p.Verified, p.NativeID, p.NativeScope = true, native, scope
+	if source.Agent == "pi" && chain[len(chain)-1].Handle.Transport == "jsonl-rpc" {
+		// registryNativeBinding 已核验账户目录和其下的会话文件。写入范围仍保留文件摘要。
+		p.PiAccount = nativeScopeDigest(r.AccountHome.Path)
+	}
 	p.State, p.Reason = "awaiting_content", "content_pending"
-	if r.ConversationNameSource == "user" {
+	if r.ConversationNameSource == "user" && !core.ConfirmedChatTitle(ctx, source, p, r.ConversationName) {
 		p.State, p.Reason = "protected", "manual_lock"
+		if validTitle(r.ConversationName) && len(r.ConversationName) <= 2048 {
+			p.ManualTitle = r.ConversationName
+		}
 	}
 	switch strings.ToLower(r.LastTurn.Outcome) {
 	case "cancellation", "cancelled", "canceled", "aborted", "interrupted":
@@ -180,9 +198,10 @@ func (i *Integration) orcaRegistrySighting(ctx context.Context, core *engine.Eng
 					p.State, p.Reason = "awaiting_content", "path_unverified"
 				}
 			}
-			if r.LastTurn.At > 0 {
-				p.Revision = engine.DigestTitle(strconv.FormatInt(r.LastTurn.At, 10))
-			}
+		}
+		// 结算版本与标题来源无关。发帧后、回执前扫描到 user 仍要保留同一回合的身份。
+		if r.LastTurn.State == "settled" && r.LastTurn.At > 0 {
+			p.Revision = engine.DigestTitle(strconv.FormatInt(r.LastTurn.At, 10))
 		}
 	}
 	for _, revision := range []string{r.LastTurn.TurnID, r.LastTurn.ID} {
@@ -272,22 +291,4 @@ func (i *Integration) registryNativeBinding(ctx context.Context, path, agent str
 		return "", ""
 	}
 	return native, nativeScopeDigest(account)
-}
-
-func registryPiFile(h registryHandle) string {
-	if h.Transport == "jsonl-rpc" {
-		if h.Agent != "pi" || h.NativeID == "" ||
-			h.SessionFile != "" && !samePath(h.NativeID, h.SessionFile) ||
-			h.SessionFilePath != "" && !samePath(h.NativeID, h.SessionFilePath) {
-			return ""
-		}
-		return h.NativeID
-	}
-	if h.SessionFile == "" {
-		return h.SessionFilePath
-	}
-	if h.SessionFilePath == "" || samePath(h.SessionFile, h.SessionFilePath) {
-		return h.SessionFile
-	}
-	return ""
 }

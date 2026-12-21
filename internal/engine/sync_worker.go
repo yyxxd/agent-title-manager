@@ -12,15 +12,27 @@ const syncIntentLifetime = 8 * time.Minute
 
 func (e *Engine) syncWorker() {
 	defer e.wg.Done()
+	// One short follow-up catches concurrent startup and burst commits whose
+	// notifications were coalesced before the last drain finished.
+	followUp := true
 	for e.ctx.Err() == nil {
 		worked, err := e.processSync()
 		if err != nil && e.ctx.Err() == nil {
 			log.Printf("sync worker: %T", err)
 		}
 		if worked && err == nil {
+			followUp = true
 			continue
 		}
-		timer := time.NewTimer(e.syncWait())
+		wait := e.syncWait()
+		if err != nil {
+			wait = 2 * time.Second
+		}
+		if followUp && wait > 2*time.Second {
+			wait = 2 * time.Second
+		}
+		followUp = false
+		timer := time.NewTimer(wait)
 		select {
 		case <-e.ctx.Done():
 		case <-e.syncWake:
@@ -31,13 +43,20 @@ func (e *Engine) syncWorker() {
 }
 
 func (e *Engine) syncWait() time.Duration {
-	const poll = 2 * time.Second
+	const poll = 30 * time.Second
 	now := e.now().UnixMilli()
 	var due sql.NullInt64
-	err := e.reader().QueryRowContext(e.ctx, `SELECT min(o.next_attempt_at) FROM events e
-		JOIN title_operations o ON o.op_id='orca:'||e.id WHERE e.sync_status='pending' AND o.next_attempt_at>?`, now).Scan(&due)
+	err := e.reader().QueryRowContext(e.ctx, `SELECT min(coalesce(o.next_attempt_at,0)) FROM events e
+        JOIN sessions s USING(agent,session_id)
+		LEFT JOIN title_operations o ON o.op_id='orca:'||e.id WHERE e.sync_status='pending'`).Scan(&due)
 	if err != nil || !due.Valid {
 		return poll
+	}
+	if due.Int64 <= now {
+		if e.canary != nil {
+			return 2 * time.Second
+		}
+		return 10 * time.Millisecond
 	}
 	delay := time.Duration(due.Int64-now) * time.Millisecond
 	if delay < poll {
@@ -73,7 +92,7 @@ func (e *Engine) nextSync() (*syncJob, error) {
 			CASE WHEN o.claim_state='claimed' THEN o.attempts ELSE 0 END,
 			CASE WHEN o.claim_state='claimed' THEN o.expires_at ELSE 0 END,
 			CASE WHEN o.policy_id IN `+orcaChatPolicies+` THEN o.policy_id ELSE '' END,
-			coalesce(o.write_token,''),coalesce(o.host_target,''),e.base,coalesce(o.host_revision,'')
+			coalesce(o.write_token,''),coalesce(o.host_target,''),e.base,coalesce(o.host_revision,''),s.session_kind='bot'
 			FROM events e JOIN sessions s USING(agent,session_id)
 			LEFT JOIN ingress_observations src USING(agent,session_id)
 			LEFT JOIN title_operations o ON o.op_id='orca:'||e.id
@@ -81,7 +100,7 @@ func (e *Engine) nextSync() (*syncJob, error) {
 			ORDER BY e.updated,e.rowid LIMIT 1`, now, canaryEvent, canaryEvent).
 			Scan(&job.id, &job.agent, &job.sessionID, &job.orcaID, &job.expected, &job.title, &job.nativeHandle,
 				&job.revision, &job.protectionEpoch, &job.manual, &job.origin, &job.managed, &job.unnamedBot, &job.manualRetry,
-				&job.version, &job.scope, &claimed, &expired, &job.chatWriter, &job.chatGeneration, &job.chatTarget, &job.nativeBefore, &job.hostRevision)
+				&job.version, &job.scope, &claimed, &expired, &job.chatWriter, &job.chatGeneration, &job.chatTarget, &job.nativeBefore, &job.hostRevision, &job.chatBot)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -180,6 +199,13 @@ func (e *Engine) finishSync(ctx context.Context, job syncJob, syncErr error) (bo
 		}
 		status, claim, next := "synced", Committed, int64(0)
 		switch {
+		case !started && errors.Is(syncErr, ErrOrcaJobUnsupported):
+			status, claim = "failed", Failed
+		case errors.Is(syncErr, ErrChatNativeChanged):
+			status, claim = "stale", Invalidated
+			if started {
+				status, claim = "readback_required", Claimed
+			}
 		case errors.Is(syncErr, ErrSyncAlreadyPresent):
 			status, claim = "unchanged", Invalidated
 		case job.chatWriter != "" && started && (errors.Is(syncErr, ErrSyncStale) || errors.Is(syncErr, ErrSyncSkipped)):
@@ -204,6 +230,11 @@ func (e *Engine) finishSync(ctx context.Context, job syncJob, syncErr error) (bo
 		message := ""
 		if syncErr != nil && status != "unchanged" {
 			message = syncErr.Error()
+			if job.chatWriter != "" && errors.Is(syncErr, ErrSyncStale) {
+				message = "聊天绑定或结算版本已变化"
+			} else if job.chatWriter != "" && status == "readback_required" && !errors.Is(syncErr, ErrChatNativeChanged) {
+				message = "未能核实 Orca 写入结果"
+			}
 		}
 		res, err := tx.ExecContext(ctx, "UPDATE events SET sync_status=?,sync_error=?,updated=? WHERE id=? AND sync_status='writing'",
 			status, message, now, job.id)

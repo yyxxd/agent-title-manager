@@ -8,7 +8,7 @@ import {
   formatCompactTimeMs,
   fullTimeMsTooltip,
   nativeStatusInfo,
-  orcaStatusInfo,
+  sessionOrcaInfo,
   sessionAuthorizedActions,
   sessionIssueSummary,
   sessionPrimaryBadge,
@@ -46,7 +46,7 @@ export function RecordRow({
   const actions = sessionAuthorizedActions(activeItem);
   const displayTimeMs = activeItem.lastSeenAt > 0 ? activeItem.lastSeenAt : activeItem.firstSeenAt;
   const nativeInfo = nativeStatusInfo(activeItem.nativeStatus);
-  const orcaInfo = orcaStatusInfo(activeItem.orcaStatus);
+  const orcaInfo = sessionOrcaInfo(activeItem);
   const showSides = activeItem.nativeStatus !== 'unobserved' || activeItem.orcaStatus !== 'unobserved';
   const entryText = entryLabel(activeItem.entry);
   const identityLabel =

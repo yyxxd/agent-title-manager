@@ -46,6 +46,10 @@ type SessionSighting struct {
 	ObservedAt          int64
 	PreviousGeneration  int64
 	PreviousNativeScope string
+	ManualTitle         string
+	PiAccount           string
+	recoveryToken       string
+	recoveryAttempt     int
 }
 
 // SourceCoverage acknowledges one page. Its version is checked in the same
@@ -87,6 +91,9 @@ func validSighting(p SessionSighting) bool {
 	default:
 		return false
 	}
+	if p.ManualTitle != "" && (!p.Verified || !p.Authoritative || p.NativeScope == "" || (p.Reason != "manual_lock" && p.State != "failed" && p.State != "cancelled") || !validString(p.ManualTitle, 2048)) {
+		return false
+	}
 	if !validRegistryReason(p.Reason) || !p.Verified && (p.NativeID != "" || p.NativeScope != "" || p.PreviousGeneration != 0 || p.PreviousNativeScope != "") ||
 		p.PreviousNativeScope != "" && (!p.Authoritative || !registrationScope.MatchString(p.PreviousNativeScope)) {
 		return false
@@ -104,6 +111,9 @@ func (e *Engine) ObserveSessions(ctx context.Context, source SessionSource, batc
 		return errors.New("会话来源或对账页无效")
 	}
 	for _, item := range batch {
+		if item.PiAccount != "" && (source.Agent != "pi" || source.Entry == "native" || !item.Authoritative || !item.Verified || item.NativeScope == "" || !registrationScope.MatchString(item.PiAccount)) {
+			return errors.New("Pi 账户未经核验")
+		}
 		if !validSighting(item) || source.Entry == "native" && item.NativeID != "" &&
 			(item.NativeID != item.SessionID || source.Agent != "pi" && item.NativeScope != source.Scope) {
 			return errors.New("会话登记数据无效")
@@ -150,14 +160,14 @@ func storeSighting(ctx context.Context, tx *sql.Tx, source SessionSource, p Sess
 	}
 	var id, generation int64
 	err := tx.QueryRowContext(ctx, `INSERT INTO session_registry(session_key,agent,entry,source_id,source_session,
-		first_seen,last_seen,observed_at,historical,verified,revision,state,reason)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id,source_session) DO UPDATE SET
+		first_seen,last_seen,observed_at,historical,verified,revision,state,reason,manual_title)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id,source_session) DO UPDATE SET
 		last_seen=max(last_seen,excluded.last_seen), observed_at=excluded.observed_at, historical=excluded.historical,
-		verified=excluded.verified, revision=excluded.revision,state=excluded.state,reason=excluded.reason
+		verified=excluded.verified, revision=excluded.revision,state=excluded.state,reason=excluded.reason,manual_title=excluded.manual_title
 		WHERE (excluded.verified>=verified OR ?)
 		AND (excluded.historical<historical OR (excluded.historical=historical AND excluded.observed_at>=observed_at))
 		RETURNING id,generation`, rand.Text(), source.Agent, source.Entry, source.id(), p.SessionID,
-		now, now, p.ObservedAt, p.Historical, p.Verified, p.Revision, p.State, p.Reason, p.Authoritative).Scan(&id, &generation)
+		now, now, p.ObservedAt, p.Historical, p.Verified, p.Revision, p.State, p.Reason, p.ManualTitle, p.Authoritative).Scan(&id, &generation)
 	if errors.Is(err, sql.ErrNoRows) {
 		// A historical page may establish the first verified identity after a live sighting.
 		// Keep the live revision/state and refuse to replace a previously verified binding.
@@ -173,17 +183,27 @@ func storeSighting(ctx context.Context, tx *sql.Tx, source SessionSource, p Sess
 	if err != nil || p.NativeID == "" {
 		return err
 	}
-	return storeRegistrationBinding(ctx, tx, id, generation, p, now)
+	if err := storeRegistrationBinding(ctx, tx, id, generation, p, now); err != nil {
+		return err
+	}
+	return lockChangedChat(ctx, tx, source, p)
 }
 
 func storeRegistrationBinding(ctx context.Context, tx *sql.Tx, id, generation int64, p SessionSighting, now int64) error {
 	if generation > 0 {
-		var scope, native string
-		if err := tx.QueryRowContext(ctx, `SELECT scope,native_id FROM session_registration_bindings
-			WHERE registry_id=? AND generation=? AND ended_at IS NULL`, id, generation).Scan(&scope, &native); err != nil {
+		var scope, native, account string
+		if err := tx.QueryRowContext(ctx, `SELECT scope,native_id,pi_account FROM session_registration_bindings
+			WHERE registry_id=? AND generation=? AND ended_at IS NULL`, id, generation).Scan(&scope, &native, &account); err != nil {
 			return err
 		}
 		if scope == p.NativeScope && native == p.NativeID {
+			if p.PiAccount != "" && account != p.PiAccount {
+				if account != "" {
+					return ErrRegistrationStale
+				}
+				_, err := tx.ExecContext(ctx, `UPDATE session_registration_bindings SET pi_account=? WHERE registry_id=? AND generation=? AND ended_at IS NULL AND pi_account=''`, p.PiAccount, id, generation)
+				return err
+			}
 			return nil
 		}
 		if p.Historical || generation != p.PreviousGeneration || scope != p.NativeScope && scope != p.PreviousNativeScope {
@@ -195,7 +215,7 @@ func storeRegistrationBinding(ctx context.Context, tx *sql.Tx, id, generation in
 	} else if p.PreviousGeneration != 0 {
 		return ErrRegistrationStale
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO session_registration_bindings VALUES(?,?,?,?,?,NULL)`, id, generation+1, p.NativeScope, p.NativeID, now); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO session_registration_bindings(registry_id,generation,scope,native_id,started_at,pi_account) VALUES(?,?,?,?,?,?)`, id, generation+1, p.NativeScope, p.NativeID, now, p.PiAccount); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE session_registry SET generation=? WHERE id=?`, generation+1, id)
@@ -213,10 +233,7 @@ func (e *Engine) CheckSessionBinding(ctx context.Context, key string, generation
 		WHERE r.session_key=? AND r.generation=? AND b.scope=? AND b.native_id=? AND b.ended_at IS NULL
 		AND r.verified=1 AND r.historical=0 AND r.state='ready' AND r.revision=s.revision AND r.revision=?
 		AND s.manual=0 AND s.protection_reason='' AND s.protection_epoch=?
-		AND NOT EXISTS(SELECT 1 FROM session_registration_bindings old
-			JOIN ingress_observations own ON own.agent=r.agent AND own.session_id=old.native_id AND own.scope=old.scope
-			JOIN sessions hs ON hs.agent=own.agent AND hs.session_id=own.session_id
-			WHERE old.registry_id=r.id AND old.ended_at IS NOT NULL AND (hs.manual=1 OR hs.protection_reason<>'')))`,
+		AND NOT EXISTS(SELECT 1 `+bindingProtection+` AND old.registry_id=r.id))`,
 		key, generation, nativeScope, nativeID, revision, protectionEpoch).Scan(&allowed)
 	if err != nil {
 		return err

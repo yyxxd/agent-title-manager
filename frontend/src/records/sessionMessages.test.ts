@@ -176,6 +176,19 @@ describe('sessionMessages contract mapping', () => {
     expect(namingStatusLabel('')).toBe('尚无命名记录');
   });
 
+  it('never infers a receipt from a name, or lets an old receipt override a lock, pending read or failure', () => {
+    const row = makeSession({
+      entry: 'orca', state: 'protected', reason: 'ingress_protected', orcaStatus: 'unobserved',
+      inboxReason: 'conditional_write_unavailable', orcaTitle: '优化会话记录列表',
+    });
+    expect(sessionIssueSummary(row)?.text).toContain('暂不支持');
+    row.priorOrcaWrite = true;
+    expect(sessionIssueSummary({ ...row, locked: true })?.text).toContain('已手动锁定');
+    expect(sessionIssueSummary({ ...row, orcaStatus: 'readback_required' })?.text).toContain('不会重复发送');
+    expect(sessionIssueSummary({ ...row, state: 'failed', inboxReason: 'external_forward_failed' })?.text).toContain('转发失败');
+    expect(sessionIssueSummary({ ...row, state: 'ready', inboxReason: '', namingStatus: 'kept', namingReason: 'model_keep' })).toBeNull();
+  });
+
   it('authorizes actions strictly from session.actions and never infers from status or eventId', () => {
     expect(
       sessionAuthorizedActions(
@@ -221,4 +234,11 @@ describe('sessionMessages contract mapping', () => {
     expect(fullTimeMsTooltip(0)).toBeUndefined();
     expect(fullTimeMsTooltip(1797290104000)).toMatch(/202/);
   });
+});
+
+it('keeps an unconfirmed send separate from a manual lock', () => {
+  const pending = makeSession({ entry: 'orca', orcaStatus: 'readback_required', state: 'protected', namingStatus: 'candidate' });
+  expect(sessionPrimaryBadge(pending).label).toBe('待核实');
+  expect(sessionIssueSummary(pending)?.text).toContain('不会重复发送');
+  expect(sessionPrimaryBadge({ ...pending, locked: true }).label).toBe('已锁定');
 });

@@ -13,7 +13,9 @@ import {
   sourceHealthMeta,
   type SideTone,
 } from './sessionLabels';
-import type { SessionActionKind, SessionRecord } from './types';
+import type { SessionRecord } from './types';
+
+export { sessionAuthorizedActions, type SessionQuickAction } from './sessionActions';
 
 export type { SideTone };
 
@@ -88,6 +90,26 @@ export const reconcileStatusInfo = (status?: string): { label: string; tone: Pil
 export const isOrcaOnlySynced = (item: Pick<SessionRecord, 'orcaStatus' | 'nativeStatus'>): boolean =>
   item.orcaStatus === 'synced' && item.nativeStatus === 'not_synced';
 
+export const isProtectedFollowUp = (item: SessionRecord): boolean =>
+  item.priorOrcaWrite === true && item.state === 'protected' && item.reason === 'ingress_protected' &&
+  item.inboxReason === 'conditional_write_unavailable' && item.orcaStatus === 'unobserved' &&
+  !item.locked && !item.protection && !item.failure;
+
+export function sessionInboxNote(item: SessionRecord): string | undefined {
+  if (isProtectedFollowUp(item)) return '上次 Orca 改名已确认。本轮未更新，无法核实自动改名条件。';
+  if (item.state === 'failed' && item.namingStatus === 'failed' && !item.inboxReason &&
+      !item.locked && !item.protection && item.orcaStatus === 'unobserved') {
+    return structuredFailureText(item.failure);
+  }
+  if (item.inboxReason === 'conditional_write_unavailable' && item.orcaStatus === 'readback_required') {
+    return 'Orca 改名结果尚未确认，不会重复发送。请核对会话标题。';
+  }
+  return resolveLegacyCodeText(item.inboxReason);
+}
+
+export const sessionOrcaInfo = (item: SessionRecord) =>
+  isProtectedFollowUp(item) ? { label: '本轮未写入', tone: 'warning' } : orcaStatusInfo(item.orcaStatus);
+
 export type SessionTitleDisplay = {
   headline: string;
   hasTitle: boolean;
@@ -149,6 +171,7 @@ export function sessionPrimaryBadge(item: SessionRecord): { label: string; tone:
   if (item.state === 'format_error' || item.recoveryStatus === 'format_error') return { label: '格式异常', tone: 'danger' };
   if (item.state === 'identity_unverified') return { label: '绑定异常', tone: 'danger' };
   if (item.locked) return { label: '已锁定', tone: 'warning' };
+  if (item.orcaStatus === 'readback_required') return { label: '待核实', tone: 'warning' };
   if (item.state === 'cancelled') return { label: '已取消', tone: 'neutral' };
   if (item.orcaStatus === 'protected' && item.actions?.some((a) => a.kind === 'adopt')) {
     return { label: '待确认', tone: 'warning' };
@@ -198,7 +221,7 @@ export function sessionIssueSummary(
   item: SessionRecord,
 ): { text: string; tone: 'danger' | 'warning' | 'neutral' } | null {
   const specificReason = item.reason !== 'legacy_unverified' ? registryReasonText(item.reason) : undefined;
-  const inboxText = resolveLegacyCodeText(item.inboxReason);
+  const inboxText = sessionInboxNote(item);
   const namingNote = resolveLegacyCodeText(item.namingReason);
   const rec = recoveryStatusBadge(item);
   if (item.state === 'format_error' || item.recoveryStatus === 'format_error') {
@@ -207,6 +230,9 @@ export function sessionIssueSummary(
   if (item.state === 'identity_unverified') return { text: specificReason ?? '会话身份未通过核验，已暂停处理', tone: 'danger' };
   const prot = protectionText(item);
   if (prot) return { text: prot, tone: 'warning' };
+  if (item.orcaStatus === 'readback_required') {
+    return { text: 'Orca 改名结果尚未确认，不会重复发送。请核对会话标题。', tone: 'warning' };
+  }
   if (item.state === 'cancelled') return { text: specificReason ?? '会话已取消处理', tone: 'neutral' };
   if (item.orcaStatus === 'protected') {
     return { text: item.orcaTitleOrigin === 'manual' ? 'Orca 标题已手动修改，已暂停覆盖' : '已保留 Orca 中的现有标题', tone: 'warning' };
@@ -237,41 +263,6 @@ export function sessionIssueSummary(
   if (rec?.summary && item.recoveryStatus !== 'completed') return { text: rec.summary, tone: 'neutral' };
   if (item.state === 'awaiting_content') return { text: specificReason ?? '等待首轮对话正文写入', tone: 'neutral' };
   return null;
-}
-
-export type SessionQuickAction = {
-  kind: SessionActionKind;
-  eventId: string;
-  label: string;
-  title?: string;
-  primary: boolean;
-  disabled: boolean;
-};
-
-export function sessionAuthorizedActions(item: Pick<SessionRecord, 'actions' | 'locked' | 'eventId'>): SessionQuickAction[] {
-  if (!Array.isArray(item.actions) || item.actions.length === 0) return [];
-  const repId = item.eventId?.trim() ?? '';
-  const seen = new Set<SessionActionKind>();
-  const result: SessionQuickAction[] = [];
-  for (const action of item.actions) {
-    if (action.kind !== 'retry' && action.kind !== 'rebind' && action.kind !== 'adopt' && action.kind !== 'unlock') continue;
-    const kind: SessionActionKind = action.kind;
-    if (seen.has(kind)) continue;
-    seen.add(kind);
-    const eventId = typeof action.eventId === 'string' ? action.eventId.trim() : '';
-    const crossRoundRetry = kind === 'retry' && Boolean(repId && eventId && eventId !== repId);
-    const label =
-      kind === 'retry' ? (crossRoundRetry ? '重试此前失败' : '重试同步') : kind === 'rebind' ? '补同步' : kind === 'adopt' ? '采用新标题' : item.locked ? '解锁' : '允许命名';
-    result.push({
-      kind,
-      eventId,
-      label,
-      title: crossRoundRetry ? '当前轮次未改名，此操作将重试之前失败的 Orca 同步' : undefined,
-      primary: kind === 'retry' || kind === 'rebind',
-      disabled: eventId === '',
-    });
-  }
-  return result;
 }
 
 export function formatCompactTimeMs(ms?: number | null, now = new Date()): string {

@@ -103,6 +103,53 @@ func checkPresetRequest(t *testing.T, request chatRequest, settings Settings, pa
 	}
 }
 
+func TestJudgmentPromptKeepsQuestionAndPolarity(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"水银属于金属吗？", "是。"},
+		{"这份借阅说明能直接充当馆员处理图书遗失赔偿的操作手册吗？", "不能。"},
+		{"这个预算是否足够修桥？", "目前还无法确定。"},
+		{"不装电池时能否保存设置？", "不能。"},
+	} {
+		p := event("question", "")
+		p.Turns = []turn{{"user", pair[0]}, {"assistant", pair[1]}}
+		payload, err := makePrompt(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, limit := range []int{shortTitleLength, detailedTitleLength} {
+			policy, input, err := providerPrompt(payload, limit, nil)
+			if err != nil || !strings.Contains(string(input), pair[0]) || !strings.Contains(string(input), pair[1]) ||
+				!strings.Contains(policy, "中性") || !strings.Contains(policy, "否定条件") || !strings.Contains(policy, "不能省掉「否」或「性」") {
+				t.Errorf("missing neutral question guidance for %q, limit %d: %v", pair[0], limit, err)
+			}
+		}
+	}
+}
+
+func TestNamingPromptSeparatesAnswerInstructionsFromTask(t *testing.T) {
+	for _, tc := range []struct{ question, title, guidance string }{
+		{"请用一句话解释为什么会发生日食，不用工具。", "Solar Eclipse Explanation Without Tools", "只约束助手作答方式"},
+		{"不要联网，简述冰川的成因。", "冰川成因与离线回答", "不照搬 current_title"},
+		{"怎样不用工具拆下表带？", "Removing a Strap Without Tools", "无工具操作"},
+		{"请说明如何使用扭矩扳手。", "扭矩扳手", "工具用法"},
+		{"不联网能否查看车票？", "查看车票", "适用条件"},
+		{"为新展览写一句话简介。", "新展览", "交付物"},
+	} {
+		p := submission{Agent: "antigravity", CurrentTitle: tc.title, Turns: []turn{{"user", tc.question}}}
+		payload, err := makePrompt(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, limit := range []int{shortTitleLength, detailedTitleLength} {
+			policy, input, err := providerPrompt(payload, limit, nil)
+			if err != nil || !strings.Contains(policy, tc.guidance) ||
+				!strings.Contains(string(input), tc.question) || !strings.Contains(string(input), tc.title) {
+				t.Errorf("missing guidance or altered evidence for %q, limit %d: %v", tc.question, limit, err)
+			}
+		}
+	}
+}
+
 func TestTitlePresetValidationBoundaries(t *testing.T) {
 	const prefix = "⚙️ 代理｜"
 	for _, limit := range []int{shortTitleLength, detailedTitleLength} {

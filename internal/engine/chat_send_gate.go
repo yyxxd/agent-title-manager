@@ -65,7 +65,7 @@ func (e *Engine) chatTargetKeys(ctx context.Context, job syncJob) ([]chatSendKey
 	// The send transaction rechecks the generation after taking the keys.
 	rows, err := e.reader().QueryContext(ctx, `SELECT DISTINCT b.native_id
 		FROM session_registry r JOIN session_registration_bindings b ON b.registry_id=r.id
-		WHERE r.agent=? AND r.entry IN ('orca','bot') AND r.source_session=? AND b.ended_at IS NOT NULL`, job.agent, job.orcaID)
+		WHERE r.agent=? AND r.entry IN ('orca','bot') AND r.source_session=? AND b.ended_at IS NOT NULL AND (b.scope=? OR r.agent='pi')`, job.agent, job.orcaID, job.scope)
 	if err != nil {
 		return nil, err
 	}

@@ -72,7 +72,7 @@ export async function processTurn(input, identified, state, rpc, options = {}) {
     state = { ...state, currentTitle: title, titleOrigin: title ? "unknown" : "auto" };
   }
   state = { ...state, sourceScope: options.scope ?? sourceScope(identified.appDataDir), originalGoal: originalGoal(identified) };
-  const fresh = () => completedTurn(identified)?.revision === state.revision &&
+  const fresh = () => sameRequest(completedTurn(identified), state) &&
     (official || readObservedTitle(identified) === state.currentTitle);
   const refresh = canaryMode() ? undefined : () => submitEvent(rpc, state, { fresh, signal });
   if (refresh || official) {
@@ -92,6 +92,11 @@ export async function processTurn(input, identified, state, rpc, options = {}) {
     diagnostic(result?.status === "timed_out" ? "claim.timed_out" : "claim.no_candidate");
     return ["applied", "kept", "failed", "locked", "disabled", "upgrade_required"].includes(result?.status);
   }
+}
+
+// 旧版事件键只包含首段。提交及写入前还需重验实际取用的末段。
+function sameRequest(latest, state) {
+  return latest?.revision === state.revision && latest.turns.at(-2)?.text === state.turns.at(-2)?.text;
 }
 
 function officialLease(identified, state) {
@@ -121,7 +126,7 @@ async function confirm(input, identified, state, candidate, rpc, { signal, canWr
   if (!await authorizeWrite(rpc, state, candidate, signal) || signal?.aborted) return false;
   if (scoped) {
     const current = () => !signal?.aborted && authorizedWriteCurrent(candidate) &&
-      completedTurn(identified)?.revision === state.revision;
+      sameRequest(completedTurn(identified), state);
     if (!current()) return false;
     try {
       if (!await writeTitleOfficial(identified.sessionId, candidate.title, state.currentTitle, scoped, current)) return false;
@@ -134,7 +139,7 @@ async function confirm(input, identified, state, candidate, rpc, { signal, canWr
   }
   if (canaryMode() && !canaryFixtureMode()) return false;
   const latest = snapshot(identified, input);
-  if (latest?.revision !== state.revision || latest.currentTitle !== state.currentTitle) {
+  if (!sameRequest(latest, state) || latest.currentTitle !== state.currentTitle) {
     diagnostic("readback.stale");
     return false;
   }
